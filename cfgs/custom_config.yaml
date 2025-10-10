@@ -18,12 +18,12 @@
 # best to use 1B_full_single_device.yaml for those cases
 
 
-output_dir: /sc/projects/sci-aisc/ld/mini/torchtune/llama3_2_1B/full # /tmp may be deleted by your system. Change it to your preference.
+output_dir: /sc/projects/sci-aisc/ld/prompt-agnostic-llms/torchtune/llama3_2_1B/full # /tmp may be deleted by your system. Change it to your preference.
 
 # Tokenizer
 tokenizer:
   _component_: torchtune.models.llama3.llama3_tokenizer
-  path: /sc/projects/sci-aisc/ld/mini/Llama-3.2-1B/original/tokenizer.model
+  path: /sc/projects/sci-aisc/ld/prompt-agnostic-llms/Llama-3.2-1B/original/tokenizer.model
   max_seq_len: null
 
 # Dataset and Sampler
@@ -46,7 +46,7 @@ model:
 
 checkpointer:
   _component_: torchtune.training.FullModelHFCheckpointer
-  checkpoint_dir: /sc/projects/sci-aisc/ld/mini/Llama-3.2-1B/
+  checkpoint_dir: /sc/projects/sci-aisc/ld/prompt-agnostic-llms/Llama-3.2-1B/
   checkpoint_files: [
     model.safetensors
   ]
@@ -86,7 +86,7 @@ debug: False
 offline: False
 metric_logger:
   _component_: torchtune.training.metric_logging.WandBLogger
-  project: mini
+  project: prompt-agnostic-llms
   entity: transformersclub
 log_every_n_steps: 1
 log_peak_memory_stats: True
