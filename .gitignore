@@ -1,0 +1,9 @@
+.vscode
+.venv
+
+data
+unused_modules
+slurm
+
+__pycache__
+
