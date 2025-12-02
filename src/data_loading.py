@@ -1,19 +1,17 @@
-import os
-from tqdm import tqdm
-
 import itertools
-from typing import Iterator, Tuple, Optional
-import torch
-
-from datasets import load_dataset, Dataset, load_from_disk
-from promptsource.templates import TemplateCollection
+import os
+from typing import Iterator, Optional, Tuple
 
 import datasets
+import torch
+from datasets import Dataset, load_dataset, load_from_disk
 from print_on_steroids import logger
+from promptsource.templates import TemplateCollection
+from torchtune.data import Message
+from tqdm import tqdm
 from transformers import PreTrainedTokenizerFast
-from torchtune.data import Message, Role
 
-from src.sanity_check_classes import validate_template_batches, validate_data_batches
+from src.sanity_check_classes import validate_data_batches, validate_template_batches
 
 T0_HELDOUT_TASKS = ["copa", "hellaswag", "cb", "rte", "wsc", "winogrande", "wic"]
 
@@ -130,15 +128,15 @@ class CustomDataLoader:
 
     def tokenized_data_path(self) -> str:
         """Creates the path for the tokenized data"""
-        assert (
-            self.data_mode is not None
-        ), "Data mode is not set. Please load a dataset first."
+        assert self.data_mode is not None, (
+            "Data mode is not set. Please load a dataset first."
+        )
         return f"{self.data_location}/tokenized_{self.tokenizer_name}_{self.data_mode}_{self.firstn_datasets}"
 
     def processed_data_path(self, split: str) -> str:
-        assert (
-            self.data_mode is not None
-        ), "Data mode is not set. Please load a dataset first."
+        assert self.data_mode is not None, (
+            "Data mode is not set. Please load a dataset first."
+        )
         base_path = f"{self.data_location}/processed_{self.tokenizer_name}_{self.data_mode}_{self.firstn_datasets}"
         batch_size = self.batch_size if split == "train" else self.val_batch_size
         return os.path.join(f"{base_path}_{batch_size}", split)
@@ -172,7 +170,6 @@ class CustomDataLoader:
         return dataset
 
     def get_collator(self, split: str):
-
         def _collate(
             batch: dict[str, list[list[int | str]]],
         ) -> dict[str, torch.Tensor | list[str]]:
