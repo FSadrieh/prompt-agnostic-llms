@@ -1,0 +1,109 @@
+import torch
+
+
+def get_em_per_prompt(
+    squad_pred: list[str],
+    squad_label: list[str],
+    templates: list[str],
+    metric,
+    em_per_prompt: dict[str, list[float]],
+):
+    for i, prompt_id in enumerate(templates):
+        metric.reset()
+        metric.update(preds=[squad_pred[i]], target=[squad_label[i]])
+        if prompt_id not in em_per_prompt:
+            em_per_prompt[prompt_id] = []
+        em_per_prompt[prompt_id].append(metric.compute()["exact_match"].item())
+    return em_per_prompt
+
+
+def make_sanity_check(
+    prompts: torch.Tensor,
+    attention_mask: torch.Tensor,
+    labels: torch.Tensor,
+    predictions: torch.Tensor,
+    generator,
+    tokenizer,
+):
+    def _assertion(pred_1, pred_2, msg):
+        if not (pred_1 == pred_2).all():
+            for i, pred in enumerate(pred_1):
+                if not (pred == pred_2[i]).all():
+                    raise ValueError(f"{msg} at index {i}: {pred_1[i]} != {pred_2[i]}")
+
+    # We generate the predictions again to ensure determinism
+    predictions_again = generator.generate(
+        prompts=prompts,
+        attention_mask=attention_mask,
+        max_new_tokens=labels.shape[1],
+    )
+
+    _assertion(
+        predictions,
+        predictions_again,
+        "Predictions with position_ids differ from the original",
+    )
+    # Check if position_ids make a difference
+    predictions_no_pids = generator.generate(
+        prompts=prompts,
+        attention_mask=attention_mask,
+        max_new_tokens=labels.shape[1],
+    )
+    _assertion(
+        predictions,
+        predictions_no_pids,
+        "Predictions with position_ids differ from the original without position_ids",
+    )
+
+    # We generate unbatched predictions to enusre our batching does not change anything
+    individual_predictions = []
+    for i, prompt in enumerate(prompts):
+        individual_predictions.append(
+            generator.generate(
+                prompts=prompt.unsqueeze(0),
+                attention_mask=attention_mask[i].unsqueeze(0),
+                max_new_tokens=labels.shape[1],
+            )
+        )
+    # Make one tensor through stacking and padding
+    padded = torch.stack(
+        [
+            torch.nn.functional.pad(
+                t, (0, labels.shape[1] - t.shape[1]), value=tokenizer.eos_id
+            )
+            for t in individual_predictions
+        ]
+    ).squeeze(1)
+
+    individual_predictions = []
+    for prompt in prompts:
+        prompt = prompt[prompt.ne(tokenizer.pad_id)].unsqueeze(0)
+        attention_mask = torch.ones_like(prompt, dtype=torch.long)
+        individual_predictions.append(
+            generator.generate(
+                prompts=prompt,
+                attention_mask=attention_mask,
+                max_new_tokens=labels.shape[1],
+            )
+        )
+
+    # Make one tensor through stacking and padding
+    non_padded = torch.stack(
+        [
+            torch.nn.functional.pad(
+                t, (0, labels.shape[1] - t.shape[1]), value=tokenizer.eos_id
+            )
+            for t in individual_predictions
+        ]
+    ).squeeze(1)
+
+    _assertion(
+        padded,
+        non_padded,
+        "Unbatched prediction with padding ",
+    )
+    _assertion(
+        predictions,
+        non_padded,
+        "Batched predictions differ from the unbatched predcitions without padding",
+    )

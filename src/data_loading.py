@@ -1,19 +1,18 @@
-import os
-from tqdm import tqdm
-
 import itertools
-from typing import Iterator, Tuple, Optional
-import torch
-
-from datasets import load_dataset, Dataset, load_from_disk
-from promptsource.templates import TemplateCollection
+import os
+from typing import Iterator, Optional, Tuple
 
 import datasets
+import torch
+from datasets import Dataset, load_dataset, load_from_disk
 from print_on_steroids import logger
+from promptsource.templates import TemplateCollection
+from torchtune.data import Message
+from tqdm import tqdm
 from transformers import PreTrainedTokenizerFast
-from torchtune.data import Message, Role
 
-from src.sanity_check_classes import validate_template_batches, validate_data_batches
+from src.sanity_check_classes import (validate_single_sample_batch,
+                                      validate_single_template_batches)
 
 T0_HELDOUT_TASKS = ["copa", "hellaswag", "cb", "rte", "wsc", "winogrande", "wic"]
 
@@ -94,8 +93,8 @@ class CustomDataLoader:
         self.tokenizer = tokenizer
         self.tokenizer_name = tokenizer_name.replace("/", "_")
         self.train_data_mode = train_data_mode
-        # To keep the validation comparable we always use template batches for validation
-        self.val_data_mode = "template_batches"
+        # To keep the validation comparable we always use single sample batches for validation
+        self.val_data_mode = "single_sample_batch"
         self.data_mode = None
 
         self.batch_size = batch_size
@@ -130,15 +129,15 @@ class CustomDataLoader:
 
     def tokenized_data_path(self) -> str:
         """Creates the path for the tokenized data"""
-        assert (
-            self.data_mode is not None
-        ), "Data mode is not set. Please load a dataset first."
+        assert self.data_mode is not None, (
+            "Data mode is not set. Please load a dataset first."
+        )
         return f"{self.data_location}/tokenized_{self.tokenizer_name}_{self.data_mode}_{self.firstn_datasets}"
 
     def processed_data_path(self, split: str) -> str:
-        assert (
-            self.data_mode is not None
-        ), "Data mode is not set. Please load a dataset first."
+        assert self.data_mode is not None, (
+            "Data mode is not set. Please load a dataset first."
+        )
         base_path = f"{self.data_location}/processed_{self.tokenizer_name}_{self.data_mode}_{self.firstn_datasets}"
         batch_size = self.batch_size if split == "train" else self.val_batch_size
         return os.path.join(f"{base_path}_{batch_size}", split)
@@ -163,7 +162,7 @@ class CustomDataLoader:
             num_proc=self.preprocessing_workers,
             desc="Preprocessing dataset",
         )
-        if self.data_mode == "data_batches":
+        if self.data_mode == "single_template_batches":
             dataset = dataset.shuffle(seed=self.seed)
 
         dataset.save_to_disk(self.processed_data_path(split))
@@ -172,7 +171,6 @@ class CustomDataLoader:
         return dataset
 
     def get_collator(self, split: str):
-
         def _collate(
             batch: dict[str, list[list[int | str]]],
         ) -> dict[str, torch.Tensor | list[str]]:
@@ -183,32 +181,32 @@ class CustomDataLoader:
             collated_batch["templates"] = templates
             return collated_batch
 
-        def collate_with_template_batches(
+        def collate_for_single_sample_batch(
             examples: list[dict[str, dict[str, list[list[int | str]]]]],
         ) -> dict[str, torch.Tensor | list[str]]:
             batch = _collate(examples[0]["batches"])
             if self.sanity_check_dataloading:
-                validate_template_batches(
+                validate_single_sample_batch(
                     batch, self.batch_size, self.val_batch_size, split
                 )
             return batch
 
-        def collate_with_data_batches(
+        def collate_for_single_template_batches(
             examples: tuple[dict[str, list[dict[str, list[list[int | str]]]]]],
         ) -> list[dict[str, torch.Tensor | str]]:
             collated_batch = []
             for example in examples[0]["batches"]:
                 collated_batch.append(_collate(example))
             if self.sanity_check_dataloading:
-                validate_data_batches(
+                validate_single_template_batches(
                     collated_batch, self.batch_size, self.val_batch_size, split
                 )
             return collated_batch
 
         return (
-            collate_with_template_batches
-            if self.data_mode == "template_batches" or split != "train"
-            else collate_with_data_batches
+            collate_for_single_sample_batch
+            if self.data_mode == "single_sample_batch" or split != "train"
+            else collate_for_single_template_batches
         )
 
 
@@ -319,10 +317,11 @@ def make_preprocess_function(
             batch["sample_count"] = batch_counter
         return batch
 
-    def template_batch_preprocess_function(examples):
+    def single_sample_batch_preprocess_function(examples):
         """
+        Goal: Keep all paraphrasings of one sample together in the same batch.
         The input examples are lists of the tokens, prompts and templates for each sample (That means each sample gets one list with all examples for this sample).
-        The goal for template_batch preprocessing is to ensure that in each batch we have all examples for a given sample.
+        The goal for single_sample_batch preprocessing is to ensure that in each batch we have all examples for a given sample.
         We do this by greedily filling the batch until the next sample would not fit.
         Mixing datasets in a batch is ensured, by having the examples shuffled, prior to this function.
         """
@@ -375,20 +374,22 @@ def make_preprocess_function(
 
         return {"batches": batches}
 
-    def data_batch_preprocess_function(examples):
+    def single_template_batches_preprocess_function(examples):
         """
+        Goal: Keep all examples of one template together, and organize batches so that all templates of a dataset appear within one optimizer step across multiple gradient-accumulation steps.
+
         The input examples are lists of the tokens, prompts and templates for each sample (That means each sample gets one list with all examples for this sample).
-        The goal of the data batch approach is:
+        The goal of the single template batch approach is:
         1. Each template has its own batch
         2. All templates of a dataset are in one optimizer step
         3. Different datasets are in one optimizer step
 
-        Therefore, we create data batches, which are lists of batches (of the specified batch size), where each batch contains the examples for one template.
-        The data batch ensures 1 and 2. To ensure 3 we shuffle the data batches afterwards and need to set gradient accumulation steps to > 1.
+        Therefore, we create single template batches, which are lists of batches (of the specified batch size), where each batch contains the examples for one template.
+        The single template batches ensures 1 and 2. To ensure 3 we shuffle the single template batches afterwards and need to set gradient accumulation steps to > 1.
         """
-        data_batches = []
-        # We want a batch per template. So data_batch needs to be the same length as the number of templates
-        data_batch = [
+        single_template_batches = []
+        # We want a batch per template. So single_template_batch needs to be the same length as the number of templates
+        single_template_batch = [
             {"batch_tokens": [], "batch_prompt": [], "batch_generation_label": []}
             for _ in examples["templates"][0]
         ]
@@ -405,26 +406,27 @@ def make_preprocess_function(
             # If the batch should be full we flush it
             # Note on dataset borders it does not need to be full
             if sample_idx % batch_size == 0 and sample_idx > 0:
-                data_batches.append(
+                single_template_batches.append(
                     [
                         _flush_batch(
-                            batch_tokens=template_batch["batch_tokens"],
-                            batch_prompt=template_batch["batch_prompt"],
-                            batch_generation_label=template_batch[
+                            batch_tokens=single_sample_batch["batch_tokens"],
+                            batch_prompt=single_sample_batch["batch_prompt"],
+                            batch_generation_label=single_sample_batch[
                                 "batch_generation_label"
                             ],
                             batch_templates=[template_name]
-                            * len(template_batch["batch_tokens"]),
+                            * len(single_sample_batch["batch_tokens"]),
                         )
-                        # We match each template_batch with its template_name
-                        for template_batch, template_name in zip(
-                            data_batch, examples["templates"][start_of_batch_idx]
+                        # We match each single_sample_batch with its template_name
+                        for single_sample_batch, template_name in zip(
+                            single_template_batch,
+                            examples["templates"][start_of_batch_idx],
                         )
                     ]
                 )
-                # Reset the data batch for the next sample
+                # Reset the single template batch for the next sample
                 start_of_batch_idx = sample_idx
-                data_batch = [
+                single_template_batch = [
                     {
                         "batch_tokens": [],
                         "batch_prompt": [],
@@ -440,24 +442,24 @@ def make_preprocess_function(
                 # We make sure each batch has only one dataset. Thus we throw away the first examples of the next dataset and create a smaller batch
                 if example_template not in examples["templates"][start_of_batch_idx]:
                     continue
-                data_batch[example_idx]["batch_tokens"].append(
+                single_template_batch[example_idx]["batch_tokens"].append(
                     torch.tensor(example_tokens)
                 )
-                data_batch[example_idx]["batch_prompt"].append(
+                single_template_batch[example_idx]["batch_prompt"].append(
                     torch.tensor(example_prompt)
                 )
-                data_batch[example_idx]["batch_generation_label"].append(
+                single_template_batch[example_idx]["batch_generation_label"].append(
                     torch.tensor(make_generation_label(example_tokens, example_prompt))
                 )
 
-        return {"batches": data_batches}
+        return {"batches": single_template_batches}
 
-    if data_mode == "template_batches":
-        return template_batch_preprocess_function
-    if data_mode == "data_batches":
-        return data_batch_preprocess_function
+    if data_mode == "single_sample_batch":
+        return single_sample_batch_preprocess_function
+    if data_mode == "single_template_batches":
+        return single_template_batches_preprocess_function
     raise ValueError(
-        f"Unknown data mode {data_mode}. Please use 'template_batch' or 'data_batches'."
+        f"Unknown data mode {data_mode}. Please use 'single_sample_batch' or 'single_template_batches'."
     )
 
 
@@ -536,7 +538,7 @@ class PromptLoader:
         # We merge all datasets, shuffle them and save them to disk
         full_dataset = datasets.concatenate_datasets(dataset_list)
         del dataset_list
-        if self.data_mode == "template_batches":
+        if self.data_mode == "single_sample_batch":
             full_dataset = full_dataset.shuffle(seed=self.seed)
         full_dataset.save_to_disk(os.path.join(self.tokenized_data_path, split))
         return full_dataset
