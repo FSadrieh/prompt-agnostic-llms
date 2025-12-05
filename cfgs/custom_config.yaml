@@ -18,12 +18,12 @@
 # best to use 1B_full_single_device.yaml for those cases
 
 
-output_dir: /sc/projects/sci-aisc/ld/prompt-agnostic-llms/torchtune/llama3_2_1B/full # /tmp may be deleted by your system. Change it to your preference.
+output_dir: /sc/projects/sci-aisc/prompt-agnostic-llms/torchtune/llama3_2_1B/full # /tmp may be deleted by your system. Change it to your preference.
 
 # Tokenizer
 tokenizer:
   _component_: torchtune.models.llama3.llama3_tokenizer
-  path: /sc/projects/sci-aisc/ld/prompt-agnostic-llms/Llama-3.2-1B/original/tokenizer.model
+  path: /sc/projects/sci-aisc/prompt-agnostic-llms/Llama-3.2-1B/original/tokenizer.model
   max_seq_len: null
 
 # Dataset and Sampler
@@ -31,7 +31,7 @@ dataset:
   firstn_datasets: 0
   data_location: data/more_data
   preprocessing_workers: 1
-  data_mode: data_batches  # Options: template_batches, data_batches
+  data_mode: single_template_batches  # Options: single_sample_batch, single_template_batches
 seed: 42
 batch_size: 16
 
@@ -46,7 +46,7 @@ model:
 
 checkpointer:
   _component_: torchtune.training.FullModelHFCheckpointer
-  checkpoint_dir: /sc/projects/sci-aisc/ld/prompt-agnostic-llms/Llama-3.2-1B/
+  checkpoint_dir: /sc/projects/sci-aisc/prompt-agnostic-llms/Llama-3.2-1B/
   checkpoint_files: [
     model.safetensors
   ]
@@ -67,7 +67,7 @@ epochs: 10
 max_steps_per_epoch: null
 gradient_accumulation_steps: 4  # Use to increase effective batch size
 loss_type: variance
-gradient_aggregation_type: mean # only used if data_mode: data_batches 
+gradient_aggregation_type: mean # only used if data_mode: single_template_batches 
 
 # Environment
 device: cuda

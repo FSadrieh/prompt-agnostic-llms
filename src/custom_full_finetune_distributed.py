@@ -13,7 +13,6 @@ from typing import Any, Optional, Union
 from warnings import warn
 
 import torch
-import wandb
 from omegaconf import DictConfig
 from torch import nn
 from torch.distributed import destroy_process_group, init_process_group
@@ -29,32 +28,23 @@ from torchtune.modules.embedding_utils import resize_token_embeddings
 from torchtune.modules.loss import SFTLoss
 from torchtune.modules.moe import utils as moe_utils
 from torchtune.recipe_interfaces import FTRecipeInterface
-from torchtune.training import (
-    PROFILER_KEY,
-    VALID_BACKENDS_FOR_MEMORY_STATS,
-    DummyProfiler,
-)
-from torchtune.training.activations import apply_selective_activation_checkpointing
+from torchtune.training import (PROFILER_KEY, VALID_BACKENDS_FOR_MEMORY_STATS,
+                                DummyProfiler)
+from torchtune.training.activations import \
+    apply_selective_activation_checkpointing
 from torchtune.training.checkpointing._checkpoint_client import (
-    CheckpointClient,
-    TrainingProgress,
-)
+    CheckpointClient, TrainingProgress)
 from torchtune.training.lr_schedulers import get_lr
-from torchtune.training.quantization import (
-    convert_to_float8_training,
-    is_fp8_tensorwise_scaling,
-)
+from torchtune.training.quantization import (convert_to_float8_training,
+                                             is_fp8_tensorwise_scaling)
 from tqdm import tqdm
 
+import wandb
 from src.data_loading import CustomDataLoader
 from src.generate import InferenceRecipe
 from src.generate_utils import get_em_per_prompt, make_sanity_check
-from src.train_utils import (
-    calculate_custom_losses,
-    calculate_total_metrics,
-    log_metrics_over_epoch,
-    wait_for_debugger,
-)
+from src.train_utils import (calculate_custom_losses, calculate_total_metrics,
+                             log_metrics_over_epoch, wait_for_debugger)
 
 
 class FullFinetuneRecipeDistributed(FTRecipeInterface):
@@ -334,7 +324,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         # ==================== CUSTOM TRAINING LOGIC SETUP ====================
         self.sanity_check_generation = cfg.sanity_check_generation
-        self.is_data_batches = cfg.dataset.data_mode == "data_batches"
+        self.is_single_template_batchesate_batches = (
+            cfg.dataset.data_mode == "single_template_batches"
+        )
         self.inner_train = self._get_inner_training_loop()
 
     def _update_recipe_state(self, ckpt_dict: dict[str, Any]) -> None:
@@ -439,7 +431,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             resize_token_embeddings(self._model, self._tokenizer.vocab_size)
 
         # ==================== OPTIMIZER & CHECKPOINT RESUMPTION ====================
-        self._optimizer = self._setup_optimizer(
+        self._setup_optimizer(
             cfg_optimizer=cfg.optimizer,
             optimizer_in_bwd=self._optimizer_in_bwd,
             opt_state_dict=(
@@ -448,15 +440,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 else None
             ),
         )
-        if self._compile_optimizer_step:
-            if self._optimizer_in_bwd:
-                raise ValueError(
-                    "optimizer_in_bwd not supported with compiling the optimizer step"
-                )
-            self._optimizer.step = torch.compile(
-                self._optimizer.step,
-                backend=self._compile_backend,
-            )
 
         if self._resume_from_checkpoint:
             # If async checkpointing is enabled, intermediate checkpoints are saved asynchronously
@@ -837,6 +820,11 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                         ) from e
             utils.log_rank_zero(self._logger, "In-backward optimizers are set up.")
             self._optimizer = None
+
+            if self._compile_optimizer_step:
+                raise ValueError(
+                    "optimizer_in_bwd not supported with compiling the optimizer step"
+                )
         else:
             optimizer = config.instantiate(cfg_optimizer, self._model.parameters())
             if opt_state_dict:
@@ -850,15 +838,11 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             utils.log_rank_zero(self._logger, "Optimizer is initialized.")
             self._optimizer = optimizer
 
-        if self._compile_optimizer_step:
-            if self._optimizer_in_bwd:
-                raise ValueError(
-                    "optimizer_in_bwd not supported with compiling the optimizer step"
+            if self._compile_optimizer_step:
+                self._optimizer.step = torch.compile(
+                    self._optimizer.step,
+                    backend=self._compile_backend,
                 )
-            self._optimizer.step = torch.compile(
-                self._optimizer.step,
-                backend=self._compile_backend,
-            )
 
     def _setup_data(
         self,
@@ -1026,6 +1010,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         t0 = time.perf_counter()
         running_metrics = {}
 
+        # Initialize grads storage
         grads = [torch.zeros_like(p) for p in self._model.parameters()]
 
         self._profiler.start()
@@ -1245,6 +1230,92 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 templates,
             )
 
+    # ==================== TRAIN LOOP HELPERS ====================
+
+    def _optimizer_backward(
+        self,
+        running_metrics: dict[str, torch.Tensor],
+        metrics: dict[str, torch.Tensor],
+        current_loss: torch.Tensor,
+        batch: dict[str, torch.Tensor],
+    ) -> dict[str, torch.Tensor]:
+        # For optimizer in backward, we need to normalize before calling backward
+        # This case and gradient accumulation are mutually exclusive
+        with self.context_parallel_manager(list(batch.values())):
+            running_metrics = log_metrics_over_epoch(
+                metrics,
+                running_metrics,
+                self._device,
+            )
+            if self._optimizer_in_bwd:
+                torch.distributed.all_reduce(running_metrics["current_num_tokens"])
+                torch.distributed.all_reduce(running_metrics["loss"])
+                current_loss = current_loss * (
+                    self.dp_degree / metrics["current_num_tokens"]
+                )
+            current_loss.backward()
+        return running_metrics
+
+    def _optimizer_step(self, running_metrics: dict[str, torch.Tensor]) -> None:
+        # Optimizer step (if not fused in backward call)
+        if not self._optimizer_in_bwd:
+            # Get total number of tokens across all ranks to normalize gradients
+            torch.distributed.all_reduce(running_metrics["current_num_tokens"])
+            # This will ensure that the logged loss matches what we're optimizing
+            torch.distributed.all_reduce(running_metrics["loss"])
+
+            # Manually scale the gradients from unnormalized loss by total # of tokens
+            self._grad_scaler(
+                list(self._model.parameters()),
+                self.world_size / running_metrics["current_num_tokens"],
+                False if self.parallel_dims.tp_enabled else None,
+            )
+
+            if self._clip_grad_norm is not None:
+                grad_norm = torch.nn.utils.clip_grad_norm_(
+                    self._model.parameters(),
+                    max_norm=float(self._clip_grad_norm),
+                )
+                # If sharded, collect the DTensor here
+                if isinstance(grad_norm, DTensor):
+                    grad_norm = grad_norm.full_tensor()
+            self._optimizer.step()
+            self._optimizer.zero_grad(set_to_none=True)
+
+    def _analyze_grads(self, grads, running_metrics):
+        """Placeholder for getting gradients before training starts. Should be subclassed."""
+        pass
+
+    def _get_inner_training_loop(self):
+        """
+        Abstract method that defines how training batches are handled.
+        This provides the extension point for custom gradient approaches.
+
+        Returns:
+            Function that handles individual training steps
+        """
+
+        def _inner_train(
+            batch_idx: int,
+            batch: dict[str, torch.Tensor],
+            running_metrics: dict[str, torch.Tensor],
+            grads: list[torch.Tensor],
+        ) -> tuple[dict[str, torch.Tensor], list[torch.Tensor]]:
+            """
+            Inner training loop for a single batch.
+
+            Args:
+                batch_idx (int): Index of the current batch.
+                batch (dict[str, torch.Tensor]): The input batch.
+                running_metrics (dict[str, torch.Tensor]): Accumulated metrics.
+                grads (list[torch.Tensor]): Accumulated gradients.
+            Returns:
+                Updated running metrics and gradients.
+            """
+            return running_metrics, grads
+
+        return _inner_train
+
     # ==================== HELPERS ====================
 
     def save_checkpoint(self, curr_epoch: int, real_ckpt: bool = True) -> None:
@@ -1327,112 +1398,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 {"sample_table": sample_table},
                 step=self.global_step,
             )
-
-    # ==================== TRAIN LOOP HELPERS ====================
-
-    def _optimizer_backward(
-        self,
-        running_metrics: dict[str, torch.Tensor],
-        metrics: dict[str, torch.Tensor],
-        current_loss: torch.Tensor,
-        batch: dict[str, torch.Tensor],
-    ) -> dict[str, torch.Tensor]:
-        # For optimizer in backward, we need to normalize before calling backward
-        # This case and gradient accumulation are mutually exclusive
-        with self.context_parallel_manager(list(batch.values())):
-            running_metrics = log_metrics_over_epoch(
-                metrics,
-                running_metrics,
-                self._device,
-            )
-            if self._optimizer_in_bwd:
-                torch.distributed.all_reduce(running_metrics["current_num_tokens"])
-                torch.distributed.all_reduce(running_metrics["loss"])
-                current_loss = current_loss * (
-                    self.dp_degree / metrics["current_num_tokens"]
-                )
-            current_loss.backward()
-        return running_metrics
-
-    def _optimizer_backward(
-        self,
-        running_metrics: dict[str, torch.Tensor],
-        metrics: dict[str, torch.Tensor],
-        current_loss: torch.Tensor,
-        batch: dict[str, torch.Tensor],
-    ) -> dict[str, torch.Tensor]:
-        # For optimizer in backward, we need to normalize before calling backward
-        # This case and gradient accumulation are mutually exclusive
-        with self.context_parallel_manager(list(batch.values())):
-            running_metrics = log_metrics_over_epoch(
-                metrics,
-                running_metrics,
-                self._device,
-            )
-            if self._optimizer_in_bwd:
-                torch.distributed.all_reduce(running_metrics["current_num_tokens"])
-                torch.distributed.all_reduce(running_metrics["loss"])
-                current_loss = current_loss * (
-                    self.dp_degree / metrics["current_num_tokens"]
-                )
-            current_loss.backward()
-        return running_metrics
-
-    def _optimizer_step(self, running_metrics: dict[str, torch.Tensor]) -> None:
-        # Optimizer step (if not fused in backward call)
-        if not self._optimizer_in_bwd:
-            # Get total number of tokens across all ranks to normalize gradients
-            torch.distributed.all_reduce(running_metrics["current_num_tokens"])
-            # This will ensure that the logged loss matches what we're optimizing
-            torch.distributed.all_reduce(running_metrics["loss"])
-
-            # Manually scale the gradients from unnormalized loss by total # of tokens
-            self._grad_scaler(
-                list(self._model.parameters()),
-                self.world_size / running_metrics["current_num_tokens"],
-                False if self.parallel_dims.tp_enabled else None,
-            )
-
-            if self._clip_grad_norm is not None:
-                grad_norm = torch.nn.utils.clip_grad_norm_(
-                    self._model.parameters(),
-                    max_norm=float(self._clip_grad_norm),
-                )
-                # If sharded, collect the DTensor here
-                if isinstance(grad_norm, DTensor):
-                    grad_norm = grad_norm.full_tensor()
-            self._optimizer.step()
-            self._optimizer.zero_grad(set_to_none=True)
-
-    def _get_inner_training_loop(self):
-        """
-        Abstract method that defines how training batches are handled.
-        This provides the extension point for custom gradient approaches.
-
-        Returns:
-            Function that handles individual training steps
-        """
-
-        def _inner_train(
-            batch_idx: int,
-            batch: dict[str, torch.Tensor],
-            running_metrics: dict[str, torch.Tensor],
-            grads: list[torch.Tensor],
-        ) -> tuple[dict[str, torch.Tensor], list[torch.Tensor]]:
-            """
-            Inner training loop for a single batch.
-
-            Args:
-                batch_idx (int): Index of the current batch.
-                batch (dict[str, torch.Tensor]): The input batch.
-                running_metrics (dict[str, torch.Tensor]): Accumulated metrics.
-                grads (list[torch.Tensor]): Accumulated gradients.
-            Returns:
-                Updated running metrics and gradients.
-            """
-            return running_metrics, grads
-
-        return _inner_train
 
 
 def get_rank() -> int:

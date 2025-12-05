@@ -1,14 +1,14 @@
 import torch
 
 
-def validate_template_batches(
+def validate_single_sample_batch(
     batch: dict[str, torch.Tensor | list[str]],
     train_max_batch_size: int,
     val_max_batch_size: int,
     split: str,
 ):
-    """The idea of a template_batch is to pack all prompts for a sample into a single batch and then pack the batches with as many samples as possible.
-    A valid template batch is a dictionary with the following keys:
+    """The idea of a single_sample_batch is to pack all prompts for a sample into a single batch and then pack the batches with as many samples as possible.
+    A valid single sample batch is a dictionary with the following keys:
     - 'generation_label': a tensor of shape (batch_size, n) with generation labels
     - 'labels': a tensor of shape (batch_size, n) with labels
     - 'prompt': a tensor of shape (batch_size, m) with prompts
@@ -18,7 +18,7 @@ def validate_template_batches(
     NOTE: The batch size will vary depending how many samples we can pack into a batch.
 
     The function checks the following:
-    1. Validate the basic of the template batch
+    1. Validate the basic of the single sample batch
     2. Validate batch lengths
     3. Validate individual contents of the batch
     """
@@ -26,19 +26,19 @@ def validate_template_batches(
         batch,
         train_max_batch_size,
         val_max_batch_size,
-        is_template_batch=True,
+        is_single_sample_batch=True,
         split=split,
     )
 
 
-def validate_data_batches(
+def validate_single_template_batches(
     batches: list[dict[str, torch.Tensor | list[str]]],
     train_batch_size: int,
     val_batch_size: int,
     split: str,
 ):
-    """The idea of a data_batch is to have a list of batches. In each of the batches we have only one template for different samples. Over all batches in the list we have all templates.
-    A valid template batch is a list of dictionaries with the following keys:
+    """The idea of a single_template_batch is to have a list of batches. In each of the batches we have only one template for different samples. Over all batches in the list we have all templates.
+    A valid template grouped batch is a list of dictionaries with the following keys:
     - 'generation_label': a tensor of shape (batch_size, n) with generation labels
     - 'labels': a tensor of shape (batch_size, n) with labels
     - 'prompt': a tensor of shape (batch_size, m) with prompts
@@ -47,7 +47,7 @@ def validate_data_batches(
     NOTE: The length of the list will vary based on how many templates we have, but the batch size will be the same for all batches.
 
     The function checks the following:
-    1. Validate the basic of the template batch
+    1. Validate the basic of the template grouped batch
     2. Validate batch lengths
     3. Validate individual contents of the batch
     """
@@ -59,7 +59,7 @@ def validate_data_batches(
             batch,
             train_batch_size,
             val_batch_size,
-            is_template_batch=False,
+            is_single_sample_batch=False,
             split=split,
         )
 
@@ -68,10 +68,10 @@ def _validate_basic_batch(
     batch: dict[str, torch.Tensor | list[str]],
     train_max_batch_size: int,
     val_max_batch_size: int,
-    is_template_batch: bool,
+    is_single_sample_batch: bool,
     split: str,
 ):
-    """Function to validate the basics of a batch, either template or data batch. Used to prevent code duplication."""
+    """Function to validate the basics of a batch, either single sample or template batch. Used to prevent code duplication."""
     ### ASSERT GENERAL STRUCTURE ###
     assert isinstance(batch, dict), f"batch should be a dict, but got {type(batch)}"
     expected_keys = {
@@ -81,7 +81,7 @@ def _validate_basic_batch(
         "templates",
         "tokens",
     }
-    if is_template_batch:
+    if is_single_sample_batch:
         expected_keys.add("sample_count")
     assert set(batch.keys()) == expected_keys, (
         f"The 'batch' dictionary should contain {', '.join(expected_keys)}, but contains: {batch.keys()}"
@@ -118,7 +118,7 @@ def _validate_basic_batch(
             f"Batch size must be greater than 0 and less than or equal to max_batch_size: for train: {train_max_batch_size} or for val {val_max_batch_size}, but got {batch_size}"
         )
         # The sample count tells you how many examples are in the batch per sample, so the sum of the sample_count should equal the batch size
-        if is_template_batch:
+        if is_single_sample_batch:
             assert sum(batch["sample_count"]) == batch_size, (
                 f"Sum of sample_count {sum(batch['sample_count'])} must equal batch size {batch_size}"
             )

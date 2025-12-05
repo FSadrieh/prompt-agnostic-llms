@@ -21,7 +21,7 @@ class LossBasedFullFinetune(FullFinetuneRecipeDistributed):
         self._calculate_loss = _get_calculate_loss(cfg.loss_type)
 
     def _get_inner_training_loop(self):
-        def _inner_train_template_batches(
+        def _inner_train_loss_approach(
             batch_idx: int,
             batch: dict[str, torch.Tensor],
             running_metrics: dict[str, torch.Tensor],
@@ -62,7 +62,7 @@ class LossBasedFullFinetune(FullFinetuneRecipeDistributed):
 
             return running_metrics, grads
 
-        return _inner_train_template_batches
+        return _inner_train_loss_approach
 
 
 # ==================== HELPERS ====================
