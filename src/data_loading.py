@@ -93,8 +93,8 @@ class CustomDataLoader:
         self.tokenizer = tokenizer
         self.tokenizer_name = tokenizer_name.replace("/", "_")
         self.train_data_mode = train_data_mode
-        # To keep the validation comparable we always use single sample batches for validation
-        self.val_data_mode = "single_sample_batch"
+        # To keep the validation comparable we always use single template batches for validation. This way we can also look at the gradients
+        self.val_data_mode = "single_template_batches"
         self.data_mode = None
 
         self.batch_size = batch_size
@@ -203,9 +203,10 @@ class CustomDataLoader:
                 )
             return collated_batch
 
+        data_mode = self.data_mode if split == "train" else self.val_data_mode
         return (
             collate_for_single_sample_batch
-            if self.data_mode == "single_sample_batch" or split != "train"
+            if data_mode == "single_sample_batch"
             else collate_for_single_template_batches
         )
 
@@ -387,9 +388,10 @@ def make_preprocess_function(
         Therefore, we create single template batches, which are lists of batches (of the specified batch size), where each batch contains the examples for one template.
         The single template batches ensures 1 and 2. To ensure 3 we shuffle the single template batches afterwards and need to set gradient accumulation steps to > 1.
         """
-        single_template_batches = []
+        # batches is a list of all single template batches
+        batches = []
         # We want a batch per template. So single_template_batch needs to be the same length as the number of templates
-        single_template_batch = [
+        single_template_batches = [
             {"batch_tokens": [], "batch_prompt": [], "batch_generation_label": []}
             for _ in examples["templates"][0]
         ]
@@ -406,27 +408,27 @@ def make_preprocess_function(
             # If the batch should be full we flush it
             # Note on dataset borders it does not need to be full
             if sample_idx % batch_size == 0 and sample_idx > 0:
-                single_template_batches.append(
+                batches.append(
                     [
                         _flush_batch(
-                            batch_tokens=single_sample_batch["batch_tokens"],
-                            batch_prompt=single_sample_batch["batch_prompt"],
-                            batch_generation_label=single_sample_batch[
+                            batch_tokens=single_template_batch["batch_tokens"],
+                            batch_prompt=single_template_batch["batch_prompt"],
+                            batch_generation_label=single_template_batch[
                                 "batch_generation_label"
                             ],
                             batch_templates=[template_name]
-                            * len(single_sample_batch["batch_tokens"]),
+                            * len(single_template_batch["batch_tokens"]),
                         )
                         # We match each single_sample_batch with its template_name
-                        for single_sample_batch, template_name in zip(
-                            single_template_batch,
+                        for single_template_batch, template_name in zip(
+                            single_template_batches,
                             examples["templates"][start_of_batch_idx],
                         )
                     ]
                 )
                 # Reset the single template batch for the next sample
                 start_of_batch_idx = sample_idx
-                single_template_batch = [
+                single_template_batches = [
                     {
                         "batch_tokens": [],
                         "batch_prompt": [],
@@ -442,17 +444,17 @@ def make_preprocess_function(
                 # We make sure each batch has only one dataset. Thus we throw away the first examples of the next dataset and create a smaller batch
                 if example_template not in examples["templates"][start_of_batch_idx]:
                     continue
-                single_template_batch[example_idx]["batch_tokens"].append(
+                single_template_batches[example_idx]["batch_tokens"].append(
                     torch.tensor(example_tokens)
                 )
-                single_template_batch[example_idx]["batch_prompt"].append(
+                single_template_batches[example_idx]["batch_prompt"].append(
                     torch.tensor(example_prompt)
                 )
-                single_template_batch[example_idx]["batch_generation_label"].append(
+                single_template_batches[example_idx]["batch_generation_label"].append(
                     torch.tensor(make_generation_label(example_tokens, example_prompt))
                 )
 
-        return {"batches": single_template_batches}
+        return {"batches": batches}
 
     if data_mode == "single_sample_batch":
         return single_sample_batch_preprocess_function

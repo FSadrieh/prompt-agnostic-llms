@@ -42,9 +42,9 @@ from tqdm import tqdm
 import wandb
 from src.data_loading import CustomDataLoader
 from src.generate import InferenceRecipe
-from src.generate_utils import get_em_per_prompt, make_sanity_check
-from src.train_utils import (calculate_custom_losses, calculate_total_metrics,
-                             log_metrics_over_epoch, wait_for_debugger)
+from src.generate_utils import make_sanity_check, populate_sample_table
+from src.train_utils import (calculate_single_template_batches_losses,
+                             calculate_total_metrics, wait_for_debugger)
 
 
 class FullFinetuneRecipeDistributed(FTRecipeInterface):
@@ -207,26 +207,13 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self._log_peak_memory_stats = False
 
         # ==================== TRAINING CONFIGURATION ====================
+        # Note we have removed optimizer_in_bwd support for this recipe
         self._resume_from_checkpoint = cfg.resume_from_checkpoint
         self._gradient_accumulation_steps = cfg.gradient_accumulation_steps
-        self._optimizer_in_bwd = cfg.get("optimizer_in_bwd", False)
         self._clip_grad_norm = cfg.get("clip_grad_norm", None)
         self._checkpoint_client = CheckpointClient(cfg)
         self._enable_fp8_training = cfg.get("enable_fp8_training", False)
         self._fp8_recipe_name = cfg.get("fp8_recipe_name", None)
-
-        # Optimizer in backward is not compatible with gradient accumulation or gradient clipping
-        if self._optimizer_in_bwd:
-            if self._clip_grad_norm is not None:
-                raise RuntimeError(
-                    "Gradient clipping is not supported with optimizer in bwd."
-                    "Please set clip_grad_norm=None, or optimizer_in_bwd=False."
-                )
-            if self._gradient_accumulation_steps > 1:
-                raise RuntimeError(
-                    "Gradient accumulation is not supported with optimizer in bwd."
-                    "Please set gradient_accumulation_steps=1, or optimizer_in_bwd=False."
-                )
 
         # ==================== ACTIVATION CHECKPOINTING/OFFLOADING ====================
         self._enable_activation_checkpointing = cfg.get(
@@ -299,9 +286,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self.squad = SQuAD(
             dist_sync_on_step=True,
         ).to(self._device)
-        self.individual_squad = SQuAD(
-            dist_sync_on_step=True,
-        ).to(self._device)
         self.rouge = ROUGEScore(
             dist_sync_on_step=True,
         ).to(self._device)
@@ -312,8 +296,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             ignore_index=-100, dist_sync_on_step=False, sync_on_compute=False
         ).to(self._device)
 
-        # ==================== CUSTOM LOSS & GENERATION SETUP ====================
-        self.custom_loss = nn.CrossEntropyLoss(ignore_index=-100, reduction="none")
         self.generator = InferenceRecipe(
             cfg=cfg,
             device=self._device,
@@ -322,12 +304,19 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         )
         self.current_checkpoint_dir = cfg.checkpointer.checkpoint_dir
 
-        # ==================== CUSTOM TRAINING LOGIC SETUP ====================
         self.sanity_check_generation = cfg.sanity_check_generation
-        self.is_single_template_batchesate_batches = (
-            cfg.dataset.data_mode == "single_template_batches"
-        )
         self.inner_train = self._get_inner_training_loop()
+
+        self.sample_table = wandb.Table(
+            columns=[
+                "timestep",
+                "template",
+                "prompt",
+                "pred",
+                "pred_with_st",
+                "label",
+            ]
+        )
 
     def _update_recipe_state(self, ckpt_dict: dict[str, Any]) -> None:
         """
@@ -433,7 +422,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # ==================== OPTIMIZER & CHECKPOINT RESUMPTION ====================
         self._setup_optimizer(
             cfg_optimizer=cfg.optimizer,
-            optimizer_in_bwd=self._optimizer_in_bwd,
             opt_state_dict=(
                 checkpoint_dict[training.OPT_KEY]
                 if training.OPT_KEY in checkpoint_dict
@@ -450,12 +438,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 try:
                     checkpoint_dict = (
                         self._checkpoint_client.load_distributed_checkpoint(
-                            self._model,
-                            (
-                                self._optim_ckpt_wrapper
-                                if self._optimizer_in_bwd
-                                else self._optimizer
-                            ),
+                            self._model, self._optimizer
                         )
                     )
                 except Exception as e:
@@ -486,7 +469,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         data_config = {
             "tokenizer": self._tokenizer,
             "tokenizer_name": tokenizer_name,
-            "train_data_mode": cfg.dataset["data_mode"],
+            "train_data_mode": self.train_data_mode,
             "batch_size": cfg.batch_size,
             "firstn_datasets": cfg.dataset.get("firstn_datasets", None),
             "seed": cfg.get("seed", self.seed),
@@ -565,24 +548,13 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 )
             return None
 
-        if self._optimizer_in_bwd:
-            # Use the first optimizer from the wrapper to represent the learning rate
-            optimizer = next(iter(self._optim_ckpt_wrapper.optim_map.values()))
-        else:
-            # Standard case: use the single optimizer
-            optimizer = self._optimizer
-
         # Instantiate the learning rate scheduler
         lr_scheduler = config.instantiate(
             cfg_lr_scheduler,
-            optimizer,
+            self._optimizer,
             num_training_steps=num_training_steps,
             last_epoch=last_epoch,
         )
-
-        if self._optimizer_in_bwd:
-            # Modify the scheduler for optimizer_in_bwd case
-            self._optim_ckpt_wrapper.set_lr_scheduler(lr_scheduler)
 
         if self._is_rank_zero:
             self._logger.info("Learning rate scheduler is initialized.")
@@ -783,66 +755,25 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
     def _setup_optimizer(
         self,
         cfg_optimizer: DictConfig,
-        optimizer_in_bwd: bool = False,
         opt_state_dict: Optional[dict[str, Any]] = None,
     ):
-        if optimizer_in_bwd:
-            # Maintain a dict of optims for every parameter.
-            optim_dict = {
-                param: config.instantiate(cfg_optimizer, [param])
-                for param in self._model.parameters()
-            }
-
-            # Register optimizer step hooks on the model to run optimizer in backward.
-            training.register_optim_in_bwd_hooks(
-                model=self._model, optim_dict=optim_dict
+        optimizer = config.instantiate(cfg_optimizer, self._model.parameters())
+        if opt_state_dict:
+            training.load_from_full_optimizer_state_dict(
+                self._model,
+                optimizer,
+                opt_state_dict,
+                self._device,
             )
-            # Create a wrapper for checkpoint save/load of optimizer states when running in backward.
-            self._optim_ckpt_wrapper = training.create_optim_in_bwd_wrapper(
-                model=self._model, optim_dict=optim_dict
+
+        utils.log_rank_zero(self._logger, "Optimizer is initialized.")
+        self._optimizer = optimizer
+
+        if self._compile_optimizer_step:
+            self._optimizer.step = torch.compile(
+                self._optimizer.step,
+                backend=self._compile_backend,
             )
-            # Load optimizer states for each param. If optimizer states are being restored in an optimizer in
-            # backward run, these need to have been saved with the same setting. Cannot restore from runs that
-            # did not use optimizer in backward.
-            if opt_state_dict is not None:
-                for param in opt_state_dict.keys():
-                    try:
-                        training.load_from_full_optimizer_state_dict(
-                            self._model,
-                            self._optim_ckpt_wrapper.optim_map[param],
-                            opt_state_dict[param],
-                            self._device,
-                        )
-                    except BaseException as e:
-                        raise RuntimeError(
-                            "Failed loading in-backward optimizer checkpoints."
-                            "Please make sure run being restored from was using in-backward optimizer."
-                        ) from e
-            utils.log_rank_zero(self._logger, "In-backward optimizers are set up.")
-            self._optimizer = None
-
-            if self._compile_optimizer_step:
-                raise ValueError(
-                    "optimizer_in_bwd not supported with compiling the optimizer step"
-                )
-        else:
-            optimizer = config.instantiate(cfg_optimizer, self._model.parameters())
-            if opt_state_dict:
-                training.load_from_full_optimizer_state_dict(
-                    self._model,
-                    optimizer,
-                    opt_state_dict,
-                    self._device,
-                )
-
-            utils.log_rank_zero(self._logger, "Optimizer is initialized.")
-            self._optimizer = optimizer
-
-            if self._compile_optimizer_step:
-                self._optimizer.step = torch.compile(
-                    self._optimizer.step,
-                    backend=self._compile_backend,
-                )
 
     def _setup_data(
         self,
@@ -867,7 +798,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         return dataloader
 
-    def _loss_step(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor]:
+    def _loss_step(
+        self, batch: dict[str, torch.Tensor]
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         # Shape [b, s], needed for the loss not the model
         labels = batch["labels"]
 
@@ -892,12 +825,15 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
     def validate(self) -> dict[str, float]:
         """
         Run validation loop and return average validation loss.
+
+        The validation loop includes teacher forcing loss and gradient computation; and generation.
         """
-        self._model.eval()
+        self._model.eval()  # TODO: is this correct
         for m in (self.acc, self.bleu, self.squad, self.rouge, self.ppl):
             m.reset()
         running_metrics = {}
-        self.em_per_prompt = {}
+        last_tokens = torch.tensor(0.0)
+        running_em_per_template: dict[str, torch.tensor] = {}
 
         self.generator.setup(  # TODO: SEE ERROR_AVR.TXT??
             self.current_checkpoint_dir,
@@ -905,50 +841,58 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             [self._tokenizer.eos_id, self._tokenizer.special_tokens["<|eot_id|>"]],
         )
 
-        with torch.no_grad():
-            for batch_idx, batch in tqdm(
-                enumerate(self._val_dataloader),
-                disable=not self._is_rank_zero,
-                desc="Validating",
-                total=self._eval_batches if self._eval_batches > 0 else None,
-            ):
-                if batch_idx >= self._eval_batches and self._eval_batches > 0:
-                    break
+        for batch_idx, template_grouped_batches in tqdm(
+            enumerate(self._val_dataloader),
+            disable=not self._is_rank_zero,
+            desc="Validating",
+            total=self._eval_batches if self._eval_batches > 0 else None,
+        ):
+            if batch_idx >= self._eval_batches and self._eval_batches > 0:
+                break
 
-                templates = batch.pop("templates", None)
-                utils.batch_to_device(batch, self._device)
+            grads_per_template, running_metrics, em_per_template = (
+                self._get_gradients_and_metrics_per_template(
+                    template_grouped_batches,
+                    running_metrics,
+                    batch_idx,
+                    should_calculate_val_metrics=True,
+                )
+            )
 
-                loss, logits = self._loss_step(batch)
+            # Store EM per template
+            # We first want to multiply it by the number of tokens for the batch
+            new_tokens = running_metrics["num_tokens"] - last_tokens
+            last_tokens = running_metrics["num_tokens"]
+            for prompt, em in em_per_template.items():
+                running_em_per_template[prompt] = running_em_per_template.get(
+                    prompt, torch.tensor(0.0)
+                ) + (em * new_tokens)
 
-                metrics = calculate_custom_losses(
-                    self.custom_loss,
-                    logits,
-                    batch["labels"],
-                    batch["sample_count"].tolist(),
+            # Analyze the gradients
+            mean_grad = grads_per_template.mean(dim=0, keepdim=True)
+            grad_norms = grads_per_template.norm(dim=1)
+            cos_sims = torch.nn.functional.cosine_similarity(
+                grads_per_template, mean_grad, dim=1
+            )
+            l2_dists = torch.norm(grads_per_template - mean_grad, dim=1)
+            grad_variance = torch.var(grads_per_template, dim=0).mean()
+            gradient_metrics = {
+                "grad/norms_mean": grad_norms.mean().item(),
+                "grad/norms_std": grad_norms.std().item(),
+                "grad/cos_sims_mean": cos_sims.mean().item(),
+                "grad/cos_sims_std": cos_sims.std().item(),
+                "grad/l2_dists_mean": l2_dists.mean().item(),
+                "grad/l2_dists_std": l2_dists.std().item(),
+                "grad/variance": grad_variance.item(),
+            }
+            for key, value in gradient_metrics.items():
+                running_metrics[key] = (
+                    running_metrics.get(key, torch.tensor(0.0, device=self._device))
+                    + value
                 )
 
-                metrics["loss"] = loss
-
-                metrics["current_num_tokens"] = (
-                    batch["labels"] != self._loss_fn.ignore_index
-                ).sum()
-
-                self.ppl.update(
-                    logits,
-                    batch["labels"],
-                )
-                predictions = torch.argmax(logits, axis=-1).view(-1)
-                mask = batch["labels"].view(-1).ne(-100)
-                self.acc.update(
-                    preds=predictions[mask],
-                    target=batch["labels"].view(-1)[mask],
-                )
-
-                self.generate(batch, templates, batch_idx)
-
-                running_metrics = log_metrics_over_epoch(
-                    metrics, running_metrics, self._device
-                )
+            del grads_per_template
+            del mean_grad
 
         # Aggregate validation metrics across all ranks
         metrics = calculate_total_metrics(running_metrics)
@@ -956,29 +900,23 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # Validation metrics
         log_dict = {
             "val/accuracy": self.acc.compute().item(),
-            "val/loss": metrics["loss"],
-            "val/mean_loss": metrics["mean"],
-            "val/sum_loss": metrics["sum"],
-            "val/distance_loss": metrics["distance"],
-            "val/var_loss": metrics["variance"],
             "val/ppl": self.ppl.compute().item(),
+            # Generation metrics
+            "val/exact_match": squad_metrics["exact_match"].item(),
+            "val/f1": squad_metrics["f1"].item(),
+            "val/bleu": self.bleu.compute().item(),
+            "val/rougeL": self.rouge.compute()["rougeL_fmeasure"].item(),
+            "sample_table": self.sample_table,
         }
+        for key, value in metrics.items():
+            if key not in ["num_tokens"]:
+                log_dict[f"val/{key}"] = value
 
-        # Generation metrics
-        log_dict.update(
-            {
-                "val/exact_match": squad_metrics["exact_match"].item(),
-                "val/f1": squad_metrics["f1"].item(),
-                "val/bleu": self.bleu.compute().item(),
-                "val/rougeL": self.rouge.compute()["rougeL_fmeasure"].item(),
-            }
-        )
-
-        for prompt, em in self.em_per_prompt.items():
-            em = torch.tensor(em)
-            num_samples = em.shape[0]
+        for prompt, em in running_em_per_template.items():
             log_dict[f"em/{prompt}"] = (
-                (em.sum() / num_samples) if num_samples > 0 else 0.0
+                (em / running_metrics["num_tokens"])
+                if running_metrics["num_tokens"] > 0
+                else 0.0
             )
 
         self._logger.info(f"Validation loss: {metrics['loss']:.4f}")
@@ -1000,25 +938,19 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         training.cleanup_before_training()
 
         # zero out the gradients before starting training
-        if not self._optimizer_in_bwd:
-            self._optimizer.zero_grad()
-        else:
-            for opt in self._optim_ckpt_wrapper.optim_map.values():
-                opt.zero_grad()
+        self._optimizer.zero_grad()
 
         # Initialize tokens count and running loss (for grad accumulation)
         t0 = time.perf_counter()
         running_metrics = {}
 
         # Initialize grads storage
-        grads = [torch.zeros_like(p) for p in self._model.parameters()]
+        self.grads: torch.Tensor = torch.tensor([])
 
         self._profiler.start()
+
         # Validate before training starts
-        if (
-            self._run_val_every_n_steps is not None
-            and self.global_step % self._run_val_every_n_steps == 0
-        ):
+        if self._run_val_every_n_steps is not None:
             self.validate()
 
         # self.epochs_run should be non-zero when we're resuming from a checkpoint
@@ -1035,11 +967,30 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 ):
                     torch.cuda.memory._record_memory_history()
 
-                running_metrics, grads = self.inner_train(
-                    idx, batch, running_metrics, grads
-                )
+                running_metrics = self.inner_train(idx, batch, running_metrics)
 
                 if (idx + 1) % self._gradient_accumulation_steps == 0:
+                    # Get total number of tokens across all ranks to normalize gradients
+                    torch.distributed.all_reduce(running_metrics["num_tokens"])
+
+                    # Manually scale the gradients from unnormalized loss by total # of tokens
+                    # The inverse operation of the loss normalization done in each batch
+                    self._grad_scaler(
+                        list(self._model.parameters()),
+                        self.world_size / running_metrics["num_tokens"],
+                        False if self.parallel_dims.tp_enabled else None,
+                    )
+
+                    if self._clip_grad_norm is not None:
+                        grad_norm = torch.nn.utils.clip_grad_norm_(
+                            self._model.parameters(),
+                            max_norm=float(self._clip_grad_norm),
+                        )
+                        # If sharded, collect the DTensor here
+                        if isinstance(grad_norm, DTensor):
+                            grad_norm = grad_norm.full_tensor()
+                    self._optimizer.step()
+                    self._optimizer.zero_grad(set_to_none=True)
                     # Update the number of steps when the weights are updated
                     self.global_step += 1
 
@@ -1057,42 +1008,34 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                     ):
                         precompute_float8_dynamic_scale_for_fsdp(self._model)
 
-                    total_metrics = calculate_total_metrics(running_metrics)
                     pbar.update(1)
-                    pbar.set_description(
-                        f"{curr_epoch + 1}|{self.global_step}|Loss: {total_metrics['loss']}"
-                    )
+                    pbar.set_description(f"{curr_epoch + 1}|{self.global_step}")
 
                     # Log per-step metrics
                     if (
                         self.global_step % self._log_every_n_steps == 0
                         and self._is_rank_zero
                     ):
+                        # As done above we need to aggregate them over the ranks
+                        total_metrics = calculate_total_metrics(running_metrics)
                         time_per_step = time.perf_counter() - t0
                         log_dict = {
                             "train/loss": total_metrics["loss"],
-                            "lr": get_lr(
-                                (
-                                    self._optimizer
-                                    if not self._optimizer_in_bwd
-                                    else self._optim_ckpt_wrapper
-                                ),
-                            ),
+                            "lr": get_lr(self._optimizer),
                             "tokens_per_second_per_gpu": (
-                                total_metrics["current_num_tokens"]
+                                total_metrics["num_tokens"]
                                 / self.parallel_dims.non_data_parallel_size
                             )
                             / (time_per_step * self.world_size),
                         }
                         for key, value in total_metrics.items():
-                            if key not in ["current_num_tokens", "loss"]:
-                                log_dict[f"train/{key}_loss"] = value
+                            if key not in ["num_tokens", "loss"]:
+                                log_dict[f"train/{key}"] = value
                         if self._log_peak_memory_stats:
                             log_dict.update(
                                 training.get_memory_stats(device=self._device)
                             )
                         if self._clip_grad_norm is not None:
-                            grad_norm = None  # TODO: I put a TODO here but dont remember for what??
                             log_dict.update({"grad_norm": grad_norm})
                         self._metric_logger.log_dict(
                             log_dict,
@@ -1146,7 +1089,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self._metric_logger.close()
         destroy_process_group()
 
-    def generate(self, batch, templates, batch_idx):
+    def generate(
+        self, batch: dict[str, torch.Tensor], batch_idx: int, template_name: str
+    ) -> float:
         """
         Generate while training to log EM and F1 scores.
         """
@@ -1178,13 +1123,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         squad_pred = [
             {"id": str(i), "prediction_text": text} for i, text in enumerate(pred_text)
         ]
-        self.em_per_prompt = get_em_per_prompt(
-            squad_pred,
-            squad_label,
-            templates,
-            self.individual_squad,
-            self.em_per_prompt,
-        )
 
         self.squad.update(preds=squad_pred, target=squad_label)
         for i, pred in enumerate(pred_text):
@@ -1203,88 +1141,25 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                     self._tokenizer,
                 )
 
-            # We want to include special tokens in the predictions
-            reversed_special_tokens = {
-                v: k for k, v in self._tokenizer.special_tokens.items()
-            }
-            pred_text_with_st = [
-                "".join(
-                    [
-                        (
-                            self._tokenizer.decode([p])
-                            if self._tokenizer.decode([p]) != ""
-                            else reversed_special_tokens[p]
-                        )
-                        for p in prediction
-                    ]
+            self.sample_table.add_data(
+                *populate_sample_table(
+                    self._tokenizer,
+                    self.global_step,
+                    predictions[0],
+                    template_name,
+                    prompts[0],
+                    pred_text[0],
+                    label_text[0],
                 )
-                for prediction in predictions.tolist()
-            ]
-            self.populate_sample_table(
-                prompts,
-                pred_text,
-                pred_text_with_st,
-                label_text,
-                squad_pred,
-                squad_label,
-                templates,
             )
+
+        # Get EM for this batch
+        # #TODO: We could normalize by number of tokens of each sample (currently only normalized by tokens in one batch)
+        return sum(pred_text[i] == label_text[i] for i in range(len(label_text))) / len(
+            label_text
+        )
 
     # ==================== TRAIN LOOP HELPERS ====================
-
-    def _optimizer_backward(
-        self,
-        running_metrics: dict[str, torch.Tensor],
-        metrics: dict[str, torch.Tensor],
-        current_loss: torch.Tensor,
-        batch: dict[str, torch.Tensor],
-    ) -> dict[str, torch.Tensor]:
-        # For optimizer in backward, we need to normalize before calling backward
-        # This case and gradient accumulation are mutually exclusive
-        with self.context_parallel_manager(list(batch.values())):
-            running_metrics = log_metrics_over_epoch(
-                metrics,
-                running_metrics,
-                self._device,
-            )
-            if self._optimizer_in_bwd:
-                torch.distributed.all_reduce(running_metrics["current_num_tokens"])
-                torch.distributed.all_reduce(running_metrics["loss"])
-                current_loss = current_loss * (
-                    self.dp_degree / metrics["current_num_tokens"]
-                )
-            current_loss.backward()
-        return running_metrics
-
-    def _optimizer_step(self, running_metrics: dict[str, torch.Tensor]) -> None:
-        # Optimizer step (if not fused in backward call)
-        if not self._optimizer_in_bwd:
-            # Get total number of tokens across all ranks to normalize gradients
-            torch.distributed.all_reduce(running_metrics["current_num_tokens"])
-            # This will ensure that the logged loss matches what we're optimizing
-            torch.distributed.all_reduce(running_metrics["loss"])
-
-            # Manually scale the gradients from unnormalized loss by total # of tokens
-            self._grad_scaler(
-                list(self._model.parameters()),
-                self.world_size / running_metrics["current_num_tokens"],
-                False if self.parallel_dims.tp_enabled else None,
-            )
-
-            if self._clip_grad_norm is not None:
-                grad_norm = torch.nn.utils.clip_grad_norm_(
-                    self._model.parameters(),
-                    max_norm=float(self._clip_grad_norm),
-                )
-                # If sharded, collect the DTensor here
-                if isinstance(grad_norm, DTensor):
-                    grad_norm = grad_norm.full_tensor()
-            self._optimizer.step()
-            self._optimizer.zero_grad(set_to_none=True)
-
-    def _analyze_grads(self, grads, running_metrics):
-        """Placeholder for getting gradients before training starts. Should be subclassed."""
-        pass
 
     def _get_inner_training_loop(self):
         """
@@ -1299,8 +1174,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             batch_idx: int,
             batch: dict[str, torch.Tensor],
             running_metrics: dict[str, torch.Tensor],
-            grads: list[torch.Tensor],
-        ) -> tuple[dict[str, torch.Tensor], list[torch.Tensor]]:
+        ) -> dict[str, torch.Tensor]:
             """
             Inner training loop for a single batch.
 
@@ -1308,13 +1182,99 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 batch_idx (int): Index of the current batch.
                 batch (dict[str, torch.Tensor]): The input batch.
                 running_metrics (dict[str, torch.Tensor]): Accumulated metrics.
-                grads (list[torch.Tensor]): Accumulated gradients.
             Returns:
                 Updated running metrics and gradients.
             """
-            return running_metrics, grads
+            raise NotImplementedError("_inner_train must be implemented in subclass.")
 
         return _inner_train
+
+    # ==================== GRADIENT HELPERS ====================
+    def _get_gradients_and_metrics_per_template(
+        self,
+        template_grouped_batches: list[dict[str, torch.Tensor]],
+        running_metrics: dict[str, torch.Tensor],
+        batch_idx: int,
+        should_calculate_val_metrics: bool = False,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor], dict[str, float]]:
+        """
+        For single template batches we compute gradients and metrics per template,
+        by doing the forward and backward pass for each template sequentially.
+        This funtion is used in gradient training as well as in validation.
+
+        template_grouped_batches: list[dict[str, torch.Tensor]]: List of batches, each which only one template
+        running_metrics: dict[str, torch.Tensor]: Metrics accumulated so far
+        batch_idx: int: Index of the current batch
+        should_calculate_val_metrics: bool: Whether to calculate validation metrics
+
+        Returns:
+        grads_per_template: list[list[torch.Tensor]]: The gradients per template and per parameter
+        template_metrics: list[dict[str, torch.Tensor]]: The metrics per template
+        em_per_template: list[float]: The exact match per template (Only if should_calculate_val_metrics is True)
+        """
+        metrics_per_template: list[dict[str, torch.Tensor]] = []
+        # Store gradients per template
+        grads_per_template: list[torch.Tensor] = []
+        em_per_template = {}
+
+        for single_template_batch in template_grouped_batches:
+
+            templates = single_template_batch.pop("templates", None)
+            utils.batch_to_device(single_template_batch, self._device)
+
+            with self.context_parallel_manager(list(single_template_batch.values())):
+                # Calculate the number of unmasked tokens in the current batch
+                current_num_tokens = (
+                    single_template_batch["labels"] != self._loss_fn.ignore_index
+                ).sum()
+                loss, logits = self._loss_step(single_template_batch)
+
+                # Loss is normalized by default so we multiply by the number of tokens
+                # We want to achieve a token weighted mean accross templates and batches
+                # We divide later by the total number of tokens
+                current_loss = loss * current_num_tokens
+                current_loss.backward()
+
+                if should_calculate_val_metrics:
+                    self.ppl.update(
+                        logits,
+                        single_template_batch["labels"],
+                    )
+                    predictions = torch.argmax(logits, axis=-1).view(-1)
+                    mask = single_template_batch["labels"].view(-1).ne(-100)
+                    self.acc.update(
+                        preds=predictions[mask],
+                        target=single_template_batch["labels"].view(-1)[mask],
+                    )
+
+                    em_per_template[templates[0]] = self.generate(
+                        single_template_batch, batch_idx, templates[0]
+                    )
+
+                metrics_per_template.append(
+                    {"loss": current_loss, "num_tokens": current_num_tokens}
+                )
+                grads_per_template.append(self._get_gradients())
+
+                # We remove the gradients from the model to avoid accumulation across templates
+                # We will reapply them later
+                self._optimizer.zero_grad(set_to_none=True)
+
+        current_metrics = calculate_single_template_batches_losses(metrics_per_template)
+
+        for key, value in current_metrics.items():
+            running_metrics[key] = (
+                running_metrics.get(key, torch.tensor(0.0, device=self._device)) + value
+            )
+
+        return torch.stack(grads_per_template), running_metrics, em_per_template
+
+    def _get_gradients(self) -> torch.Tensor:
+        grads_per_parameter: list[torch.Tensor] = []
+        for p in self._model.parameters():
+            if p.grad is not None:
+                grads_per_parameter.append(p.grad.detach().clone())
+        return torch.cat([g.view(-1) for g in grads_per_parameter])
 
     # ==================== HELPERS ====================
 
@@ -1326,11 +1286,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         epoch = curr_epoch if real_ckpt else self.total_epochs + 100
         self._checkpoint_client.save_checkpoint(
             model=self._model,
-            optimizer=(
-                self._optimizer
-                if not self._optimizer_in_bwd
-                else self._optim_ckpt_wrapper
-            ),
+            optimizer=self._optimizer,
             training_progress=TrainingProgress(
                 seed=self.seed,
                 epochs_run=self.epochs_run,
@@ -1342,62 +1298,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         )
         # After saving the checkpoint, we can safely update the current checkpoint directory
         self.current_checkpoint_dir = self._output_dir + f"/epoch_{epoch}"
-
-    def populate_sample_table(
-        self,
-        prompts: torch.Tensor,
-        pred_text: list[str],
-        pred_text_with_st: list[str],
-        label_text: list[str],
-        squad_pred: list[str],
-        squad_label: list[str],
-        templates: list[str],
-    ):
-        prompts = [
-            self._tokenizer.decode(prompt, truncate_at_eos=True)
-            for prompt in prompts.tolist()
-        ]
-        self._logger.info(
-            f"Generated example:\nPrompt:\n{prompts[0]}\nPred:{pred_text[0]}\nLabel:{label_text[0]}"
-        )
-        ems, f1s = [], []
-        for i in range(len(prompts)):
-            self.individual_squad.reset()
-            self.individual_squad.update(preds=[squad_pred[i]], target=[squad_label[i]])
-            individual_metrics = self.individual_squad.compute()
-            ems.append(individual_metrics["exact_match"].item())
-            f1s.append(individual_metrics["f1"].item())
-
-        timestep = [self.global_step] * len(pred_text)
-        sample_table = wandb.Table(
-            columns=[
-                "timestep",
-                "template",
-                "prompt",
-                "pred",
-                "pred_with_st",
-                "label",
-                "em",
-                "f1",
-            ],
-            data=list(
-                zip(
-                    timestep,
-                    templates,
-                    prompts,
-                    pred_text,
-                    pred_text_with_st,
-                    label_text,
-                    ems,
-                    f1s,
-                )
-            ),
-        )
-        if self._is_rank_zero:
-            self._metric_logger.log_dict(
-                {"sample_table": sample_table},
-                step=self.global_step,
-            )
 
 
 def get_rank() -> int:

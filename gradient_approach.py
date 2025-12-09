@@ -2,7 +2,7 @@ import sys
 
 import torch
 from omegaconf import DictConfig
-from torchtune import config, utils
+from torchtune import config
 
 from src.custom_full_finetune_distributed import FullFinetuneRecipeDistributed
 
@@ -15,117 +15,84 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
     def __init__(self, cfg: DictConfig) -> None:
         """Initialize base recipe with TorchTune functionality."""
         super().__init__(cfg)
-        self.aggregate = get_gradient_aggregation(cfg.gradient_aggregation_type)
+        self.set_gradient_aggregation(cfg.gradient_aggregation_type)
+
+        self.train_data_mode = "single_template_batches"
 
     def _get_inner_training_loop(self):
-        def _inner_train_data_batches(
-            dataset_batch_idx: int,
-            dataset_batch: list[dict[str, torch.Tensor]],
+        def _inner_train_gradient_approach(
+            batch_idx: int,
+            template_grouped_batches: list[dict[str, torch.Tensor]],
             running_metrics: dict[str, torch.Tensor],
-            grads,
-        ) -> tuple[dict[str, torch.Tensor], list[torch.Tensor]]:
-            template_metrics: list[dict[str, torch.Tensor]] = []
-            grads_per_param = [[] for _ in grads]
+        ) -> dict[str, torch.Tensor]:
+            """
+            Special training loop for gradient-based fine-tuning. Note this assumes template_grouped_batches.
+            This means that each micro batch only contains one template with multiple data points.
+            We calculate gradients for each template in the batch and then aggregate them.
 
-            for template_batch in dataset_batch:
-                template_batch.pop("templates", None)
-                utils.batch_to_device(template_batch, self._device)
+            batch_idx: int: Keeps track when to perform an optimizer step
+            template_grouped_batches:  list[dict[str, torch.Tensor]]: List of the single template batches
+            running_metrics: dict[str, torch.Tensor]: Metrics collected over the course of training
 
-                # Loss is normalized by default so we multiply by the number of tokens
-                # This way we can normalize by the total number of tokens if we're accumulating gradients
-                with self.context_parallel_manager(list(template_batch.values())):
-                    loss = self._loss_step(template_batch)[0]
+            Returns:
+                running_metrics: dict[str, torch.Tensor]: Updated running metrics
+            """
+            grads_per_template, running_metrics, _ = (
+                self._get_gradients_and_metrics_per_template(
+                    template_grouped_batches, running_metrics, batch_idx
+                )
+            )
 
-                    metrics: dict[str, torch.Tensor] = {"loss": loss}
+            # Aggregate the gradients for all templates in the batch
+            if self.grads.numel() == 0:
+                self.grads = self.aggregate(grads_per_template)
+            else:
+                self.grads += self.aggregate(grads_per_template)
+            del grads_per_template  # Free up memory
 
-                    # Calculate the number of unmasked tokens in the current batch
-                    # and increment the total number of tokens seen in the step
-                    metrics["current_num_tokens"] = (
-                        template_batch["labels"] != self._loss_fn.ignore_index
-                    ).sum()
-                    current_loss = loss * metrics["current_num_tokens"]
-
-                    template_metrics.append(metrics)
-
-                    running_metrics = self._optimizer_backward(
-                        running_metrics, metrics, current_loss, template_batch
-                    )
-                    grads_per_param = self.get_gradients(grads_per_param, self._model)
-                    self._optimizer.zero_grad(set_to_none=True)
-
-            dataset_metrics = calculate_custom_data_batch_losses(
-                template_metrics
-            )  # TODO: Check how we can use this
-            grads = self.aggregate(grads_per_param, grads)
-
-            if (dataset_batch_idx + 1) % self._gradient_accumulation_steps == 0:
+            if (batch_idx + 1) % self._gradient_accumulation_steps == 0:
+                # Reattach gradients to model to prepare for optimizer step
                 with torch.no_grad():
-                    for parameter, grad in zip(self._model.parameters(), grads):
+                    grad_pointer = 0
+                    for parameter in self._model.parameters():
                         if parameter.requires_grad:
-                            parameter.grad = (
-                                None if grad is None else grad.to(parameter.device)
-                            )
+                            parameter_length = parameter.numel()
+                            parameter.grad = self.grads[
+                                grad_pointer : grad_pointer + parameter_length
+                            ].view_as(parameter)
+                            grad_pointer += parameter_length
 
-                grads = [torch.zeros_like(p) for p in self._model.parameters()]
+                # Reset grads storage
+                self.grads = torch.tensor([])
 
-                self._optimizer_step(running_metrics)
+            return running_metrics
 
-            return running_metrics, grads
+        return _inner_train_gradient_approach
 
-        return _inner_train_data_batches
+    # ==================== CLASS HELPERS ====================
 
-    def get_gradients(self, grads_per_param):
-        for i, p in enumerate(self._model.parameters()):
-            if p.grad is not None:
-                grads_per_param[i].append(p.grad.detach().clone())
-        return grads_per_param
+    def set_gradient_aggregation(
+        self,
+        gradient_aggregation_type: str,
+    ):
+        """
+        Provides the gradient aggregation function with different aggregations based on the gradient_aggregation_type.
+        """
 
+        def mean_aggregation(grads_per_template):
+            return grads_per_template.mean(dim=0)
 
-# ==================== HELPERS ====================
+        if gradient_aggregation_type == "mean":
+            _aggregate = mean_aggregation
+        else:
+            raise ValueError(
+                f"Unknown gradient aggregation method: {gradient_aggregation_type}. Supported methods are 'mean'."
+            )
 
+        def aggregate(grads_per_template: list[torch.Tensor]):
+            return _aggregate(grads_per_template)
 
-def get_gradient_aggregation(
-    gradient_aggregation_type: str,
-):
-    """
-    Provides the gradient aggregation function with different aggregations based on the gradient_aggregation_type.
-    """
-
-    def mean_aggregation(grad_list):
-        return torch.stack(grad_list).mean(dim=0)
-
-    if gradient_aggregation_type == "mean":
-        _aggregate = mean_aggregation
-    else:
-        raise ValueError(
-            f"Unknown gradient aggregation method: {gradient_aggregation_type}. Supported methods are 'mean'."
-        )
-
-    def aggregate(per_param_lists, grads: list[torch.Tensor]) -> list[torch.Tensor]:
-        for i, grad_list in enumerate(per_param_lists):
-            if grad_list:
-                agg = _aggregate(grad_list)
-                grads[i].add_(agg)
-        return grads
-
-    return aggregate
-
-
-def calculate_custom_data_batch_losses(
-    metrics: list[dict[str, torch.Tensor]],
-) -> dict[str, torch.Tensor]:
-    losses = torch.stack([metric["loss"] for metric in metrics])
-    current_num_tokens = torch.Tensor(
-        sum(metric["current_num_tokens"] for metric in metrics)
-    )
-    return {
-        "distance": torch.abs(torch.max(losses) - torch.min(losses)),
-        "variance": torch.var(losses, unbiased=False),
-        "sum": losses.sum(),
-        "loss": losses.mean(),
-        "mean": losses.mean(),
-        "current_num_tokens": current_num_tokens,
-    }
+        self.aggregate = aggregate
 
 
 @config.parse
