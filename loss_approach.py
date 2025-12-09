@@ -2,6 +2,7 @@ import sys
 
 import torch
 from omegaconf import DictConfig
+from torch import nn
 from torchtune import config, utils
 
 from src.custom_full_finetune_distributed import FullFinetuneRecipeDistributed
@@ -19,48 +20,54 @@ class LossBasedFullFinetune(FullFinetuneRecipeDistributed):
 
         # The calculate loss allows us to combine different loss functions
         self._calculate_loss = _get_calculate_loss(cfg.loss_type)
+        self.custom_loss = nn.CrossEntropyLoss(ignore_index=-100, reduction="none")
+
+        self.train_data_mode = "single_sample_batch"
 
     def _get_inner_training_loop(self):
         def _inner_train_loss_approach(
             batch_idx: int,
             batch: dict[str, torch.Tensor],
             running_metrics: dict[str, torch.Tensor],
-            grads: None = None,  # Not used in this method, but needed for signature consistency
-        ) -> tuple[dict[str, torch.Tensor], None]:
+        ) -> dict[str, torch.Tensor]:
             batch.pop("templates", None)
             utils.batch_to_device(batch, self._device)
 
-            # Loss is normalized by default so we multiply by the number of tokens
-            # This way we can normalize by the total number of tokens if we're accumulating gradients
             with self.context_parallel_manager(list(batch.values())):
+                # Calculate the number of unmasked tokens in the current batch
+                current_num_tokens = (
+                    batch["labels"] != self._loss_fn.ignore_index
+                ).sum()
                 loss, logits = self._loss_step(batch)
 
-                metrics = calculate_custom_losses(
+                current_metrics = calculate_custom_losses(
                     self.custom_loss,
                     logits,
                     batch["labels"],
                     batch["sample_count"].tolist(),
                 )
-                metrics["loss"] = loss
+                current_metrics["loss"] = loss
 
-                # Calculate the number of unmasked tokens in the current batch
-                # and increment the total number of tokens seen in the step
-                metrics["current_num_tokens"] = (
-                    batch["labels"] != self._loss_fn.ignore_index
-                ).sum()
-                current_loss = (
-                    self._calculate_loss(metrics) * metrics["current_num_tokens"]
-                )
+                # Loss is normalized by default so we multiply by the number of tokens
+                # This way we can normalize by the total number of tokens if we're accumulating gradients
+                # This is done in the optimizer step
+                current_metrics = {
+                    k: v * current_num_tokens for k, v in current_metrics.items()
+                }
+                current_metrics["num_tokens"] = current_num_tokens
 
-                running_metrics = self._optimizer_backward(
-                    running_metrics, metrics, current_loss, batch
-                )
+                # Calculate the loss to backpropagate based on the metrics
+                current_loss = self._calculate_loss(current_metrics)
+                current_loss.backward()
 
-            # Perform optimizer step if the gradient accumulation step is reached
-            if (batch_idx + 1) % self._gradient_accumulation_steps == 0:
-                self._optimizer_step(running_metrics)
+                # Add the current metrics to the running metrics
+                for key, value in current_metrics.items():
+                    running_metrics[key] = (
+                        running_metrics.get(key, torch.tensor(0.0, device=self._device))
+                        + value
+                    )
 
-            return running_metrics, grads
+            return running_metrics
 
         return _inner_train_loss_approach
 

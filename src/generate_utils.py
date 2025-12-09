@@ -1,20 +1,37 @@
 import torch
 
 
-def get_em_per_prompt(
-    squad_pred: list[str],
-    squad_label: list[str],
-    templates: list[str],
-    metric,
-    em_per_prompt: dict[str, list[float]],
+def populate_sample_table(
+    tokenizer,
+    global_step: int,
+    prediction: str,
+    template_name: str,
+    prompt: torch.Tensor,
+    pred_text: str,
+    label_text: str,
 ):
-    for i, prompt_id in enumerate(templates):
-        metric.reset()
-        metric.update(preds=[squad_pred[i]], target=[squad_label[i]])
-        if prompt_id not in em_per_prompt:
-            em_per_prompt[prompt_id] = []
-        em_per_prompt[prompt_id].append(metric.compute()["exact_match"].item())
-    return em_per_prompt
+    # We want to include special tokens in the predictions
+    reversed_special_tokens = {v: k for k, v in tokenizer.special_tokens.items()}
+    prompt_text = tokenizer.decode(prompt.tolist(), truncate_at_eos=True)
+    pred_text_with_st = "".join(
+        [
+            (
+                tokenizer.decode([p])
+                if tokenizer.decode([p]) != ""
+                else reversed_special_tokens[p]
+            )
+            for p in prediction
+        ]
+    )
+
+    return [
+        global_step,
+        template_name,
+        prompt_text,
+        pred_text,
+        pred_text_with_st,
+        label_text,
+    ]
 
 
 def make_sanity_check(
@@ -100,7 +117,7 @@ def make_sanity_check(
     _assertion(
         padded,
         non_padded,
-        "Unbatched prediction with padding ",
+        "Unbatched prediction with padding differ from unbatched predictions without padding",
     )
     _assertion(
         predictions,

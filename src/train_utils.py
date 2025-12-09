@@ -16,7 +16,6 @@ def wait_for_debugger(is_rank_zero: bool):
 # The distance loss is the absolute difference between the maximum and minimum loss for a sample, so the template with the lowest and highest loss
 # The variance loss is the variance of the losses for a sample, so how much the losses differ within a sample
 # The sum loss is the sum of the losses for a sample, so how much the losses add up
-# The mean loss is the mean of the losses for a sample
 # We should see a correlation between the distance and variance loss, as a higher distance should lead to a higher variance
 # Also the sum and mean loss should be correlated, as a higher sum should lead to a higher mean
 
@@ -24,56 +23,82 @@ def wait_for_debugger(is_rank_zero: bool):
 def calculate_custom_losses(
     custom_loss, logits, labels, sample_count
 ) -> dict[str, torch.Tensor]:
+    """Calculates custom losses for a batch of data with multiple templates.
+
+    Args:
+        custom_loss: The loss function to use for calculating per-token loss. Normal loss with reduction='none'.
+        logits: The model outputs of shape (batch_size, seq_len, vocab_size).
+        labels: The ground truth labels of shape (batch_size, seq_len).
+        sample_count: A list containing the number of samples per template in the batch.
+    Returns:
+        A dictionary containing the calculated losses:
+            - "distance": The average distance loss across templates.
+            - "variance": The average variance loss across templates.
+            - "sum": The average sum loss across templates.
+    """
     per_token_loss = custom_loss(logits.view(-1, logits.size(-1)), labels.view(-1))
-    total_mean_loss = per_token_loss.sum() / labels.ne(-100).sum().float()
     per_token_loss = per_token_loss.view(labels.size(0), labels.size(1))
+    # Loss per model input (multiple templates per sample, but can also contain multiple samples)
     per_example_loss = per_token_loss.sum(dim=1) / labels.ne(-100).sum(dim=1).float()
+    # List of losses per sample over the different templates
     per_group_loss = torch.split(per_example_loss, sample_count)
     return {
-        "distance": torch.Tensor(
+        "distance_loss": torch.Tensor(
             sum(torch.abs(max(losses) - min(losses)) for losses in per_group_loss)
             / len(per_group_loss)
         ),
-        "variance": torch.Tensor(
+        "variance_loss": torch.Tensor(
             sum(torch.var(losses, unbiased=False) for losses in per_group_loss)
             / len(per_group_loss)
         ),
-        "sum": torch.Tensor(
+        "sum_loss": torch.Tensor(
             sum(losses.sum() for losses in per_group_loss) / len(per_group_loss)
         ),
-        "mean": torch.Tensor(total_mean_loss),
     }
 
 
-def log_metrics_over_epoch(
-    new_metrics: dict[str, torch.Tensor],
-    running_metrics: dict[str, torch.Tensor],
-    device: torch.device,
+def calculate_single_template_batches_losses(
+    metrics_per_template: list[dict[str, torch.Tensor]],
 ) -> dict[str, torch.Tensor]:
-    for key, value in new_metrics.items():
-        if key not in running_metrics:
-            running_metrics[key] = torch.tensor(0.0, device=device)
-        if key == "current_num_tokens":
-            running_metrics[key] += value
-        else:
-            running_metrics[key] += (
-                value.detach().float() * new_metrics["current_num_tokens"]
-            )
-
-    return running_metrics
+    losses = torch.stack(
+        [template_metric["loss"] for template_metric in metrics_per_template]
+    )
+    num_tokens = torch.Tensor(
+        sum(template_metric["num_tokens"] for template_metric in metrics_per_template)
+    )
+    return {
+        "distance_loss": torch.abs(torch.max(losses) - torch.min(losses)),
+        "variance_loss": torch.var(losses, unbiased=False),
+        "sum_loss": losses.sum(),
+        "loss": losses.mean(),
+        "num_tokens": num_tokens,
+    }
 
 
 def calculate_total_metrics(
-    metrics: dict[str, torch.Tensor],
+    running_metrics: dict[str, torch.Tensor],
 ) -> dict[str, torch.Tensor]:
+    """
+    Reduce running metrics to rank 0. Then normalize by total number of tokens.
+
+    Args:
+        running_metrics: dict[str, torch.Tensor]: Running metrics collected during training or evaluation.
+
+    Returns:
+        total_metrics: dict[str, torch.Tensor]: Aggregated and normalized metrics.
+    """
+
     total_metrics = {}
-    for key, value in metrics.items():
-        if key == "current_num_tokens":
+    for key, value in running_metrics.items():
+        if key == "num_tokens":
+            # No need to normalize the token count and we already reduced it
             total_metrics[key] = value
             continue
+
+        torch.distributed.reduce(value, dst=0)
         total_metrics[key] = (
-            value / metrics["current_num_tokens"]
-            if metrics["current_num_tokens"] > 0
+            value / running_metrics["num_tokens"]
+            if running_metrics["num_tokens"] > 0
             else float("inf")
         )
     return total_metrics
