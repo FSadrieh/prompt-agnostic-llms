@@ -1,77 +1,21 @@
-import itertools
 import os
-from typing import Iterator, Optional, Tuple
+import subprocess
+from typing import Optional, Tuple
 
 import datasets
 import torch
 from datasets import Dataset, load_dataset, load_from_disk
 from print_on_steroids import logger
-from promptsource.templates import TemplateCollection
+from promptsource.templates import DatasetTemplates, TemplateCollection
 from torchtune.data import Message
 from tqdm import tqdm
 from transformers import PreTrainedTokenizerFast
 
-from src.sanity_check_classes import (validate_single_sample_batch,
-                                      validate_single_template_batches)
-
-T0_HELDOUT_TASKS = ["copa", "hellaswag", "cb", "rte", "wsc", "winogrande", "wic"]
-
-BAD_TASKS = [
-    "tydiqa",
-    "duorc",
-    "multi_news",
-    "amazon_us_reviews",
-    "gigaword",
-    "amazon_reviews_multi",
-    "mdd",
-    "story_cloze",
-    "xquad_r",
-    "emo",
-    "fever",
-    "paws",
-    "paws",
-    "paws",
-    "quora",
-    "acronym_identification",
-    "paws-x",
-    "anli",
-    "jfleg",
-    "circa",
-    "xquad",
-    "mc_taco",
-    "wino_bias",
-    "winograd_wsc",
-    "openai_humaneval",
-    "tab_fact",
-    "climate_fever",
-    "jigsaw_unintended_bias",
-    "liar",
-    "squadshifts",
-    "glue",
-    "conv_ai_3",
-    "asnq",
-    "wiki_qa",
-    "great_code",
-    "squad_adversarial",
-    "docred",
-    "crows_pairs",
-    "wiki_hop",
-    "super_glue",
-    "conv_ai",
-    "asset",
-    "trec",
-    "conv_ai_2",
-    "craffel/openai_lambada",
-    "discofuse",
-    "turk",
-    "e2e_nlg_cleaned",
-    "cord19",
-    "qed",
-    "hate_speech18",
-    "samsum",
-    "sem_eval_2014_task_1",
-    "squad_v2",
-]
+from src.dataset_definition import DATASETS
+from src.sanity_check_classes import (
+    validate_single_sample_batch,
+    validate_single_template_batches,
+)
 
 
 class CustomDataLoader:
@@ -85,7 +29,10 @@ class CustomDataLoader:
         seed: int,
         data_location: str,
         preprocessing_workers: int,
-        val_batch_size: int = None,
+        val_batch_size: int,
+        test_batch_size: int,
+        only_tokenize_data: bool,
+        tokenize_dataset_id: int,
         sanity_check_dataloading: bool = False,
     ):
         super().__init__()
@@ -93,24 +40,27 @@ class CustomDataLoader:
         self.tokenizer = tokenizer
         self.tokenizer_name = tokenizer_name.replace("/", "_")
         self.train_data_mode = train_data_mode
-        # To keep the validation comparable we always use single template batches for validation. This way we can also look at the gradients
-        self.val_data_mode = "single_template_batches"
+        # To keep the validation comparable we always use single template batches for validation and testing
+        self.eval_data_mode = "single_template_batches"
         self.data_mode = None
 
         self.batch_size = batch_size
         self.val_batch_size = val_batch_size
+        self.test_batch_size = test_batch_size
         self.firstn_datasets = firstn_datasets
         self.data_location = data_location
         self.preprocessing_workers = preprocessing_workers
+        self.only_tokenize_data = only_tokenize_data
+        self.tokenize_dataset_id = tokenize_dataset_id
         self.seed = seed
 
-        self.loader = None
+        self.loader: Optional[PromptLoader] = None
 
         self.sanity_check_dataloading = sanity_check_dataloading
 
-    def load_dataset(self, split: str) -> None:
+    def get_dataset(self, split: str) -> None:
         self.data_mode = (
-            self.train_data_mode if split == "train" else self.val_data_mode
+            self.train_data_mode if split == "train" else self.eval_data_mode
         )
         try:
             dataset = load_from_disk(self.processed_data_path(split))
@@ -122,6 +72,9 @@ class CustomDataLoader:
                 self.tokenized_data_path(),
                 self.data_mode,
                 self.firstn_datasets,
+                self.only_tokenize_data,
+                self.tokenize_dataset_id,
+                self.preprocessing_workers,
             )
             dataset = self.preprocess_data(split)
             logger.info("Data not prepared, preparing data.")
@@ -139,7 +92,7 @@ class CustomDataLoader:
             "Data mode is not set. Please load a dataset first."
         )
         base_path = f"{self.data_location}/processed_{self.tokenizer_name}_{self.data_mode}_{self.firstn_datasets}"
-        batch_size = self.batch_size if split == "train" else self.val_batch_size
+        batch_size = self._get_batch_size(split)
         return os.path.join(f"{base_path}_{batch_size}", split)
 
     def preprocess_data(self, split: str) -> Dataset:
@@ -150,9 +103,12 @@ class CustomDataLoader:
             dataset = Dataset.load_from_disk(self.tokenized_data_path() + f"/{split}/")
         except OSError:
             logger.info(f"Creating tokenized dataset for {split}...")
-            dataset = self.loader.iterate_prompts(split=split)
+            dataset = self.loader.tokenize_datasets(split=split)
 
-        batch_size = self.batch_size if split == "train" else self.val_batch_size
+        if self.only_tokenize_data:
+            return dataset
+
+        batch_size = self._get_batch_size(split)
 
         dataset = dataset.map(
             make_preprocess_function(batch_size, self.tokenizer, self.data_mode),
@@ -170,6 +126,13 @@ class CustomDataLoader:
         logger.info(f"Saved {split} dataset to {self.processed_data_path(split)}")
         return dataset
 
+    def _get_batch_size(self, split: str) -> int:
+        if split == "train":
+            return self.batch_size
+        elif split == "validation":
+            return self.val_batch_size
+        return self.test_batch_size
+
     def get_collator(self, split: str):
         def _collate(
             batch: dict[str, list[list[int | str]]],
@@ -186,9 +149,7 @@ class CustomDataLoader:
         ) -> dict[str, torch.Tensor | list[str]]:
             batch = _collate(examples[0]["batches"])
             if self.sanity_check_dataloading:
-                validate_single_sample_batch(
-                    batch, self.batch_size, self.val_batch_size, split
-                )
+                validate_single_sample_batch(batch, self._get_batch_size(split))
             return batch
 
         def collate_for_single_template_batches(
@@ -199,38 +160,16 @@ class CustomDataLoader:
                 collated_batch.append(_collate(example))
             if self.sanity_check_dataloading:
                 validate_single_template_batches(
-                    collated_batch, self.batch_size, self.val_batch_size, split
+                    collated_batch, self._get_batch_size(split)
                 )
             return collated_batch
 
-        data_mode = self.data_mode if split == "train" else self.val_data_mode
+        data_mode = self.data_mode if split == "train" else self.eval_data_mode
         return (
             collate_for_single_sample_batch
             if data_mode == "single_sample_batch"
             else collate_for_single_template_batches
         )
-
-
-def make_tokenize_function(tokenizer: PreTrainedTokenizerFast):
-    def tokenize_function(examples):
-        tokenized_inputs = []
-        tokenized_labels = []
-        for input_list in examples["inputs"]:
-            tokenized_inputs.append(tokenizer(input_list, padding=False)["input_ids"])
-
-        for label_list in examples["labels"]:
-            tokenized_labels.append(
-                tokenizer(label_list, padding=False, add_special_tokens=False)[
-                    "input_ids"
-                ]
-            )
-
-        return {
-            "input_ids": tokenized_inputs,
-            "labels": tokenized_labels,
-        }
-
-    return tokenize_function
 
 
 def make_preprocess_function(
@@ -466,6 +405,8 @@ def make_preprocess_function(
 
 
 class PromptLoader:
+    """Loads all datasets with the different templates and tokenizes them."""
+
     def __init__(
         self,
         tokenizer,
@@ -473,61 +414,56 @@ class PromptLoader:
         tokenized_data_path,
         data_mode: str,
         firstn_datasets: int,  # set for 0 when using all datasets
+        only_tokenize_data: bool,
+        tokenize_dataset_id: int,
+        preprocessing_workers: int,
     ):
-        self.collection = TemplateCollection()
         self.firstn_datasets = firstn_datasets
         self.tokenizer = tokenizer
         self.seed = seed
         self.tokenized_data_path = tokenized_data_path
         self.data_mode = data_mode
+        self.tokenize_dataset_id = tokenize_dataset_id
+        self.only_tokenize_data = only_tokenize_data
+        self.preprocessing_workers = preprocessing_workers
 
-        self.debug_tasks = [
-            ("winogrande", "winogrande_xs"),
-            ("snips_built_in_intents", None),
-            ("onestop_english", None),
-        ]
+    def tokenize_datasets(self, split: str = "train") -> Dataset:
+        """Tokenizes all datasets specified in DATASETS.
 
-        self.more_tasks = [
-            "blbooksgenre",
-            "hellaswag",
-            "newspop",
-            "winogrande",
-            "wiqa",
-        ]
-
-    def iterate_prompts(self, split: str = "train") -> Iterator[Tuple[str, str]]:
-        datasets_iterator = self.collection.datasets_templates.items()
-        if self.firstn_datasets:
-            print(
-                "Limiting the iterated datasets to first %s ones" % self.firstn_datasets
-            )
-            datasets_iterator = itertools.islice(
-                self.collection.datasets_templates.items(), self.firstn_datasets
-            )
-
+        First tries to load a tokenized dataset from disk, if not found it loads the dataset from the hub and tokenizes it.
+        Finally merges all datasets, shuffles them and saves them to disk. Main function called from outside.
+        """
         dataset_list = []
-        for dataset_ids, templates in tqdm(
-            datasets_iterator, desc="Iterating over datasets"
+        all_datasets = (
+            [DATASETS[split][self.tokenize_dataset_id]]
+            if self.tokenize_dataset_id != -1
+            else DATASETS[split]
+        )
+        for dataset_id, subset, dataset_split, is_old_dataset in tqdm(
+            all_datasets, desc="Iterating over datasets"
         ):
             try:
-                dataset_id, subset = dataset_ids
+                templates = (
+                    DatasetTemplates(dataset_id)
+                    if not subset
+                    else DatasetTemplates(f"{dataset_id}/{subset}")
+                )
+
                 dataset_path = (
                     os.path.join(self.tokenized_data_path, dataset_id, subset)
                     if subset
                     else os.path.join(self.tokenized_data_path, dataset_id)
                 )
-                load_was_successful, dataset = self.try_load_dataset(
-                    dataset_id, subset, split, dataset_path
+                already_tokenized, dataset = self._load_potentially_cached_dataset(
+                    dataset_id, subset, dataset_split, dataset_path, is_old_dataset
                 )
                 if not dataset:
                     continue
-                if load_was_successful:
+
+                if already_tokenized:
                     logger.info(f"Loaded {dataset_id} dataset from disk.")
                     dataset_list.append(dataset)
                 else:
-                    # Only take 1.000 random examples per dataset
-                    # if split == "train" and len(dataset) > 1_000:
-                    #     dataset = dataset.shuffle(seed=self.seed).select(range(1_000))
                     dataset = self.tokenize_dataset(
                         dataset, templates, dataset_id, subset
                     )
@@ -537,6 +473,9 @@ class PromptLoader:
                 logger.error(f"Error processing dataset {dataset_id}: {e}")
                 continue
 
+        if self.only_tokenize_data:
+            return dataset_list[0]
+
         # We merge all datasets, shuffle them and save them to disk
         full_dataset = datasets.concatenate_datasets(dataset_list)
         del dataset_list
@@ -545,36 +484,77 @@ class PromptLoader:
         full_dataset.save_to_disk(os.path.join(self.tokenized_data_path, split))
         return full_dataset
 
-    def try_load_dataset(
-        self, dataset_id: str, subset: str, split: str, dataset_path: str
+    def _load_potentially_cached_dataset(
+        self,
+        dataset_id: str,
+        subset: str,
+        split: str,
+        dataset_path: str,
+        is_old_dataset: bool,
     ) -> Tuple[bool, Optional[Dataset]]:
         """
-        Try to load a dataset from disk or from the hub.
+        Try to load a dataset first from disk, then from the hub for old datasets loading from the hub may
+        not work correctly. Thus we need to load it first with the old dataset version.
         """
-        # Ignore bad tasks and the tasks from the other split
-        if (
-            dataset_id in BAD_TASKS
-            or split == "train"
-            and dataset_id in T0_HELDOUT_TASKS
-            or split != "train"
-            and dataset_id not in T0_HELDOUT_TASKS
-            or dataset_id not in self.more_tasks
-        ):
-            return False, None
+
+        def _handle_story_cloze() -> Dataset:
+            dataset = load_dataset(
+                "csv",
+                data_files={
+                    "test": "data/cloze_test_test__spring2016 - cloze_test_ALL_test.csv"
+                },
+            )[split]
+            return dataset.rename_columns(
+                {
+                    "InputSentence1": "input_sentence_1",
+                    "InputSentence2": "input_sentence_2",
+                    "InputSentence3": "input_sentence_3",
+                    "InputSentence4": "input_sentence_4",
+                    "RandomFifthSentenceQuiz1": "sentence_quiz1",
+                    "RandomFifthSentenceQuiz2": "sentence_quiz2",
+                    "AnswerRightEnding": "answer_right_ending",
+                }
+            )
+
         # We first try to load the dataset from disk if we have tokenized it before
         try:
-            # logger.info(f"Processing {dataset_id}...")
             dataset = Dataset.load_from_disk(dataset_path)
-            # logger.info(f"Loaded {dataset_id} dataset from disk.")
+            logger.info(f"Loaded {dataset_id} dataset from disk.")
             return True, dataset
         except OSError:
             # If this fails we try to load the dataset from the hub
             try:
-                dataset = load_dataset(
-                    dataset_id, subset, split=split, trust_remote_code=True
-                )
-            except Exception:
-                dataset = load_dataset(dataset_id, subset, split=split)
+                if dataset_id == "story_cloze":
+                    dataset = _handle_story_cloze()
+                else:
+                    try:
+                        dataset = load_dataset(dataset_id, subset, split=split)
+                    except Exception as e:
+                        if is_old_dataset:
+                            # Old datasets need to be downloaded once into the cache with an older version of datasets
+                            # Then we can load them with the current version. If the normal load_dataset fails we try this workaround.
+                            logger.info(
+                                f"Loading old dataset {dataset_id} before processing."
+                            )
+                            command = [
+                                "uv",
+                                "run",
+                                "--no-project",
+                                "--isolated",
+                                "--with",
+                                "datasets==3.6.0",
+                                "python",
+                                "-c",
+                                f"from datasets import load_dataset; load_dataset('{dataset_id}', {subset if subset else None}, trust_remote_code=True)",
+                            ]
+                            subprocess.run(command, check=True)
+                            dataset = load_dataset(dataset_id, subset, split=split)
+                        else:
+                            # If we do not have an old dataset then there is a real error in the first load attempt
+                            raise e
+            except Exception as e:
+                print(f"Could not load dataset {dataset_id} due to {e}")
+            print(f"Loaded {dataset_id} dataset from the hub.")
             return False, dataset
 
     def tokenize_dataset(
@@ -584,41 +564,103 @@ class PromptLoader:
         dataset_id: str,
         subset: str,
     ) -> Dataset:
-        sample_prompt = []
-        sample_tokens = []
-        template_list = []
-        for sample in tqdm(dataset, desc=f"Processing {dataset_id}"):
-            example_tokens, example_prompt, template_ids = [], [], []
-            for template_id, template in templates.templates.items():
-                tokens, label = template.apply(sample)
-                messages = [
-                    Message(role="user", content=tokens, masked=True),
-                    Message(role="assistant", content="", masked=True),
-                ]
-                example_prompt.append(
-                    self.tokenizer({"messages": messages}, inference=True)["tokens"]
-                )
-                messages[1] = Message(role="assistant", content=label)
-                example_tokens.append(
-                    self.tokenizer({"messages": messages}, inference=False)["tokens"]
-                )
-                template_ids.append(template_id)
-
-            sample_tokens.append(example_tokens)
-            sample_prompt.append(example_prompt)
-            template_list.append(
-                [
-                    dataset_id + (f"_{subset}" if subset else "") + t
-                    for t in template_ids
-                ]
+        """Tokenizes a dataset with the given templates.
+        First finds templates with the same label. Then tokenizes the dataset with these templates.
+        """
+        majority_templates, majority_example = self._find_majority_label(
+            dataset, templates
+        )
+        logger.info(
+            f"Selected {len(majority_templates)} of {len(templates.templates)} templates for dataset {dataset_id}."
+        )
+        logger.info(
+            f'A majority template gives: "{majority_example[0]}" -> "{majority_example[1]}"'
+        )
+        if len(majority_templates) < 2:
+            logger.warning(
+                f"Only {len(majority_templates)} templates found for dataset {dataset_id}. Skipping dataset."
             )
-        # We save the individual dataset to disk and add it to the dataset list
-        dataset = Dataset.from_dict(
-            {
-                "tokens": sample_tokens,
-                "prompt": sample_prompt,
-                "templates": template_list,
-            }
+            return None
+        tokenize_function = make_tokenize_function(
+            self.tokenizer, majority_templates, dataset_id, subset
+        )
+        return dataset.map(
+            tokenize_function,
+            num_proc=self.preprocessing_workers,
+            batched=True,
+            batch_size=1,
+            remove_columns=dataset.column_names,
+            desc="Tokenizing dataset",
         )
 
-        return dataset
+    def _find_majority_label(
+        self, dataset: Dataset, templates: TemplateCollection
+    ) -> tuple[list[tuple[str, TemplateCollection]], tuple[str, str]]:
+        """Finds the templates that expects the majority label for a given sample. We check the first 100 samples.
+        We work with the assumption that if the labels are the same for the first 100 samples they are the same for all samples
+        """
+        samples = dataset.select(range(min(100, len(dataset))))
+        majority_templates = list(templates.templates.items())
+        for sample in samples:
+            if not majority_templates:
+                return [], ("", "")
+            templates_by_label = {}
+            for template_id, template in majority_templates:
+                try:
+                    _, label = template.apply(sample)
+                    # We want to make sure the selected label is not empty
+                    if label is None or label == "":
+                        continue
+                    templates_by_label.setdefault(label, []).append(
+                        (template_id, template)
+                    )
+                except Exception:
+                    # If the template fails on the sample we skip it
+                    continue
+            majority_label = max(
+                templates_by_label, key=lambda k: len(templates_by_label[k])
+            )
+            majority_templates = templates_by_label[majority_label]
+        # For logging purpose we return the first sample with a majority template applied
+        majority_example = majority_templates[0][1].apply(samples[0])
+        return majority_templates, majority_example
+
+
+def make_tokenize_function(
+    tokenizer: PreTrainedTokenizerFast,
+    good_templates: list[tuple[str, TemplateCollection]],
+    dataset_id: str,
+    subset: str,
+):
+    """Helper function to create a tokenize function for the dataset mapping."""
+
+    def tokenize_function(sample: dict) -> dict:
+        """Tokenizes a single sample with all good templates."""
+        # As we use batched mapping we get a list of samples with one element
+        sample = {k: v[0] if isinstance(v, list) else v for k, v in sample.items()}
+        example_tokens, example_prompt, template_ids = [], [], []
+        for template_id, template in good_templates:
+            tokens, label = template.apply(sample)
+            messages = [
+                Message(role="user", content=tokens, masked=True),
+                Message(role="assistant", content="", masked=True),
+            ]
+            example_prompt.append(
+                tokenizer({"messages": messages}, inference=True)["tokens"]
+            )
+            messages[1] = Message(role="assistant", content=label)
+            example_tokens.append(
+                tokenizer({"messages": messages}, inference=False)["tokens"]
+            )
+            template_ids.append(template_id)
+
+        template_ids = [
+            dataset_id + (f"_{subset}_" if subset else "_") + t for t in template_ids
+        ]
+        return {
+            "tokens": example_tokens,
+            "prompt": example_prompt,
+            "templates": template_ids,
+        }
+
+    return tokenize_function

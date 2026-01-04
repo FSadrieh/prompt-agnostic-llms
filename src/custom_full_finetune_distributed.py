@@ -28,23 +28,32 @@ from torchtune.modules.embedding_utils import resize_token_embeddings
 from torchtune.modules.loss import SFTLoss
 from torchtune.modules.moe import utils as moe_utils
 from torchtune.recipe_interfaces import FTRecipeInterface
-from torchtune.training import (PROFILER_KEY, VALID_BACKENDS_FOR_MEMORY_STATS,
-                                DummyProfiler)
-from torchtune.training.activations import \
-    apply_selective_activation_checkpointing
+from torchtune.training import (
+    PROFILER_KEY,
+    VALID_BACKENDS_FOR_MEMORY_STATS,
+    DummyProfiler,
+)
+from torchtune.training.activations import apply_selective_activation_checkpointing
 from torchtune.training.checkpointing._checkpoint_client import (
-    CheckpointClient, TrainingProgress)
+    CheckpointClient,
+    TrainingProgress,
+)
 from torchtune.training.lr_schedulers import get_lr
-from torchtune.training.quantization import (convert_to_float8_training,
-                                             is_fp8_tensorwise_scaling)
+from torchtune.training.quantization import (
+    convert_to_float8_training,
+    is_fp8_tensorwise_scaling,
+)
 from tqdm import tqdm
 
 import wandb
 from src.data_loading import CustomDataLoader
 from src.generate import InferenceRecipe
 from src.generate_utils import make_sanity_check, populate_sample_table
-from src.train_utils import (calculate_single_template_batches_losses,
-                             calculate_total_metrics, wait_for_debugger)
+from src.train_utils import (
+    calculate_single_template_batches_losses,
+    calculate_total_metrics,
+    wait_for_debugger,
+)
 
 
 class FullFinetuneRecipeDistributed(FTRecipeInterface):
@@ -282,6 +291,10 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # ==================== METRICS & EVALUATION SETUP ====================
         self._run_val_every_n_steps = cfg.get("run_val_every_n_steps", None)
         self._eval_batches = cfg.get("eval_batches", 0)
+        self._run_test = cfg.get("run_test", False)
+        # If we test only we dont need to validate so we override the eval_batches
+        if self._run_test:
+            self._eval_batches = cfg.get("test_batches", 0)
         self.acc = None
         self.squad = SQuAD(
             dist_sync_on_step=True,
@@ -477,6 +490,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             "preprocessing_workers": cfg.dataset.get("preprocessing_workers", 1),
             "sanity_check_dataloading": cfg.get("sanity_check_dataloading", False),
             "val_batch_size": cfg.get("batch_size_val", cfg.batch_size),
+            "test_batch_size": cfg.get("batch_size_test", cfg.batch_size),
+            "only_tokenize_data": cfg.dataset.get("only_tokenize_data", False),
+            "tokenize_dataset_id": cfg.dataset.get("tokenize_dataset_id", -1),
         }
 
         data_loader = CustomDataLoader(**data_config)
@@ -484,6 +500,14 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         # Setup validation dataloader if validation dataset is provided
         self._val_dataloader = self._setup_data(data_loader, "validation")
+
+        self._test_dataloader = self._setup_data(data_loader, "test")
+
+        if cfg.dataset.get("only_tokenize_data", False):
+            self._logger.info(
+                "only_tokenize_data is set to True. Exiting after data tokenization."
+            )
+            sys.exit(0)
 
         # ==================== TRAINING FINALIZATION ====================
         # Finally update the recipe state which can only be correctly set after all of the
@@ -786,7 +810,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         map-style datasets. If a state_dict is provided (meaning we are resuming a training run),
         it is loaded into the dataloader.
         """
-        dataset = data_loader.load_dataset(split=split)
+        dataset = data_loader.get_dataset(split=split)
         collate = data_loader.get_collator(split=split)
         dataloader = StatefulDataLoader(
             dataset=dataset,
@@ -822,7 +846,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         del outputs
         return loss, logits
 
-    def validate(self) -> dict[str, float]:
+    def validate(self, is_test: bool = False) -> dict[str, float]:
         """
         Run validation loop and return average validation loss.
 
@@ -844,7 +868,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         for batch_idx, template_grouped_batches in tqdm(
             enumerate(self._val_dataloader),
             disable=not self._is_rank_zero,
-            desc="Validating",
+            desc="Validating" if not is_test else "Testing",
             total=self._eval_batches if self._eval_batches > 0 else None,
         ):
             if batch_idx >= self._eval_batches and self._eval_batches > 0:
@@ -898,19 +922,20 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         metrics = calculate_total_metrics(running_metrics)
         squad_metrics = self.squad.compute()
         # Validation metrics
+        prefix = "test" if is_test else "val"
         log_dict = {
-            "val/accuracy": self.acc.compute().item(),
-            "val/ppl": self.ppl.compute().item(),
+            f"{prefix}/accuracy": self.acc.compute().item(),
+            f"{prefix}/ppl": self.ppl.compute().item(),
             # Generation metrics
-            "val/exact_match": squad_metrics["exact_match"].item(),
-            "val/f1": squad_metrics["f1"].item(),
-            "val/bleu": self.bleu.compute().item(),
-            "val/rougeL": self.rouge.compute()["rougeL_fmeasure"].item(),
+            f"{prefix}/exact_match": squad_metrics["exact_match"].item(),
+            f"{prefix}/f1": squad_metrics["f1"].item(),
+            f"{prefix}/bleu": self.bleu.compute().item(),
+            f"{prefix}/rougeL": self.rouge.compute()["rougeL_fmeasure"].item(),
             "sample_table": self.sample_table,
         }
         for key, value in metrics.items():
             if key not in ["num_tokens"]:
-                log_dict[f"val/{key}"] = value
+                log_dict[f"{prefix}/{key}"] = value
 
         for prompt, em in running_em_per_template.items():
             log_dict[f"em/{prompt}"] = (
@@ -948,6 +973,11 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self.grads: torch.Tensor = torch.tensor([])
 
         self._profiler.start()
+
+        if self._run_test:
+            self.validate(is_test=True)
+            self._profiler.stop()
+            return
 
         # Validate before training starts
         if self._run_val_every_n_steps is not None:
@@ -1218,7 +1248,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         em_per_template = {}
 
         for single_template_batch in template_grouped_batches:
-
             templates = single_template_batch.pop("templates", None)
             utils.batch_to_device(single_template_batch, self._device)
 
