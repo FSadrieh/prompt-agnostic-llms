@@ -20,7 +20,6 @@ from torch.distributed.tensor import DTensor
 from torch.distributed.tensor.parallel import parallelize_module
 from torch.optim import Optimizer
 from torchao.float8 import precompute_float8_dynamic_scale_for_fsdp
-from torchdata.stateful_dataloader import StatefulDataLoader
 from torchmetrics import Accuracy
 from torchmetrics.text import BLEUScore, Perplexity, ROUGEScore, SQuAD
 from torchtune import config, modules, training, utils
@@ -46,7 +45,7 @@ from torchtune.training.quantization import (
 from tqdm import tqdm
 
 import wandb
-from src.data_loading import CustomDataLoader
+from src.data.load_data import get_dataloaders
 from src.generate import InferenceRecipe
 from src.generate_utils import make_sanity_check, populate_sample_table
 from src.train_utils import (
@@ -479,29 +478,21 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # ==================== CUSTOM DATA CONFIGURATION ====================
         self._tokenizer.pad_id = self._tokenizer.eos_id
         tokenizer_name = cfg.tokenizer._component_.split(".")[-1]
-        data_config = {
-            "tokenizer": self._tokenizer,
-            "tokenizer_name": tokenizer_name,
-            "train_data_mode": self.train_data_mode,
-            "batch_size": cfg.batch_size,
-            "firstn_datasets": cfg.dataset.get("firstn_datasets", None),
-            "seed": cfg.get("seed", self.seed),
-            "data_location": cfg.dataset.get("data_location", "data"),
-            "preprocessing_workers": cfg.dataset.get("preprocessing_workers", 1),
-            "sanity_check_dataloading": cfg.get("sanity_check_dataloading", False),
-            "val_batch_size": cfg.get("batch_size_val", cfg.batch_size),
-            "test_batch_size": cfg.get("batch_size_test", cfg.batch_size),
-            "only_tokenize_data": cfg.dataset.get("only_tokenize_data", False),
-            "tokenize_dataset_id": cfg.dataset.get("tokenize_dataset_id", -1),
+        batch_sizes = {
+            "train": cfg.batch_size,
+            "validation": cfg.get("batch_size_val", cfg.batch_size),
+            "test": cfg.get("batch_size_test", cfg.batch_size),
         }
 
-        data_loader = CustomDataLoader(**data_config)
-        self._dataloader = self._setup_data(data_loader, "train")
-
-        # Setup validation dataloader if validation dataset is provided
-        self._val_dataloader = self._setup_data(data_loader, "validation")
-
-        self._test_dataloader = self._setup_data(data_loader, "test")
+        self._dataloader, self._val_dataloader, self._test_dataloader = get_dataloaders(
+            tokenizer_name=tokenizer_name,
+            train_data_mode=self.train_data_mode,
+            batch_sizes=batch_sizes,
+            firstn_datasets=cfg.dataset.get("firstn_datasets", None),
+            data_location=cfg.dataset.get("data_location", "data"),
+            only_test=cfg.run_test,
+            sanity_check_dataloading=cfg.get("sanity_check_dataloading", False),
+        )
 
         if cfg.dataset.get("only_tokenize_data", False):
             self._logger.info(
@@ -798,29 +789,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 self._optimizer.step,
                 backend=self._compile_backend,
             )
-
-    def _setup_data(
-        self,
-        data_loader: CustomDataLoader,
-        split: str,
-        dataloader_state_dict: Optional[dict[str, Any]] = None,
-    ) -> StatefulDataLoader:
-        """
-        All data related setup happens here. This recipe currently supports only
-        map-style datasets. If a state_dict is provided (meaning we are resuming a training run),
-        it is loaded into the dataloader.
-        """
-        dataset = data_loader.get_dataset(split=split)
-        collate = data_loader.get_collator(split=split)
-        dataloader = StatefulDataLoader(
-            dataset=dataset,
-            batch_size=1,
-            collate_fn=collate,
-            # dropping last avoids shape issues with compile + flex attention
-            drop_last=True,
-        )
-
-        return dataloader
 
     def _loss_step(
         self, batch: dict[str, torch.Tensor]
