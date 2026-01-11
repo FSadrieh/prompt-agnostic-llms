@@ -137,6 +137,9 @@ def make_preprocess_function(
             examples["prompt"],
             examples["templates"],
         ):
+            # The sample_tokens is a list of lists of tokenized examples for this sample.
+            # The prompt is the same without the label and the templates is a list of the template names
+            assert sample_templates is list
             # If we have more examples for a give input than micro batch size we can not leave them in one batch
             if len(sample_tokens) > batch_size:
                 raise ValueError(

@@ -277,10 +277,11 @@ def make_tokenize_function(
         template_ids = [
             dataset_id + (f"_{subset}_" if subset else "_") + t for t in template_ids
         ]
+        # As we use batched mapping we need to return lists of the tokenized examples
         return {
-            "tokens": example_tokens,
-            "prompt": example_prompt,
-            "templates": template_ids,
+            "tokens": [example_tokens],
+            "prompt": [example_prompt],
+            "templates": [template_ids],
         }
 
     return tokenize_function
