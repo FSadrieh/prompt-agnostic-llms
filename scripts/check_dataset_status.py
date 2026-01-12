@@ -14,7 +14,8 @@ from src.data.utils import (
     get_batch_size,
     get_data_mode,
     get_processed_data_path,
-    get_tokenized_data_path,
+    get_tokenized_data_paths,
+    check_done,
 )
 
 
@@ -23,6 +24,7 @@ class CheckDatasetStatus:
 
     def __init__(self, cfg: DictConfig):
         self.data_location = cfg.data_location
+        self.dataset_name = self.data_location.split("/")[-1]
         self.splits = cfg.splits
         self.train_data_mode = cfg.train_data_mode
         self.batch_sizes = {
@@ -35,6 +37,28 @@ class CheckDatasetStatus:
 
     def check_status(self, split: str) -> None:
         """Checks if the datasets for the specified splits are prepared."""
+        processed_data_path, individual_tokenized_data_path, tokenized_data_path = (
+            self._setup_paths(split)
+        )
+
+        already_tokenized = self._check_split(
+            processed_data_path, tokenized_data_path, split
+        )
+
+        unprepared_datasets = []
+        if not already_tokenized:
+            logger.info(f"Checking individual datasets for {split}...")
+            unprepared_datasets = self._checking_individual_datasets(
+                split, individual_tokenized_data_path
+            )
+
+        # Log unprepared datasets
+        self._log(unprepared_datasets, split)
+
+        logger.info("Dataset status check complete.")
+
+    def _setup_paths(self, split: str) -> tuple[str, str, str]:
+        """Sets up the paths for processed and tokenized data."""
         data_mode = get_data_mode(split, self.train_data_mode)
         batch_size = get_batch_size(split, self.batch_sizes)
         processed_data_path = get_processed_data_path(
@@ -45,58 +69,88 @@ class CheckDatasetStatus:
             self.tokenizer_name,
             self.firstn_datasets,
         )
-        tokenized_data_path = get_tokenized_data_path(
-            self.data_location, self.tokenizer_name, data_mode, self.firstn_datasets
+        individual_tokenized_data_path, tokenized_data_path = get_tokenized_data_paths(
+            self.data_location,
+            self.tokenizer_name,
+            data_mode,
+            self.firstn_datasets,
+            split,
         )
-        already_processed = os.path.exists(
-            os.path.join(processed_data_path, "dataset_info.json")
-        )
-        if already_processed:
+        return processed_data_path, individual_tokenized_data_path, tokenized_data_path
+
+    def _check_split(
+        self, processed_data_path: str, tokenized_data_path: str, split: str
+    ) -> bool:
+        """Check if the processed and tokenized datasets exist for the given split."""
+        already_tokenized = False
+        if check_done(processed_data_path):
             logger.info(
                 f"Processed dataset for {split} already exists at {processed_data_path}."
             )
-            return
         logger.warning(
             f"Processed dataset for {split} does not exist at {processed_data_path}."
         )
-        already_tokenized = os.path.exists(
-            os.path.join(tokenized_data_path, split, "dataset_info.json")
-        )
-        if already_tokenized:
-            logger.info(
-                f"Tokenized dataset for {split} already exists at {tokenized_data_path}/{split}."
-            )
-            return
-        logger.warning(
-            f"Tokenized dataset for {split} does not exist at {tokenized_data_path}/{split}."
-        )
 
+        if check_done(tokenized_data_path):
+            logger.info(
+                f"Tokenized dataset for {split} already exists at {tokenized_data_path}."
+            )
+            already_tokenized = True
+        logger.warning(
+            f"Tokenized dataset for {split} does not exist at {tokenized_data_path}."
+        )
+        return already_tokenized
+
+    def _checking_individual_datasets(
+        self, split: str, individual_tokenized_data_path: str
+    ) -> list[tuple[str, str, str, bool]]:
+        """Checking the tokenization status of individual datasets."""
         unprepared_datasets = []
         count = 0
-        for dataset_id, subset, _, _ in DATASETS[split]:
+        for dataset_id, subset, dataset_split, is_old_dataset in DATASETS[split]:
             dataset_path = (
-                os.path.join(tokenized_data_path, dataset_id, subset)
+                os.path.join(individual_tokenized_data_path, dataset_id, subset)
                 if subset
-                else os.path.join(tokenized_data_path, dataset_id)
+                else os.path.join(individual_tokenized_data_path, dataset_id)
             )
-            if not os.path.exists(os.path.join(dataset_path, "dataset_info.json")):
-                unprepared_datasets.append((dataset_id, subset))
+            if not check_done(dataset_path):
+                unprepared_datasets.append(
+                    (dataset_id, subset, dataset_split, is_old_dataset)
+                )
             count += 1
 
         if unprepared_datasets:
             logger.warning(f"The following datasets for {split} are not prepared:")
-            for dataset_id, subset in unprepared_datasets:
+            for dataset_id, subset, dataset_split, _ in unprepared_datasets:
                 if subset:
-                    logger.warning(f"- {dataset_id} (subset: {subset})")
+                    logger.warning(
+                        f"- {dataset_id} subset: {subset} split: {dataset_split}"
+                    )
                 else:
-                    logger.warning(f"- {dataset_id}")
+                    logger.warning(f"- {dataset_id} split: {dataset_split}")
+
         else:
             logger.info(f"All {count} datasets for {split} are prepared.")
 
         logger.info(
             f"Found {count - len(unprepared_datasets)} prepared and {len(unprepared_datasets)} unprepared datasets for {split}."
         )
-        logger.info("Dataset status check complete.")
+        return unprepared_datasets
+
+    def _log(
+        self, unprepared_datasets: list[tuple[str, str, str, bool]], split: str
+    ) -> None:
+        if not unprepared_datasets:
+            return
+        file_name = f"unprepared_datasets/{self.dataset_name}_{split}.txt"
+        with open(file_name, "w") as f:
+            for (
+                dataset_id,
+                subset,
+                dataset_split,
+                is_old_dataset,
+            ) in unprepared_datasets:
+                f.write(f"{dataset_id};{subset};{dataset_split};{is_old_dataset}\n")
 
 
 @config.parse

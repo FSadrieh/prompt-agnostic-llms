@@ -5,6 +5,7 @@ from datasets import Dataset
 from omegaconf import DictConfig
 from print_on_steroids import logger
 from torchtune import config
+from dotenv import load_dotenv
 
 from src.data.batch_data import Batcher
 from src.data.tokenize_data import Tokenizer
@@ -12,9 +13,12 @@ from src.data.utils import (
     get_batch_size,
     get_data_mode,
     get_processed_data_path,
-    get_tokenized_data_path,
+    get_tokenized_data_paths,
+    log_done,
 )
 from src.train_utils import wait_for_debugger
+
+load_dotenv()
 
 
 class DataPreparer:
@@ -43,7 +47,7 @@ class DataPreparer:
             cfg.seed,
             self.firstn_datasets,
             self.only_tokenize_data,
-            cfg.tokenize_dataset_id,
+            cfg.tokenize_dataset,
             cfg.preprocessing_workers,
         )
 
@@ -68,32 +72,43 @@ class DataPreparer:
         if not os.path.isdir(processed_data_path):
             os.makedirs(processed_data_path, exist_ok=True)
 
-        tokenized_data_path = get_tokenized_data_path(
-            self.data_location, self.tokenizer_name, data_mode, self.firstn_datasets
+        individual_tokenized_data_path, tokenized_data_path = get_tokenized_data_paths(
+            self.data_location,
+            self.tokenizer_name,
+            data_mode,
+            self.firstn_datasets,
+            split,
         )
         try:
-            tokenized_dataset = Dataset.load_from_disk(
-                tokenized_data_path + f"/{split}/"
-            )
+            tokenized_dataset = Dataset.load_from_disk(tokenized_data_path)
+            logger.info(f"Loaded tokenized dataset for {split} from disk.")
         except OSError:
             logger.info(
                 f"The tokenized dataset does not exist. Creating tokenized dataset for {split}..."
             )
             tokenized_dataset = self.tokenizer.tokenize_all_datasets(
-                split=split,
-                data_mode=data_mode,
-                tokenized_data_path=tokenized_data_path,
+                split,
+                data_mode,
+                individual_tokenized_data_path,
             )
-            tokenized_dataset.save_to_disk(os.path.join(tokenized_data_path, split))
+
+            if self.only_tokenize_data:
+                logger.info("Only tokenizing data as per configuration. Exiting.")
+                return
+            tokenized_dataset.save_to_disk(tokenized_data_path)
+            log_done(tokenized_data_path)
 
         if self.only_tokenize_data:
-            logger.info("Only tokenizing data as per configuration. Exiting.")
+            logger.warning(
+                "Only tokenizing data is set, but have found tokenized data."
+            )
             return
 
         dataset = self.batcher.batch_data(tokenized_dataset, batch_size, data_mode)
 
-        dataset.save_to_disk(processed_data_path(split))
-        logger.info(f"Saved {split} dataset to {processed_data_path(split)}")
+        dataset.save_to_disk(processed_data_path)
+        log_done(processed_data_path)
+        logger.info(f"Saved {split} dataset to {processed_data_path}")
 
 
 @config.parse
@@ -113,4 +128,4 @@ def recipe_main(cfg: DictConfig) -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(recipe_main())
+    sys.exit(recipe_main())  # type: ignore

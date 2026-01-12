@@ -11,7 +11,7 @@ tokenizer:
 # Only process parts of the datasets
 firstn_datasets: 0
 # To enable slurm dataset-parallelism for tokenization use the sbatch_tok.slurm. Not tested in combination with firstn_datasets
-tokenize_dataset_id: -1
+tokenize_dataset: null
 only_tokenize_data: False
 
 preprocessing_workers: 8

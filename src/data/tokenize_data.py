@@ -11,6 +11,7 @@ from tqdm import tqdm
 from transformers import PreTrainedTokenizerFast
 
 from src.data.dataset_definition import DATASETS
+from src.data.utils import log_done, log_error
 
 
 class Tokenizer:
@@ -24,7 +25,7 @@ class Tokenizer:
         seed,
         firstn_datasets: int,  # set for 0 when using all datasets
         only_tokenize_data: bool,
-        tokenize_dataset_id: int,
+        tokenize_dataset: str | None,
         preprocessing_workers: int,
     ):
         self.tokenizer = tokenizer
@@ -33,11 +34,11 @@ class Tokenizer:
         self.seed = seed
         self.firstn_datasets = firstn_datasets
         self.only_tokenize_data = only_tokenize_data
-        self.tokenize_dataset_id = tokenize_dataset_id
+        self.tokenize_dataset = tokenize_dataset
         self.preprocessing_workers = preprocessing_workers
 
     def tokenize_all_datasets(
-        self, split: str, data_mode: str, tokenized_data_path: str
+        self, split: str, data_mode: str, individual_tokenized_data_path: str
     ) -> Dataset:
         """Tokenizes all datasets specified in DATASETS.
 
@@ -45,14 +46,23 @@ class Tokenizer:
         Finally merges all datasets, shuffles them and saves them to disk. Main function called from outside.
         """
         dataset_list = []
-        all_datasets = (
-            [DATASETS[split][self.tokenize_dataset_id]]
-            if self.tokenize_dataset_id != -1
-            else DATASETS[split]
-        )
+        if self.tokenize_dataset:
+            dataset_id, subset, dataset_split, is_old_dataset = (
+                self.tokenize_dataset.split(";")
+            )
+            all_datasets: list[tuple[str, str | None, str, bool]] = [
+                (
+                    dataset_id,
+                    subset if subset != "None" else None,
+                    dataset_split,
+                    is_old_dataset == "True",
+                )
+            ]
+        else:
+            all_datasets: list[tuple[str, str | None, str, bool]] = DATASETS[split]
 
         if self.firstn_datasets > 0:
-            if self.tokenize_dataset_id != -1:
+            if self.tokenize_dataset:
                 logger.warning(
                     "firstn_datasets is set but tokenize_dataset_id is not -1. Ignoring firstn_datasets."
                 )
@@ -62,36 +72,40 @@ class Tokenizer:
         for dataset_id, subset, dataset_split, is_old_dataset in tqdm(
             all_datasets, desc="Iterating over datasets"
         ):
-            try:
-                templates = (
-                    DatasetTemplates(dataset_id)
-                    if not subset
-                    else DatasetTemplates(f"{dataset_id}/{subset}")
-                )
+            templates = (
+                DatasetTemplates(dataset_id)
+                if not subset
+                else DatasetTemplates(f"{dataset_id}/{subset}")
+            )
 
-                dataset_path = (
-                    os.path.join(tokenized_data_path, dataset_id, subset)
-                    if subset
-                    else os.path.join(tokenized_data_path, dataset_id)
-                )
-                already_tokenized, dataset = self._load_potentially_cached_dataset(
-                    dataset_id, subset, dataset_split, dataset_path, is_old_dataset
-                )
-                if not dataset:
-                    continue
+            dataset_path = (
+                os.path.join(individual_tokenized_data_path, dataset_id, subset)
+                if subset
+                else os.path.join(individual_tokenized_data_path, dataset_id)
+            )
+            already_tokenized, dataset = self._load_potentially_cached_dataset(
+                dataset_id, subset, dataset_split, dataset_path, is_old_dataset
+            )
+            if not dataset:
+                continue
 
-                if already_tokenized:
-                    logger.info(f"Loaded {dataset_id} dataset from disk.")
-                    dataset_list.append(dataset)
-                else:
+            if already_tokenized:
+                logger.info(f"Loaded {dataset_id} dataset from disk.")
+                dataset_list.append(dataset)
+            else:
+                try:
                     dataset = self.tokenize_single_dataset(
                         dataset, templates, dataset_id, subset
                     )
                     dataset.save_to_disk(dataset_path)
+                    log_done(dataset_path)
                     dataset_list.append(dataset)
-            except Exception as e:
-                logger.error(f"Error processing dataset {dataset_id}: {e}")
-                continue
+                    logger.info(f"Tokenized and saved {dataset_id} dataset to disk.")
+
+                except Exception as e:
+                    logger.error(f"Error processing dataset {dataset_id}: {e}")
+                    log_error(dataset_path, e)
+                    continue
 
         if self.only_tokenize_data:
             return dataset_list[0]
@@ -107,7 +121,7 @@ class Tokenizer:
     def _load_potentially_cached_dataset(
         self,
         dataset_id: str,
-        subset: str,
+        subset: str | None,
         split: str,
         dataset_path: str,
         is_old_dataset: bool,
@@ -116,26 +130,6 @@ class Tokenizer:
         Try to load a dataset first from disk, then from the hub for old datasets loading from the hub may
         not work correctly. Thus we need to load it first with the old dataset version.
         """
-
-        def _handle_story_cloze() -> Dataset:
-            dataset = load_dataset(
-                "csv",
-                data_files={
-                    "test": "data/cloze_test_test__spring2016 - cloze_test_ALL_test.csv"
-                },
-            )[split]
-            return dataset.rename_columns(
-                {
-                    "InputSentence1": "input_sentence_1",
-                    "InputSentence2": "input_sentence_2",
-                    "InputSentence3": "input_sentence_3",
-                    "InputSentence4": "input_sentence_4",
-                    "RandomFifthSentenceQuiz1": "sentence_quiz1",
-                    "RandomFifthSentenceQuiz2": "sentence_quiz2",
-                    "AnswerRightEnding": "answer_right_ending",
-                }
-            )
-
         # We first try to load the dataset from disk if we have tokenized it before
         try:
             dataset = Dataset.load_from_disk(dataset_path)
@@ -143,38 +137,18 @@ class Tokenizer:
             return True, dataset
         except OSError:
             # If this fails we try to load the dataset from the hub
-            try:
-                if dataset_id == "story_cloze":
-                    dataset = _handle_story_cloze()
-                else:
-                    try:
-                        dataset = load_dataset(dataset_id, subset, split=split)
-                    except Exception as e:
-                        if is_old_dataset:
-                            # Old datasets need to be downloaded once into the cache with an older version of datasets
-                            # Then we can load them with the current version. If the normal load_dataset fails we try this workaround.
-                            logger.info(
-                                f"Loading old dataset {dataset_id} before processing."
-                            )
-                            command = [
-                                "uv",
-                                "run",
-                                "--no-project",
-                                "--isolated",
-                                "--with",
-                                "datasets==3.6.0",
-                                "python",
-                                "-c",
-                                f"from datasets import load_dataset; load_dataset('{dataset_id}', {subset if subset else None}, trust_remote_code=True)",
-                            ]
-                            subprocess.run(command, check=True)
-                            dataset = load_dataset(dataset_id, subset, split=split)
-                        else:
-                            # If we do not have an old dataset then there is a real error in the first load attempt
-                            raise e
-            except Exception as e:
-                print(f"Could not load dataset {dataset_id} due to {e}")
-            print(f"Loaded {dataset_id} dataset from the hub.")
+            if dataset_id == "story_cloze":
+                dataset = _handle_story_cloze(split)
+            else:
+                try:
+                    dataset = load_dataset(dataset_id, subset, split=split)
+                except Exception as e:
+                    if is_old_dataset:
+                        dataset = _load_old_dataset(dataset_id, subset, split)
+                    else:
+                        # If we do not have an old dataset then there is a real error in the first load attempt
+                        raise e
+            logger.info(f"Loaded {dataset_id} dataset from the hub.")
             return False, dataset
 
     def tokenize_single_dataset(
@@ -182,20 +156,12 @@ class Tokenizer:
         dataset: Dataset,
         templates: TemplateCollection,
         dataset_id: str,
-        subset: str,
+        subset: str | None,
     ) -> Dataset:
         """Tokenizes a dataset with the given templates.
         First finds templates with the same label. Then tokenizes the dataset with these templates.
         """
-        majority_templates, majority_example = self._find_majority_label(
-            dataset, templates
-        )
-        logger.info(
-            f"Selected {len(majority_templates)} of {len(templates.templates)} templates for dataset {dataset_id}."
-        )
-        logger.info(
-            f'A majority template gives: "{majority_example[0]}" -> "{majority_example[1]}"'
-        )
+        majority_templates = self._find_majority_label(dataset, templates, dataset_id)
         if len(majority_templates) < 2:
             logger.warning(
                 f"Only {len(majority_templates)} templates found for dataset {dataset_id}. Skipping dataset."
@@ -214,8 +180,8 @@ class Tokenizer:
         )
 
     def _find_majority_label(
-        self, dataset: Dataset, templates: TemplateCollection
-    ) -> tuple[list[tuple[str, TemplateCollection]], tuple[str, str]]:
+        self, dataset: Dataset, templates: TemplateCollection, dataset_id: str
+    ) -> list[tuple[str, TemplateCollection]]:
         """Finds the templates that expects the majority label for a given sample. We check the first 100 samples.
         We work with the assumption that if the labels are the same for the first 100 samples they are the same for all samples
         """
@@ -223,7 +189,7 @@ class Tokenizer:
         majority_templates = list(templates.templates.items())
         for sample in samples:
             if not majority_templates:
-                return [], ("", "")
+                return []
             templates_by_label = {}
             for template_id, template in majority_templates:
                 try:
@@ -241,16 +207,23 @@ class Tokenizer:
                 templates_by_label, key=lambda k: len(templates_by_label[k])
             )
             majority_templates = templates_by_label[majority_label]
+
+        logger.info(
+            f"Selected {len(majority_templates)} of {len(templates.templates)} templates for dataset {dataset_id}."
+        )
         # For logging purpose we return the first sample with a majority template applied
         majority_example = majority_templates[0][1].apply(samples[0])
-        return majority_templates, majority_example
+        logger.info(
+            f'A majority template gives: "{majority_example[0]}" -> "{majority_example[1]}"'
+        )
+        return majority_templates
 
 
 def make_tokenize_function(
     tokenizer: PreTrainedTokenizerFast,
     good_templates: list[tuple[str, TemplateCollection]],
     dataset_id: str,
-    subset: str,
+    subset: str | None,
 ):
     """Helper function to create a tokenize function for the dataset mapping."""
 
@@ -285,3 +258,50 @@ def make_tokenize_function(
         }
 
     return tokenize_function
+
+
+### Helpers ###
+
+
+def _load_old_dataset(dataset_id: str, subset: str | None, split: str) -> Dataset:
+    """Loads the dataset with the old version of datasets."""
+    # Old datasets need to be downloaded once into the cache with an older version of datasets
+    # Then we can load them with the current version. If the normal load_dataset fails we try this workaround.
+    logger.info(f"Loading old dataset {dataset_id} before processing.")
+    command = [
+        "uv",
+        "run",
+        "--no-project",
+        "--isolated",
+        "--with",
+        "datasets==3.6.0",
+        "python",
+        "-c",
+        f"from datasets import load_dataset; load_dataset('{dataset_id}', {f"'{subset}'" if subset else None}, trust_remote_code=True)",
+    ]
+    try:
+        subprocess.run(command, check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as e:
+        logger.error(f"Failed to load old dataset {dataset_id}. Error:\n{e.stderr}")
+        raise e
+    return load_dataset(dataset_id, subset, split=split)
+
+
+def _handle_story_cloze(split: str) -> Dataset:
+    dataset = load_dataset(
+        "csv",
+        data_files={
+            "test": "data/cloze_test_test__spring2016 - cloze_test_ALL_test.csv"
+        },
+    )[split]
+    return dataset.rename_columns(
+        {
+            "InputSentence1": "input_sentence_1",
+            "InputSentence2": "input_sentence_2",
+            "InputSentence3": "input_sentence_3",
+            "InputSentence4": "input_sentence_4",
+            "RandomFifthSentenceQuiz1": "sentence_quiz1",
+            "RandomFifthSentenceQuiz2": "sentence_quiz2",
+            "AnswerRightEnding": "answer_right_ending",
+        }
+    )

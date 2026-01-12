@@ -509,7 +509,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # gradient_accumulation_steps param. This value is used for logging and tracking
         # training state. The computation should happen after the dataloader has been setup
         self._steps_per_epoch = (
-            len(self._dataloader) // self._gradient_accumulation_steps
+            (len(self._dataloader) // self._gradient_accumulation_steps)
+            if self._dataloader is not None
+            else 0
         )
 
         if (
