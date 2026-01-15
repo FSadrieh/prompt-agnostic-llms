@@ -35,7 +35,6 @@ def get_dataloaders(
 
     Hint: You must first prepare the data using the prepare_data.py script before using this function.
     """
-    super().__init__()
 
     dataset_args = {
         "data_location": data_location,
@@ -68,7 +67,7 @@ def get_dataloaders(
             )
         )
 
-    dataloaders = [None, None, dataloaders[0]] if only_test else dataloaders + [None]
+    return [None, None, dataloaders[0]] if only_test else dataloaders + [None]
 
 
 def _get_dataset(dataset_args: dict) -> None:

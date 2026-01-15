@@ -8,3 +8,5 @@ slurm
 __pycache__
 
 wandb
+
+.env

@@ -37,8 +37,10 @@ class DataPreparer:
         self.data_location = cfg.data_location
         self.firstn_datasets = cfg.firstn_datasets
         self.only_tokenize_data = cfg.only_tokenize_data
+        self.preprocessing_workers = cfg.preprocessing_workers
 
         tokenizer = config.instantiate(cfg.tokenizer)
+        tokenizer.pad_id = tokenizer.eos_id
         self.tokenizer_name = cfg.tokenizer._component_.split(".")[-1]
         self.tokenizer = Tokenizer(
             tokenizer,
@@ -48,12 +50,12 @@ class DataPreparer:
             self.firstn_datasets,
             self.only_tokenize_data,
             cfg.tokenize_dataset,
-            cfg.preprocessing_workers,
+            self.preprocessing_workers,
         )
 
         self.batcher = Batcher(
             tokenizer,
-            cfg.preprocessing_workers,
+            self.preprocessing_workers,
             cfg.seed,
         )
 
@@ -95,7 +97,7 @@ class DataPreparer:
             if self.only_tokenize_data:
                 logger.info("Only tokenizing data as per configuration. Exiting.")
                 return
-            tokenized_dataset.save_to_disk(tokenized_data_path)
+            tokenized_dataset.save_to_disk(tokenized_data_path, num_proc=self.preprocessing_workers)
             log_done(tokenized_data_path)
 
         if self.only_tokenize_data:
@@ -104,9 +106,9 @@ class DataPreparer:
             )
             return
 
-        dataset = self.batcher.batch_data(tokenized_dataset, batch_size, data_mode)
+        dataset = self.batcher.batch_data(tokenized_dataset, batch_size, data_mode, split == "train")
 
-        dataset.save_to_disk(processed_data_path)
+        dataset.save_to_disk(processed_data_path, num_proc=self.preprocessing_workers)
         log_done(processed_data_path)
         logger.info(f"Saved {split} dataset to {processed_data_path}")
 

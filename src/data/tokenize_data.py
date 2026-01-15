@@ -103,6 +103,7 @@ class Tokenizer:
                     logger.info(f"Tokenized and saved {dataset_id} dataset to disk.")
 
                 except Exception as e:
+                    os.makedirs(dataset_path, exist_ok=True)
                     logger.error(f"Error processing dataset {dataset_id}: {e}")
                     log_error(dataset_path, e)
                     continue
@@ -135,7 +136,7 @@ class Tokenizer:
             dataset = Dataset.load_from_disk(dataset_path)
             logger.info(f"Loaded {dataset_id} dataset from disk.")
             return True, dataset
-        except OSError:
+        except (OSError, FileNotFoundError):
             # If this fails we try to load the dataset from the hub
             if dataset_id == "story_cloze":
                 dataset = _handle_story_cloze(split)
@@ -203,6 +204,8 @@ class Tokenizer:
                 except Exception:
                     # If the template fails on the sample we skip it
                     continue
+            if not templates_by_label:
+                return []
             majority_label = max(
                 templates_by_label, key=lambda k: len(templates_by_label[k])
             )
@@ -279,8 +282,13 @@ def _load_old_dataset(dataset_id: str, subset: str | None, split: str) -> Datase
         "-c",
         f"from datasets import load_dataset; load_dataset('{dataset_id}', {f"'{subset}'" if subset else None}, trust_remote_code=True)",
     ]
+    # Pass through HuggingFace cache environment variables to avoid filling /tmp
+    env = os.environ.copy()
+    env.setdefault("TMPDIR", env.get("HF_HOME", "/tmp"))
+    logger.info(f"Using TMPDIR={env['TMPDIR']} for old dataset loading.")
+
     try:
-        subprocess.run(command, check=True, capture_output=True, text=True)
+        subprocess.run(command, check=True, capture_output=True, text=True, env=env)
     except subprocess.CalledProcessError as e:
         logger.error(f"Failed to load old dataset {dataset_id}. Error:\n{e.stderr}")
         raise e

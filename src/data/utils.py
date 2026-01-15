@@ -80,3 +80,12 @@ def log_error(dataset_path: str, e: Exception):
                 indent=2,
             )
         )
+
+def check_error(dataset_path: str) -> str | None:
+    """Check if the error marker exists for the dataset and read the error message"""
+    error_path = os.path.join(dataset_path, "ERROR.json")
+    if os.path.exists(error_path):
+        with open(error_path, "r") as f:
+            error_data = json.load(f)
+        return error_data
+    return None

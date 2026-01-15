@@ -16,6 +16,7 @@ from src.data.utils import (
     get_processed_data_path,
     get_tokenized_data_paths,
     check_done,
+    check_error,
 )
 
 
@@ -55,7 +56,7 @@ class CheckDatasetStatus:
         # Log unprepared datasets
         self._log(unprepared_datasets, split)
 
-        logger.info("Dataset status check complete.")
+        logger.info(f"Dataset status check complete for {split}.")
 
     def _setup_paths(self, split: str) -> tuple[str, str, str]:
         """Sets up the paths for processed and tokenized data."""
@@ -82,11 +83,11 @@ class CheckDatasetStatus:
         self, processed_data_path: str, tokenized_data_path: str, split: str
     ) -> bool:
         """Check if the processed and tokenized datasets exist for the given split."""
-        already_tokenized = False
         if check_done(processed_data_path):
             logger.info(
                 f"Processed dataset for {split} already exists at {processed_data_path}."
             )
+            return True
         logger.warning(
             f"Processed dataset for {split} does not exist at {processed_data_path}."
         )
@@ -95,17 +96,18 @@ class CheckDatasetStatus:
             logger.info(
                 f"Tokenized dataset for {split} already exists at {tokenized_data_path}."
             )
-            already_tokenized = True
+            return True
         logger.warning(
             f"Tokenized dataset for {split} does not exist at {tokenized_data_path}."
         )
-        return already_tokenized
+        return False
 
     def _checking_individual_datasets(
         self, split: str, individual_tokenized_data_path: str
     ) -> list[tuple[str, str, str, bool]]:
         """Checking the tokenization status of individual datasets."""
         unprepared_datasets = []
+        errors = []
         count = 0
         for dataset_id, subset, dataset_split, is_old_dataset in DATASETS[split]:
             dataset_path = (
@@ -117,17 +119,15 @@ class CheckDatasetStatus:
                 unprepared_datasets.append(
                     (dataset_id, subset, dataset_split, is_old_dataset)
                 )
+                errors.append(check_error(dataset_path))
             count += 1
 
         if unprepared_datasets:
             logger.warning(f"The following datasets for {split} are not prepared:")
-            for dataset_id, subset, dataset_split, _ in unprepared_datasets:
-                if subset:
-                    logger.warning(
-                        f"- {dataset_id} subset: {subset} split: {dataset_split}"
-                    )
-                else:
-                    logger.warning(f"- {dataset_id} split: {dataset_split}")
+            for dataset, error in zip(unprepared_datasets, errors):
+                dataset_id, subset, dataset_split, _ = dataset
+                error = error if error else "No error log found."
+                logger.warning(f"- {dataset_id} subset: {subset} split: {dataset_split} with error: {error}")
 
         else:
             logger.info(f"All {count} datasets for {split} are prepared.")

@@ -18,9 +18,10 @@ class Batcher:
         tokenized_dataset: Dataset,
         batch_size: int,
         data_mode: str,
+        is_training: bool,
     ) -> Dataset:
         dataset = tokenized_dataset.map(
-            make_preprocess_function(batch_size, self.tokenizer, data_mode),
+            make_preprocess_function(batch_size, self.tokenizer, data_mode, is_training),
             batched=True,
             batch_size=1_000,
             remove_columns=tokenized_dataset.column_names,
@@ -33,7 +34,7 @@ class Batcher:
 
 
 def make_preprocess_function(
-    batch_size: int, tokenizer: PreTrainedTokenizerFast, data_mode: str
+    batch_size: int, tokenizer: PreTrainedTokenizerFast, data_mode: str, is_training: bool
 ):
     """
     Return the preprocessing function for the dataset.
@@ -87,8 +88,6 @@ def make_preprocess_function(
             pad_right=True,
             pad_id=tokenizer.special_tokens["<|finetune_right_pad_id|>"],
         )
-        prompt = padding_helper(batch_prompt, pad_right=False)
-        generation_label = padding_helper(batch_generation_label, pad_right=True)
         # Shift the tokens to the right by one position
         labels = torch.cat(
             [
@@ -109,10 +108,11 @@ def make_preprocess_function(
         batch = {
             "tokens": tokens.long(),
             "labels": labels.long(),
-            "prompt": prompt.long(),
-            "generation_label": generation_label.long(),
             "templates": batch_templates,
         }
+        if not is_training:
+            batch["prompt"] = padding_helper(batch_prompt, pad_right=False).long()
+            batch["generation_label"] = padding_helper(batch_generation_label, pad_right=True).long()
         if batch_counter:
             batch["sample_count"] = batch_counter
         return batch
@@ -163,10 +163,11 @@ def make_preprocess_function(
 
             for example_tokens, example_prompt in zip(sample_tokens, sample_prompt):
                 batch_tokens.append(torch.tensor(example_tokens))
-                batch_prompt.append(torch.tensor(example_prompt))
-                batch_generation_label.append(
-                    torch.tensor(make_generation_label(example_tokens, example_prompt))
-                )
+                if not is_training:
+                    batch_prompt.append(torch.tensor(example_prompt))
+                    batch_generation_label.append(
+                        torch.tensor(make_generation_label(example_tokens, example_prompt))
+                    )
 
             # For each samples we append how many examples it has
             batch_counter.append(len(sample_tokens))
@@ -246,12 +247,13 @@ def make_preprocess_function(
                 single_template_batches[example_idx]["batch_tokens"].append(
                     torch.tensor(example_tokens)
                 )
-                single_template_batches[example_idx]["batch_prompt"].append(
-                    torch.tensor(example_prompt)
-                )
-                single_template_batches[example_idx]["batch_generation_label"].append(
-                    torch.tensor(make_generation_label(example_tokens, example_prompt))
-                )
+                if not is_training:
+                    single_template_batches[example_idx]["batch_prompt"].append(
+                        torch.tensor(example_prompt)
+                    )
+                    single_template_batches[example_idx]["batch_generation_label"].append(
+                        torch.tensor(make_generation_label(example_tokens, example_prompt))
+                    )
 
         return {"batches": batches}
 

@@ -18,7 +18,7 @@ def populate_sample_table(
             (
                 tokenizer.decode([p])
                 if tokenizer.decode([p]) != ""
-                else reversed_special_tokens[p]
+                else reversed_special_tokens[p.item() if isinstance(p, torch.Tensor) else p]
             )
             for p in prediction
         ]

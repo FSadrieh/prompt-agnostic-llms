@@ -14,13 +14,13 @@ firstn_datasets: 0
 tokenize_dataset: null
 only_tokenize_data: False
 
-preprocessing_workers: 8
+preprocessing_workers: 64
 seed: 42
 debug: False
 
 train_batch_size: 16
-batch_size_val: 64
-batch_size_test: 64
+batch_size_val: 16
+batch_size_test: 16
 
 # Which data splits to prepare
 splits:
