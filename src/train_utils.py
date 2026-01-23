@@ -42,18 +42,15 @@ def calculate_custom_losses(
     per_example_loss = per_token_loss.sum(dim=1) / labels.ne(-100).sum(dim=1).float()
     # List of losses per sample over the different templates
     per_group_loss = torch.split(per_example_loss, sample_count)
+
     return {
-        "distance_loss": torch.Tensor(
-            sum(torch.abs(max(losses) - min(losses)) for losses in per_group_loss)
-            / len(per_group_loss)
-        ),
-        "variance_loss": torch.Tensor(
-            sum(torch.var(losses, unbiased=False) for losses in per_group_loss)
-            / len(per_group_loss)
-        ),
-        "sum_loss": torch.Tensor(
-            sum(losses.sum() for losses in per_group_loss) / len(per_group_loss)
-        ),
+        "distance_loss": torch.stack(
+        [torch.abs(losses.max() - losses.min()) for losses in per_group_loss]
+    ).mean(),
+        "variance_loss": torch.stack(
+        [torch.var(losses, unbiased=False) for losses in per_group_loss]
+    ).mean(),
+        "sum_loss": torch.stack([losses.sum() for losses in per_group_loss]).mean(),
     }
 
 
@@ -63,8 +60,8 @@ def calculate_single_template_batches_losses(
     losses = torch.stack(
         [template_metric["loss"] for template_metric in metrics_per_template]
     )
-    num_tokens = torch.Tensor(
-        sum(template_metric["num_tokens"] for template_metric in metrics_per_template)
+    num_tokens = sum(
+        template_metric["num_tokens"] for template_metric in metrics_per_template
     )
     return {
         "distance_loss": torch.abs(torch.max(losses) - torch.min(losses)),

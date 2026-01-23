@@ -840,11 +840,19 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 )
             )
 
-            running_metrics, last_tokens, running_em_per_template = self._validation_log_batch(
-                running_metrics, last_tokens, running_em_per_template, em_per_template, grads_per_template
+            running_metrics, last_tokens, running_em_per_template = (
+                self._validation_log_batch(
+                    running_metrics,
+                    last_tokens,
+                    running_em_per_template,
+                    em_per_template,
+                    grads_per_template,
+                )
             )
 
-        return self._finalize_validation(running_metrics, running_em_per_template, is_test)
+        return self._finalize_validation(
+            running_metrics, running_em_per_template, is_test
+        )
 
     def train(self) -> None:
         """
@@ -935,33 +943,34 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                     # Log per-step metrics
                     if (
                         self.global_step % self._log_every_n_steps == 0
-                        and self._is_rank_zero
                     ):
-                        # As done above we need to aggregate them over the ranks
+                        # We collect the metrics to rank 0 and log from there
                         total_metrics = calculate_total_metrics(running_metrics)
-                        time_per_step = time.perf_counter() - t0
-                        log_dict = {
-                            "train/loss": total_metrics["loss"],
-                            "lr": get_lr(self._optimizer),
-                            "tokens_per_second_per_gpu": (
-                                total_metrics["num_tokens"]
-                                / self.parallel_dims.non_data_parallel_size
+
+                        if self._is_rank_zero:
+                            time_per_step = time.perf_counter() - t0
+                            log_dict = {
+                                "train/loss": total_metrics["loss"],
+                                "lr": get_lr(self._optimizer),
+                                "tokens_per_second_per_gpu": (
+                                    total_metrics["num_tokens"]
+                                    / self.parallel_dims.non_data_parallel_size
+                                )
+                                / (time_per_step * self.world_size),
+                            }
+                            for key, value in total_metrics.items():
+                                if key not in ["num_tokens", "loss"]:
+                                    log_dict[f"train/{key}"] = value
+                            if self._log_peak_memory_stats:
+                                log_dict.update(
+                                    training.get_memory_stats(device=self._device)
+                                )
+                            if self._clip_grad_norm is not None:
+                                log_dict.update({"grad_norm": grad_norm})
+                            self._metric_logger.log_dict(
+                                log_dict,
+                                step=self.global_step,
                             )
-                            / (time_per_step * self.world_size),
-                        }
-                        for key, value in total_metrics.items():
-                            if key not in ["num_tokens", "loss"]:
-                                log_dict[f"train/{key}"] = value
-                        if self._log_peak_memory_stats:
-                            log_dict.update(
-                                training.get_memory_stats(device=self._device)
-                            )
-                        if self._clip_grad_norm is not None:
-                            log_dict.update({"grad_norm": grad_norm})
-                        self._metric_logger.log_dict(
-                            log_dict,
-                            step=self.global_step,
-                        )
 
                     # Reset running stats for the next step
                     running_metrics = {}
@@ -1110,7 +1119,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         return _inner_train
 
-    def _setup_validation(self) -> tuple[dict[str, torch.Tensor], torch.Tensor, dict[str, torch.Tensor]]:
+    def _setup_validation(
+        self,
+    ) -> tuple[dict[str, torch.Tensor], torch.Tensor, dict[str, torch.Tensor]]:
         """
         Setup for validation loop.
         Returns:
@@ -1141,7 +1152,14 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         )
         return running_metrics, last_tokens, running_em_per_template
 
-    def _validation_log_batch(self, running_metrics, last_tokens, running_em_per_template, em_per_template, grads_per_template) -> tuple[dict[str, torch.Tensor], torch.Tensor, dict[str, torch.Tensor]]:
+    def _validation_log_batch(
+        self,
+        running_metrics,
+        last_tokens,
+        running_em_per_template,
+        em_per_template,
+        grads_per_template,
+    ) -> tuple[dict[str, torch.Tensor], torch.Tensor, dict[str, torch.Tensor]]:
         """
         Log batch-level information during validation.
         """
@@ -1194,7 +1212,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         return running_metrics, last_tokens, running_em_per_template
 
-    def _finalize_validation(self, running_metrics, running_em_per_template, is_test=False) -> dict[str, float]:
+    def _finalize_validation(
+        self, running_metrics, running_em_per_template, is_test=False
+    ) -> dict[str, float]:
         # Aggregate validation metrics across all ranks
         metrics = calculate_total_metrics(running_metrics)
         squad_metrics = self.squad.compute()
