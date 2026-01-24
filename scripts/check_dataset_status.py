@@ -127,7 +127,9 @@ class CheckDatasetStatus:
             for dataset, error in zip(unprepared_datasets, errors):
                 dataset_id, subset, dataset_split, _ = dataset
                 error = error if error else "No error log found."
-                logger.warning(f"- {dataset_id} subset: {subset} split: {dataset_split} with error: {error}")
+                logger.warning(
+                    f"- {dataset_id} subset: {subset} split: {dataset_split} with error: {error}"
+                )
 
         else:
             logger.info(f"All {count} datasets for {split} are prepared.")

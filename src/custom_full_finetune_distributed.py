@@ -595,7 +595,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             assert (
                 cfg_profiler.get("_component_")
                 == "torchtune.training.setup_torch_profiler"
-            ), "Only torch profiler supported currently: component must be `torchtune.training.setup_torch_profiler`"
+            ), (
+                "Only torch profiler supported currently: component must be `torchtune.training.setup_torch_profiler`"
+            )
 
         profiler, profiler_cfg = config.instantiate(cfg_profiler)
 
@@ -941,9 +943,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                     pbar.set_description(f"{curr_epoch + 1}|{self.global_step}")
 
                     # Log per-step metrics
-                    if (
-                        self.global_step % self._log_every_n_steps == 0
-                    ):
+                    if self.global_step % self._log_every_n_steps == 0:
                         # We collect the metrics to rank 0 and log from there
                         total_metrics = calculate_total_metrics(running_metrics)
 

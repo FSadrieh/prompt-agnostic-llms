@@ -97,7 +97,9 @@ class DataPreparer:
             if self.only_tokenize_data:
                 logger.info("Only tokenizing data as per configuration. Exiting.")
                 return
-            tokenized_dataset.save_to_disk(tokenized_data_path, num_proc=self.preprocessing_workers)
+            tokenized_dataset.save_to_disk(
+                tokenized_data_path, num_proc=self.preprocessing_workers
+            )
             log_done(tokenized_data_path)
 
         if self.only_tokenize_data:
@@ -106,7 +108,9 @@ class DataPreparer:
             )
             return
 
-        dataset = self.batcher.batch_data(tokenized_dataset, batch_size, data_mode, split == "train")
+        dataset = self.batcher.batch_data(
+            tokenized_dataset, batch_size, data_mode, split == "train"
+        )
 
         dataset.save_to_disk(processed_data_path, num_proc=self.preprocessing_workers)
         log_done(processed_data_path)
