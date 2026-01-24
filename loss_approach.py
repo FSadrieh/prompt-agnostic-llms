@@ -80,7 +80,7 @@ def _get_calculate_loss(loss_type):
         return metrics["loss"]
 
     def variance_loss(metrics):
-        return metrics["loss"] + metrics["variance"]
+        return metrics["loss"] + metrics["variance_loss"]
 
     if loss_type == "default":
         return normal_loss

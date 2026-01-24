@@ -1,10 +1,12 @@
 .vscode
 .venv
 
-data
+data/*
 unused_modules
 slurm
 
 __pycache__
 
 wandb
+
+.env

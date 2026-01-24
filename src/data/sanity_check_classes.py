@@ -97,23 +97,23 @@ def _validate_basic_batch(
                         f"All tensors in 'batch' should have the same length (except sample_count), but got {len(item)} for key '{key}'"
                     )
 
-        # Since we pack samples into a batch, the batch size can vary, but it should never be bigger than the max_batch_size
-        # Since train and val batch size could be different we need to check both (Not perfect)
-        assert 0 < batch_size <= max_batch_size, (
-            f"Batch size must be greater than 0 and less than or equal to max_batch_size {max_batch_size}, but got {batch_size}"
+    # Since we pack samples into a batch, the batch size can vary, but it should never be bigger than the max_batch_size
+    # Since train and val batch size could be different we need to check both (Not perfect)
+    assert 0 < batch_size <= max_batch_size, (
+        f"Batch size must be greater than 0 and less than or equal to max_batch_size {max_batch_size}, but got {batch_size}"
+    )
+    # The sample count tells you how many examples are in the batch per sample, so the sum of the sample_count should equal the batch size
+    if is_single_sample_batch:
+        assert sum(batch["sample_count"]) == batch_size, (
+            f"Sum of sample_count {sum(batch['sample_count'])} must equal batch size {batch_size}"
         )
-        # The sample count tells you how many examples are in the batch per sample, so the sum of the sample_count should equal the batch size
-        if is_single_sample_batch:
-            assert sum(batch["sample_count"]) == batch_size, (
-                f"Sum of sample_count {sum(batch['sample_count'])} must equal batch size {batch_size}"
-            )
 
     assert len(batch["templates"]) == batch_size, (
         f"Number of templates {len(batch['templates'])} must equal batch size {batch_size}"
     )
 
     ### ASSERT INDIVIDUAL CONTENTS ###
-    # Check that the generation_label ends with 128009 and then n 128001
+    # Check that the generation_label ends with 128009 and then n 128001 as padding
     for gen_label in batch["generation_label"]:
         for i, label_id in enumerate(reversed(gen_label)):
             if label_id == 128001:
@@ -126,6 +126,7 @@ def _validate_basic_batch(
     # Check the prompt starts with n 128001 then 128000, 128006, 882, 128007 and ends with  128009, 128006,  78191, 128007, 271
     for prompt in batch["prompt"]:
         for i, prompt_id in enumerate(prompt):
+            # We pad with the <|end_of_text|> token which is 128001
             if prompt_id == 128001:
                 continue
             assert [prompt_id, prompt[i + 1], prompt[i + 2], prompt[i + 3]] == [
@@ -134,7 +135,7 @@ def _validate_basic_batch(
                 882,
                 128007,
             ], (
-                f"Prompt should start with 128001, 128006, 882, 128007, but got {[prompt_id + prompt[i + 1] + prompt[i + 2]]} at position {i}"
+                f"Prompt should start with 128000, 128006, 882, 128007, but got {[prompt_id + prompt[i + 1] + prompt[i + 2]]} at position {i}"
             )
             break
         assert (
@@ -163,7 +164,7 @@ def _validate_basic_batch(
         )
 
     # Check that the labels are equivalent to the tokens, except for the 128004 which are -100 for labels and labels are shifted
-    labels = batch["labels"]
+    labels: torch.Tensor = batch["labels"]
     labels[labels == -100] = 128004
 
     labels = torch.cat(
