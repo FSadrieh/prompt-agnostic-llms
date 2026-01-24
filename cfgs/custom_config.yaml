@@ -30,10 +30,6 @@ tokenizer:
 dataset:
   firstn_datasets: 0
   data_location: /sc/projects/sci-aisc/prompt-agnostic-llms/data/full
-  preprocessing_workers: 1
-  # To enable slurm dataset-parallelism for tokenization use the sbatch_tok.slurm. Not tested in combination with firstn_datasets
-  tokenize_dataset_id: -1
-  only_tokenize_data: False
 seed: 42
 batch_size: 16
 
