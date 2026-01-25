@@ -3,7 +3,9 @@
 
 data/*
 unused_modules
-slurm
+slurm/error
+slurm/output
+unprepared_datasets
 
 __pycache__
 

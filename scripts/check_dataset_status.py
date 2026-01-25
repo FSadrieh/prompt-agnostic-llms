@@ -36,6 +36,7 @@ class CheckDatasetStatus:
         }
         self.tokenizer_name = cfg.tokenizer._component_.split(".")[-1]
         self.firstn_datasets = cfg.firstn_datasets
+        self.model_name = cfg.model_name
 
     def check_status(self, split: str) -> None:
         """Checks if the datasets for the specified splits are prepared."""
@@ -145,7 +146,7 @@ class CheckDatasetStatus:
     ) -> None:
         if not unprepared_datasets:
             return
-        file_name = f"unprepared_datasets/{self.dataset_name}_{split}.txt"
+        file_name = f"unprepared_datasets/{self.dataset_name}_{self.model_name}_{split}.txt"
         with open(file_name, "w") as f:
             for (
                 dataset_id,
