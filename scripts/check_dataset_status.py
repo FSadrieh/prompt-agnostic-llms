@@ -18,13 +18,14 @@ from src.data.utils import (
     check_done,
     check_error,
 )
+from src.train.models import merge_model_config
 
 
 class CheckDatasetStatus:
     """Checks the status of the dataset preparation."""
 
     def __init__(self, cfg: DictConfig):
-        self.data_location = cfg.data_location
+        self.data_location = os.path.join(cfg.project_dir, "data", cfg.dataset_name)
         self.dataset_name = self.data_location.split("/")[-1]
         self.splits = cfg.splits
         self.train_data_mode = cfg.train_data_mode
@@ -163,7 +164,13 @@ def recipe_main(cfg: DictConfig) -> None:
     Configurable parameters are read in the following order:
         - Parameters specified in config (see available configs through ``tune ls``)
         - Overwritten by arguments from the command-line
+        - Model-specific overrides are applied from models.py based on model_name
     """
+    assert cfg.get("model_name") is not None, (
+        "model_name must be specified in the config to merge model-specific configurations."
+    )
+
+    cfg = merge_model_config(cfg)
     config.log_config(recipe_name="DataPreparation", cfg=cfg)
     checker = CheckDatasetStatus(cfg)
     for split in cfg.splits:
