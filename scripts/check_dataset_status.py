@@ -18,13 +18,14 @@ from src.data.utils import (
     check_done,
     check_error,
 )
+from src.train.models import merge_model_config
 
 
 class CheckDatasetStatus:
     """Checks the status of the dataset preparation."""
 
     def __init__(self, cfg: DictConfig):
-        self.data_location = cfg.data_location
+        self.data_location = os.path.join(cfg.project_dir, "data", cfg.dataset_name)
         self.dataset_name = self.data_location.split("/")[-1]
         self.splits = cfg.splits
         self.train_data_mode = cfg.train_data_mode
@@ -35,6 +36,7 @@ class CheckDatasetStatus:
         }
         self.tokenizer_name = cfg.tokenizer._component_.split(".")[-1]
         self.firstn_datasets = cfg.firstn_datasets
+        self.model_name = cfg.model_name
 
     def check_status(self, split: str) -> None:
         """Checks if the datasets for the specified splits are prepared."""
@@ -144,7 +146,7 @@ class CheckDatasetStatus:
     ) -> None:
         if not unprepared_datasets:
             return
-        file_name = f"unprepared_datasets/{self.dataset_name}_{split}.txt"
+        file_name = f"unprepared_datasets/{self.dataset_name}_{self.model_name}_{split}.txt"
         with open(file_name, "w") as f:
             for (
                 dataset_id,
@@ -163,7 +165,13 @@ def recipe_main(cfg: DictConfig) -> None:
     Configurable parameters are read in the following order:
         - Parameters specified in config (see available configs through ``tune ls``)
         - Overwritten by arguments from the command-line
+        - Model-specific overrides are applied from models.py based on model_name
     """
+    assert cfg.get("model_name") is not None, (
+        "model_name must be specified in the config to merge model-specific configurations."
+    )
+
+    cfg = merge_model_config(cfg)
     config.log_config(recipe_name="DataPreparation", cfg=cfg)
     checker = CheckDatasetStatus(cfg)
     for split in cfg.splits:

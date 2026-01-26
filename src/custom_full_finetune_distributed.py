@@ -48,7 +48,7 @@ import wandb
 from src.data.load_data import get_dataloaders
 from src.generation.generate import InferenceRecipe
 from src.generation.utils import make_sanity_check, populate_sample_table
-from src.train_utils import (
+from src.train.utils import (
     calculate_single_template_batches_losses,
     calculate_total_metrics,
     wait_for_debugger,
@@ -191,16 +191,20 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         else:
             self.dp_degree, self.dp_rank = 1, 0
 
-        # OWN CODE: Add timestamp to checkpoint
-        try:
-            timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-            cfg.checkpointer.output_dir = cfg.checkpointer.output_dir + f"_{timestamp}"
-            cfg.output_dir = cfg.output_dir + f"_{timestamp}"
-        except AttributeError:
-            pass
+        # ==================== MAKE FOLDER STRUCTURE ====================
+        self._data_location = os.path.join(cfg.project_dir, "data", cfg.dataset.name)
+
+        timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        self._output_dir = os.path.join(
+            cfg.project_dir, "artifacts", cfg.model_name, timestamp
+        )
+        # Needed for saving the config
+        cfg.output_dir = self._output_dir
+
+        cfg.checkpointer.output_dir = self._output_dir
+        cfg.profiler.output_dir = f"{self._output_dir}/profiling_outputs"
 
         # ==================== LOGGING CONFIGURATION ====================
-        self._output_dir = cfg.output_dir
         self._log_every_n_steps = cfg.get("log_every_n_steps", 1)
         self._log_peak_memory_stats = cfg.get("log_peak_memory_stats", False)
         self._logger = utils.get_logger(cfg.log_level)
@@ -489,7 +493,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             train_data_mode=self.train_data_mode,
             batch_sizes=batch_sizes,
             firstn_datasets=cfg.dataset.get("firstn_datasets", None),
-            data_location=cfg.dataset.get("data_location", "data"),
+            data_location=self._data_location,
             only_test=cfg.run_test,
             sanity_check_dataloading=cfg.get("sanity_check_dataloading", False),
         )
@@ -1145,7 +1149,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         last_tokens = torch.tensor(0.0)
         running_em_per_template: dict[str, torch.tensor] = {}
 
-        self.generator.setup(  # TODO: SEE ERROR_AVR.TXT??
+        self.generator.setup(
             self.current_checkpoint_dir,
             self._tokenizer.pad_id,
             [self._tokenizer.eos_id, self._tokenizer.special_tokens["<|eot_id|>"]],
@@ -1376,21 +1380,6 @@ def get_rank() -> int:
         return torch.distributed.get_rank()
 
 
-@config.parse
-def recipe_main(cfg: DictConfig) -> None:
-    """
-    Entry point for the recipe.
-
-    Configurable parameters are read in the following order:
-        - Parameters specified in config (see available configs through ``tune ls``)
-        - Overwritten by arguments from the command-line
-    """
-    config.log_config(recipe_name="FullFinetuneRecipeDistributed", cfg=cfg)
-    recipe = FullFinetuneRecipeDistributed(cfg=cfg)
-    recipe.setup(cfg=cfg)
-    recipe.train()
-    recipe.cleanup()
-
-
 if __name__ == "__main__":
-    sys.exit(recipe_main())
+    print("Please, launch the recipe from loss_approach.py or gradient_approach.py!")
+    sys.exit(1)

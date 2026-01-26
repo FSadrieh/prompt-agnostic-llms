@@ -1,35 +1,17 @@
-# Config for multi-device full finetuning in full_finetune_distributed.py
-# using a Llama3.2 1B model
-#
-# This config assumes that you've run the following command before launching
-# this run:
-#   tune download meta-llama/Llama-3.2-1B --output-dir /tmp/Llama-3.2-1B --ignore-patterns "original/consolidated.00.pth"
-#
-# To launch on 4 devices, run the following command from root:
-#   tune run --nproc_per_node 4 full_finetune_distributed --config llama3_2/1B_full
-#
-# You can add specific overrides through the command line. For example
-# to override the checkpointer directory while launching training
-# you can run:
-#   tune run --nproc_per_node 4 full_finetune_distributed --config llama3_2/1B_full checkpointer.checkpoint_dir=<YOUR_CHECKPOINT_DIR>
-#
-# This config works best when the model is being fine-tuned on 2+ GPUs.
-# Single device full finetuning requires more memory optimizations. It's
-# best to use 1B_full_single_device.yaml for those cases
+# Base configuration for all models
+# Model-specific parameters are defined in src/train/models.py
+# 
+# REQUIRED: You must specify model_name
+# Example: tune run --config cfgs/base_config.yaml model_name=Llama-1B
+# Available models: Llama-1B, Llama-3B, Qwen-1B
+model_name: null
 
-
-output_dir: /sc/projects/sci-aisc/prompt-agnostic-llms/torchtune/llama3_2_1B/full # /tmp may be deleted by your system. Change it to your preference.
-
-# Tokenizer
-tokenizer:
-  _component_: torchtune.models.llama3.llama3_tokenizer
-  path: /sc/projects/sci-aisc/prompt-agnostic-llms/Llama-3.2-1B/original/tokenizer.model
-  max_seq_len: null
+project_dir: /sc/projects/sci-aisc/prompt-agnostic-llms
 
 # Dataset and Sampler
 dataset:
   firstn_datasets: 0
-  data_location: /sc/projects/sci-aisc/prompt-agnostic-llms/data/full
+  name: full
 seed: 42
 batch_size: 16
 
@@ -42,25 +24,19 @@ batch_size_val: 16
 run_test: False
 batch_size_test: 16
 
-# Model Arguments
-model:
-  _component_: torchtune.models.llama3_2.llama3_2_1b
-
 checkpointer:
   _component_: torchtune.training.FullModelHFCheckpointer
-  checkpoint_dir: /sc/projects/sci-aisc/prompt-agnostic-llms/Llama-3.2-1B-Instruct/
-  checkpoint_files: [
-    model.safetensors
-  ]
   recipe_checkpoint: null
-  output_dir: ${output_dir}
-  model_type: LLAMA3_2
 resume_from_checkpoint: False
 
+
+# Optimizer
 optimizer:
   _component_: torch.optim.AdamW
   lr: 2e-5
   fused: True
+
+# Loss
 loss:
   _component_: torchtune.modules.loss.LinearCrossEntropyLoss
 
@@ -69,7 +45,7 @@ epochs: 10
 max_steps_per_epoch: null
 gradient_accumulation_steps: 4  # Use to increase effective batch size
 loss_type: default
-gradient_aggregation_type: mean # only used if data_mode: single_template_batches 
+gradient_aggregation_type: mean  # only used if data_mode: single_template_batches 
 
 # Environment
 device: cuda
@@ -98,9 +74,6 @@ log_level: INFO  # DEBUG, WARN, etc.
 profiler:
   _component_: torchtune.training.setup_torch_profiler
   enabled: False
-
-  #Output directory of trace artifacts
-  output_dir: ${output_dir}/profiling_outputs
 
   #`torch.profiler.ProfilerActivity` types to trace
   cpu: True

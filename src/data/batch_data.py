@@ -28,7 +28,7 @@ class Batcher:
             batch_size=1_000,
             remove_columns=tokenized_dataset.column_names,
             num_proc=self.preprocessing_workers,
-            desc="Preprocessing dataset",
+            desc="Batching dataset",
         )
         if data_mode == "single_template_batches":
             dataset = dataset.shuffle(seed=self.seed)

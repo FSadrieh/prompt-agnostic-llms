@@ -5,6 +5,7 @@ from omegaconf import DictConfig
 from torchtune import config
 
 from src.custom_full_finetune_distributed import FullFinetuneRecipeDistributed
+from src.train.models import merge_model_config
 
 
 class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
@@ -103,7 +104,13 @@ def recipe_main(cfg: DictConfig) -> None:
     Configurable parameters are read in the following order:
         - Parameters specified in config (see available configs through ``tune ls``)
         - Overwritten by arguments from the command-line
+        - Model-specific overrides are applied from models.py based on model_name
     """
+    assert cfg.get("model_name") is not None, (
+        "model_name must be specified in the config to merge model-specific configurations."
+    )
+    cfg = merge_model_config(cfg)
+
     config.log_config(recipe_name="GradientBasedFullFinetune", cfg=cfg)
     recipe = GradientBasedFullFinetune(cfg=cfg)
     recipe.setup(cfg=cfg)

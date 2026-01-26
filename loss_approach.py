@@ -6,7 +6,8 @@ from torch import nn
 from torchtune import config, utils
 
 from src.custom_full_finetune_distributed import FullFinetuneRecipeDistributed
-from src.train_utils import calculate_custom_losses
+from src.train.utils import calculate_custom_losses
+from src.train.models import merge_model_config
 
 
 class LossBasedFullFinetune(FullFinetuneRecipeDistributed):
@@ -99,7 +100,13 @@ def recipe_main(cfg: DictConfig) -> None:
     Configurable parameters are read in the following order:
         - Parameters specified in config (see available configs through ``tune ls``)
         - Overwritten by arguments from the command-line
+        - Model-specific overrides are applied from models.py based on model_name
     """
+    assert cfg.get("model_name") is not None, (
+        "model_name must be specified in the config to merge model-specific configurations."
+    )
+
+    cfg = merge_model_config(cfg)
     config.log_config(recipe_name="LossBasedFullFinetune", cfg=cfg)
     recipe = LossBasedFullFinetune(cfg=cfg)
     recipe.setup(cfg=cfg)
