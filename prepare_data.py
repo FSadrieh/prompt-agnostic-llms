@@ -13,12 +13,10 @@ from src.data.dataset_definition import DATASETS
 from src.data.download_data import get_dataset
 from src.data.tokenize_data import Tokenizer
 from src.data.utils import (
-    get_batch_size,
-    get_data_mode,
-    get_processed_dataset_path,
-    get_tokenized_data_dir,
+    get_datapaths,
     log_done,
     try_to_load_dataset,
+    get_path_with_subset,
 )
 from src.train.models import merge_model_config
 from src.train.utils import wait_for_debugger
@@ -76,7 +74,15 @@ class DataPreparer:
             tokenized_data_dir,
             data_mode,
             batch_size,
-        ) = self._get_datapaths(split)
+        ) = get_datapaths(
+            split,
+            self.train_data_mode,
+            self.batch_sizes,
+            self.dataset_location,
+            self.tokenizer_name,
+            self.firstn_datasets,
+            self.tokenized_data_location,
+        )
         # 1. Check if the data is already processed
         if try_to_load_dataset(processed_data_path, split, "Processed") is not None:
             return
@@ -102,33 +108,6 @@ class DataPreparer:
         log_done(processed_data_path)
         logger.info(f"Saved {split} dataset to {processed_data_path}")
 
-    def _get_datapaths(self, split: str) -> tuple[str, str, str, int]:
-        data_mode = get_data_mode(split, self.train_data_mode)
-        batch_size = get_batch_size(split, self.batch_sizes)
-        processed_data_path = get_processed_dataset_path(
-            split,
-            data_mode,
-            batch_size,
-            self.dataset_location,
-            self.tokenizer_name,
-            self.firstn_datasets,
-        )
-        if not os.path.isdir(processed_data_path):
-            os.makedirs(processed_data_path, exist_ok=True)
-
-        tokenized_data_dir = get_tokenized_data_dir(
-            self.tokenized_data_location,
-            self.tokenizer_name,
-            data_mode,
-            split,
-        )
-        return (
-            processed_data_path,
-            tokenized_data_dir,
-            data_mode,
-            batch_size,
-        )
-
     def tokenize_individual_datasets(
         self, split: str, data_mode: str, tokenized_data_dir
     ) -> Dataset | None:
@@ -138,10 +117,8 @@ class DataPreparer:
         for dataset_id, subset, dataset_split, is_old_dataset in tqdm(
             individual_datasets, desc="Iterating over datasets"
         ):
-            dataset_path = (
-                os.path.join(tokenized_data_dir, dataset_id, subset)
-                if subset
-                else os.path.join(tokenized_data_dir, dataset_id)
+            dataset_path = get_path_with_subset(
+                tokenized_data_dir, dataset_id, subset, split
             )
             dataset, templates, already_tokenized = get_dataset(
                 dataset_id,

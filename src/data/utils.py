@@ -7,6 +7,55 @@ from datasets import Dataset
 from print_on_steroids import logger
 
 
+def get_datapaths(
+    split: str,
+    train_data_mode: str,
+    batch_sizes: dict[str, int],
+    dataset_location: str,
+    tokenizer_name: str,
+    firstn_datasets: int,
+    tokenized_data_location: str,
+) -> tuple[str, str, str, int]:
+    data_mode = get_data_mode(split, train_data_mode)
+    batch_size = get_batch_size(split, batch_sizes)
+    processed_data_path = get_processed_dataset_path(
+        split,
+        data_mode,
+        batch_size,
+        dataset_location,
+        tokenizer_name,
+        firstn_datasets,
+    )
+    if not os.path.isdir(processed_data_path):
+        os.makedirs(processed_data_path, exist_ok=True)
+
+    tokenized_data_dir = get_tokenized_data_dir(
+        tokenized_data_location,
+        tokenizer_name,
+        data_mode,
+        split,
+    )
+    if not os.path.isdir(processed_data_path):
+        os.makedirs(processed_data_path, exist_ok=True)
+    return (
+        processed_data_path,
+        tokenized_data_dir,
+        data_mode,
+        batch_size,
+    )
+
+
+def get_path_with_subset(
+    base_path: str, dataset_id: str, subset: str | None, split: str
+) -> str:
+    """Returns the path for the dataset, considering subset if provided."""
+    return (
+        os.path.join(base_path, dataset_id, subset, split)
+        if subset
+        else os.path.join(base_path, dataset_id, split)
+    )
+
+
 def get_tokenized_data_dir(
     tokenized_data_location: str,
     tokenizer_name: str,

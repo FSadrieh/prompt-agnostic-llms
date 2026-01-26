@@ -6,7 +6,7 @@ from datasets import Dataset, load_dataset
 from print_on_steroids import logger
 from promptsource.templates import DatasetTemplates, TemplateCollection
 
-from src.data.utils import log_done, try_to_load_dataset
+from src.data.utils import log_done, try_to_load_dataset, get_path_with_subset
 
 
 def get_dataset(
@@ -31,11 +31,7 @@ def get_dataset(
         return tokenized_dataset, None, True
 
     # Step 2: Try to load raw dataset from centralized cache
-    raw_dataset_path = (
-        os.path.join(raw_datasets_dir, dataset_id, subset, split)
-        if subset
-        else os.path.join(raw_datasets_dir, dataset_id, split)
-    )
+    raw_dataset_path = get_path_with_subset(raw_datasets_dir, dataset_id, subset, split)
     raw_dataset = try_to_load_dataset(raw_dataset_path, split, f"Raw {dataset_id}")
 
     # We also try to load the templates from the centralized cache
@@ -83,7 +79,6 @@ def get_dataset(
             f"Only {len(majority_templates)} templates found for dataset {dataset_id}. Skipping dataset."
         )
         return None, None, False
-
 
     with open(templates_path, "wb") as f:
         pickle.dump(majority_templates, f)
