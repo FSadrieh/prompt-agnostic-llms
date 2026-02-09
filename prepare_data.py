@@ -49,6 +49,7 @@ class DataPreparer:
         self.only_tokenize_data = cfg.only_tokenize_data
         self.preprocessing_workers = cfg.preprocessing_workers
         self.tokenize_dataset = cfg.tokenize_dataset
+        self.seed = cfg.seed
 
         tokenizer = config.instantiate(cfg.tokenizer)
         tokenizer.pad_id = tokenizer.eos_id
