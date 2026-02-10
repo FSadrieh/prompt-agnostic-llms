@@ -12,6 +12,9 @@
 #SBATCH --mail-type=END
 #SBATCH --mail-user=frederic.sadrieh@student.hpi.uni-potsdam.de
 
+# Use the job name as the model name. Please call the script with:
+# sbatch --job-name=<model_name> slurm/sbatch/train.slurm
+# with <model_name> being one of the models defined in models.py
 MODEL_NAME=$SLURM_JOB_NAME
 
 source ~/.bash_profile

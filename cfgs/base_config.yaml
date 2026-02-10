@@ -21,7 +21,7 @@ eval_batches: 50
 batch_size_val: 16
 
 # Test
-run_test: False
+run_test: False # Only runs tests
 batch_size_test: 16
 
 checkpointer:

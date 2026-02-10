@@ -192,7 +192,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self.dp_degree, self.dp_rank = 1, 0
 
         # ==================== MAKE FOLDER STRUCTURE ====================
-        self._data_location = os.path.join(cfg.project_dir, "data", cfg.dataset.name)
+        self._data_location = os.path.join(cfg.project_dir, "data")
+        self._dataset_name = cfg.dataset_name
 
         timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         self._output_dir = os.path.join(
@@ -489,13 +490,14 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         }
 
         self._dataloader, self._val_dataloader, self._test_dataloader = get_dataloaders(
-            tokenizer_name=tokenizer_name,
-            train_data_mode=self.train_data_mode,
-            batch_sizes=batch_sizes,
-            firstn_datasets=cfg.dataset.get("firstn_datasets", None),
-            data_location=self._data_location,
-            only_test=cfg.run_test,
-            sanity_check_dataloading=cfg.get("sanity_check_dataloading", False),
+            self._data_location,
+            self._dataset_name,
+            tokenizer_name,
+            cfg.dataset.get("firstn_datasets", None),
+            cfg.run_test,
+            self.train_data_mode,
+            batch_sizes,
+            cfg.get("sanity_check_dataloading", False),
         )
 
         if cfg.dataset.get("only_tokenize_data", False):

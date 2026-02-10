@@ -1,29 +1,33 @@
 import os
 import sys
 
-from datasets import Dataset
+from datasets import Dataset, concatenate_datasets
+from dotenv import load_dotenv
 from omegaconf import DictConfig
 from print_on_steroids import logger
 from torchtune import config
-from dotenv import load_dotenv
+from tqdm import tqdm
 
 from src.data.batch_data import Batcher
+from src.data.dataset_definition import DATASETS
+from src.data.download_data import get_dataset
 from src.data.tokenize_data import Tokenizer
 from src.data.utils import (
-    get_batch_size,
-    get_data_mode,
-    get_processed_data_path,
-    get_tokenized_data_paths,
+    get_datapaths,
     log_done,
+    try_to_load_dataset,
+    get_path_with_subset,
 )
-from src.train.utils import wait_for_debugger
 from src.train.models import merge_model_config
+from src.train.utils import wait_for_debugger
 
 load_dotenv()
 
 
 class DataPreparer:
-    """Prepares the data by tokenizing and preprocessing it."""
+    """Prepares the dataset by tokenizing and preprocessing it.
+
+    Note: This class works on the our dataset level, thus combining multiple datasets into one."""
 
     def __init__(self, cfg: DictConfig):
         if cfg.debug:
@@ -35,22 +39,22 @@ class DataPreparer:
             "validation": cfg.batch_size_val,
             "test": cfg.batch_size_test,
         }
-        self.data_location = os.path.join(cfg.project_dir, "data", cfg.dataset_name)
+        if cfg.dataset_name in ["raw", "tokenized"]:
+            raise ValueError(
+                "dataset_name cannot be 'raw' or 'tokenized'. Please specify a valid dataset name."
+            )
+        self.dataset_name = cfg.dataset_name
+        self.data_location = os.path.join(cfg.project_dir, "data")
         self.firstn_datasets = cfg.firstn_datasets
         self.only_tokenize_data = cfg.only_tokenize_data
         self.preprocessing_workers = cfg.preprocessing_workers
+        self.tokenize_dataset = cfg.tokenize_dataset
 
         tokenizer = config.instantiate(cfg.tokenizer)
         tokenizer.pad_id = tokenizer.eos_id
         self.tokenizer_name = cfg.tokenizer._component_.split(".")[-1]
         self.tokenizer = Tokenizer(
             tokenizer,
-            self.tokenizer_name,
-            self.data_location,
-            cfg.seed,
-            self.firstn_datasets,
-            self.only_tokenize_data,
-            cfg.tokenize_dataset,
             self.preprocessing_workers,
         )
 
@@ -62,46 +66,28 @@ class DataPreparer:
 
     def prepare_data(self, split: str) -> Dataset:
         """Prepares the data for the given split by tokenizing and preprocessing it."""
-        data_mode = get_data_mode(split, self.train_data_mode)
-        batch_size = get_batch_size(split, self.batch_sizes)
-        processed_data_path = get_processed_data_path(
-            split,
+        (
+            processed_data_path,
+            tokenized_data_dir,
             data_mode,
             batch_size,
-            self.data_location,
-            self.tokenizer_name,
-            self.firstn_datasets,
-        )
-        if not os.path.isdir(processed_data_path):
-            os.makedirs(processed_data_path, exist_ok=True)
-
-        individual_tokenized_data_path, tokenized_data_path = get_tokenized_data_paths(
-            self.data_location,
-            self.tokenizer_name,
-            data_mode,
-            self.firstn_datasets,
+        ) = get_datapaths(
+            self.dataset_name,
             split,
+            self.train_data_mode,
+            self.batch_sizes,
+            self.data_location,
+            self.tokenizer_name,
+            self.firstn_datasets,
         )
-        try:
-            tokenized_dataset = Dataset.load_from_disk(tokenized_data_path)
-            logger.info(f"Loaded tokenized dataset for {split} from disk.")
-        except OSError:
-            logger.info(
-                f"The tokenized dataset does not exist. Creating tokenized dataset for {split}..."
-            )
-            tokenized_dataset = self.tokenizer.tokenize_all_datasets(
-                split,
-                data_mode,
-                individual_tokenized_data_path,
-            )
+        # 1. Check if the data is already processed
+        if try_to_load_dataset(processed_data_path, split, "Processed") is not None:
+            return
 
-            if self.only_tokenize_data:
-                logger.info("Only tokenizing data as per configuration. Exiting.")
-                return
-            tokenized_dataset.save_to_disk(
-                tokenized_data_path, num_proc=self.preprocessing_workers
-            )
-            log_done(tokenized_data_path)
+        # 2. We need get the tokenized data, therefore we need to go down to the dataset level
+        tokenized_dataset = self.tokenize_individual_datasets(
+            split, data_mode, tokenized_data_dir
+        )
 
         if self.only_tokenize_data:
             logger.warning(
@@ -109,13 +95,93 @@ class DataPreparer:
             )
             return
 
+        # 4. Batch the tokenized dataset
         dataset = self.batcher.batch_data(
             tokenized_dataset, batch_size, data_mode, split == "train"
         )
 
+        # 5. Save the processed dataset
         dataset.save_to_disk(processed_data_path, num_proc=self.preprocessing_workers)
         log_done(processed_data_path)
         logger.info(f"Saved {split} dataset to {processed_data_path}")
+
+    def tokenize_individual_datasets(
+        self, split: str, data_mode: str, tokenized_data_dir
+    ) -> Dataset | None:
+        """Handles individual datasets by tokenizing and saving them to disk."""
+        dataset_list = []
+        individual_datasets = self.get_individual_datasets(split)
+        for hf_dataset_id, subset, hf_split, is_old_dataset in tqdm(
+            individual_datasets, desc="Iterating over datasets"
+        ):
+            # We need to add <hf_dataset_id>/<subset>/<hf_split>/ to the tokenized_data_dir
+            tokenized_dataset_path = get_path_with_subset(
+                tokenized_data_dir, hf_dataset_id, subset, hf_split
+            )
+            dataset, templates, already_tokenized = get_dataset(
+                tokenized_dataset_path,
+                self.data_location,
+                hf_dataset_id,
+                subset,
+                hf_split,
+                is_old_dataset,
+            )
+            if already_tokenized:
+                logger.info(f"Loaded {hf_dataset_id} dataset from disk.")
+                dataset_list.append(dataset)
+            else:
+                dataset_list.append(
+                    self.tokenizer.tokenize_data(
+                        dataset,
+                        templates,
+                        hf_dataset_id,
+                        subset,
+                        tokenized_dataset_path,
+                    )
+                )
+
+        if self.only_tokenize_data:
+            return None
+
+        # We merge all datasets, shuffle them and save them to disk
+        full_dataset = concatenate_datasets(dataset_list)
+        del dataset_list
+        if data_mode == "single_sample_batch":
+            full_dataset = full_dataset.shuffle(seed=self.seed)
+
+        return full_dataset
+
+    def get_individual_datasets(
+        self, split: str
+    ) -> list[tuple[str, str | None, str, bool]]:
+        """Returns a list of datasets to be processed."""
+        if self.tokenize_dataset:
+            # If a specific dataset is given we only tokenize this one
+            dataset_id, subset, hf_split, is_old_dataset = self.tokenize_dataset.split(
+                ";"
+            )
+            individual_datasets: list[tuple[str, str | None, str, bool]] = [
+                (
+                    dataset_id,
+                    subset if subset != "None" else None,
+                    hf_split,
+                    is_old_dataset == "True",
+                )
+            ]
+        else:
+            individual_datasets: list[tuple[str, str | None, str, bool]] = DATASETS[
+                split
+            ]
+
+        if self.firstn_datasets > 0:
+            if self.tokenize_dataset:
+                logger.warning(
+                    "firstn_datasets is set but tokenize_dataset_id is not -1. Ignoring firstn_datasets."
+                )
+            else:
+                individual_datasets = individual_datasets[: self.firstn_datasets]
+
+        return individual_datasets
 
 
 @config.parse

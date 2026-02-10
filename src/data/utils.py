@@ -1,37 +1,124 @@
-import os
 import json
+import os
 import socket
 import time
 
+from datasets import Dataset
+from print_on_steroids import logger
 
-def get_tokenized_data_paths(
+
+def get_datapaths(
+    dataset_name: str,
+    split: str,
+    train_data_mode: str,
+    batch_sizes: dict[str, int],
     data_location: str,
     tokenizer_name: str,
-    data_mode: str,
     firstn_datasets: int,
-    split: str,
-) -> tuple[str, str]:
-    """Creates the path for the tokenized data.
-    We have the individual datasets saved separately and then one combined dataset under the split directory."""
-    individual_tokenized_data_path = (
-        f"{data_location}/tokenized_{tokenizer_name}_{data_mode}_{firstn_datasets}"
+) -> tuple[str, str, str, int]:
+    """
+    Generates the datapaths for the dataset. Note we are looking at our merge of multiple hf datasets here
+
+    Input:
+        - dataset_name: The name of the dataset
+        - split: The split for which to get the datapaths (train, validation, test)
+        - train_data_mode: The mode for the training data (single_template_batches, single_sample_batches)
+        - batch_sizes: A dictionary containing the batch sizes for each split
+        - data_location: The base location for data
+        - tokenizer_name: The name of the tokenizer used
+        - firstn_datasets: The number of datasets to use
+
+    Output:
+        - processed_data_path: The path to the final processed dataset for the given split
+        - tokenized_data_dir: The directory where the individual tokenized datasets are stored after tokenization
+        - data_mode: The data mode for the given split (single_template_batches for validation and test, train_data_mode for train)
+        - batch_size: The batch size for the given split
+    """
+    data_mode = get_data_mode(split, train_data_mode)
+    batch_size = get_batch_size(split, batch_sizes)
+    processed_data_path = get_processed_dataset_path(
+        data_location,
+        dataset_name,
+        tokenizer_name,
+        data_mode,
+        split,
+        batch_size,
+        firstn_datasets,
     )
-    tokenized_data_path = os.path.join(individual_tokenized_data_path, split)
-    return individual_tokenized_data_path, tokenized_data_path
+    if not os.path.isdir(processed_data_path):
+        os.makedirs(processed_data_path, exist_ok=True)
+
+    tokenized_data_dir = get_tokenized_data_dir(
+        data_location,
+        tokenizer_name,
+        data_mode,
+    )
+    if not os.path.isdir(processed_data_path):
+        os.makedirs(processed_data_path, exist_ok=True)
+    return (
+        processed_data_path,
+        tokenized_data_dir,
+        data_mode,
+        batch_size,
+    )
 
 
-def get_processed_data_path(
-    split: str,
-    data_mode: str,
-    batch_size: int,
-    data_location: str,
+def get_path_with_subset(
+    base_path: str, dataset_id: str, subset: str | None, split: str
+) -> str:
+    """Returns the path for the dataset, considering subset if provided."""
+    return (
+        os.path.join(base_path, dataset_id, subset, split)
+        if subset
+        else os.path.join(base_path, dataset_id, split)
+    )
+
+
+def get_tokenized_data_dir(
+    tokenized_data_location: str,
     tokenizer_name: str,
+    data_mode: str,
+):
+    """Returns the directory for the individual tokenized datasets.
+    It follows the structure: data/tokenized/<tokenizer_name>/<data_mode>"""
+    return os.path.join(tokenized_data_location, tokenizer_name, data_mode)
+
+
+def get_processed_dataset_path(
+    data_location: str,
+    dataset_name: str,
+    tokenizer_name: str,
+    data_mode: str,
+    split: str,
+    batch_size: int,
     firstn_datasets: int,
 ) -> str:
-    base_path = (
-        f"{data_location}/processed_{tokenizer_name}_{data_mode}_{firstn_datasets}"
+    """Returns the path for the final processed dataset.
+    It follows the structure: data/<dataset_name>/<tokenizer_name>/<data_mode>/<split>_<batch_size>_<firstn_datasets>"""
+    return os.path.join(
+        data_location,
+        dataset_name,
+        tokenizer_name,
+        data_mode,
+        f"{split}_{batch_size}_{firstn_datasets}",
     )
-    return os.path.join(f"{base_path}_{batch_size}", split)
+
+
+def try_to_load_dataset(
+    data_path: str, split: str, processing_step: str
+) -> Dataset | None:
+    """Function to try to load a dataset from disk.
+
+    The split is only used for logging purposes!"""
+    try:
+        dataset = Dataset.load_from_disk(data_path)
+        logger.info(
+            f"{processing_step} data for {split} already exists at {data_path}."
+        )
+        return dataset
+    except OSError:
+        logger.info(f"{processing_step} data for {split} does not exist. Preparing...")
+        return None
 
 
 def get_batch_size(split: str, batch_sizes: dict[str, int]) -> int:

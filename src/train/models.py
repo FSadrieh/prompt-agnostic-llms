@@ -1,6 +1,7 @@
 """File for defining the model arguments. Update if you want a new model."""
 
 import os
+
 from omegaconf import DictConfig, OmegaConf
 
 

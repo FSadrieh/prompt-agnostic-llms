@@ -12,6 +12,11 @@ class Batcher:
         self.tokenizer = tokenizer
         self.preprocessing_workers = preprocessing_workers
         self.seed = seed
+        # Set the pad token id. For Llama we use <|finetune_right_pad_id|> as pad token, for Qwen we use <|fim_pad|>.
+        try:
+            self.pad_token_id = tokenizer.special_tokens["<|finetune_right_pad_id|>"]
+        except KeyError:
+            self.pad_token_id = tokenizer.special_tokens["<|fim_pad|>"]
 
     def batch_data(
         self,
@@ -22,7 +27,7 @@ class Batcher:
     ) -> Dataset:
         dataset = tokenized_dataset.map(
             make_preprocess_function(
-                batch_size, self.tokenizer, data_mode, is_training
+                batch_size, self.tokenizer, data_mode, is_training, self.pad_token_id
             ),
             batched=True,
             batch_size=1_000,
@@ -40,6 +45,7 @@ def make_preprocess_function(
     tokenizer: PreTrainedTokenizerFast,
     data_mode: str,
     is_training: bool,
+    pad_token_id: int,
 ):
     """
     Return the preprocessing function for the dataset.
@@ -91,7 +97,7 @@ def make_preprocess_function(
         tokens = padding_helper(
             batch_tokens,
             pad_right=True,
-            pad_id=tokenizer.special_tokens["<|finetune_right_pad_id|>"],
+            pad_id=pad_token_id,
         )
         # Shift the tokens to the right by one position
         labels = torch.cat(
@@ -107,7 +113,7 @@ def make_preprocess_function(
             dim=-1,
         )
 
-        labels[labels == tokenizer.special_tokens["<|finetune_right_pad_id|>"]] = -100
+        labels[labels == pad_token_id] = -100
         labels[labels == tokenizer.eos_id] = -100
 
         batch = {

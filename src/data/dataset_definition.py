@@ -1,4 +1,5 @@
-# Dictonary over the datasets per split. Each dataset has the dataset_id, the subset (or None), the original split, and a boolean flag indicating whether to load the dataset with hf_datasets 3.6.0
+# Dictonary over the datasets per split. Each dataset has the dataset_id, the subset (or None), the hf_split so the split of the dataset on HuggingFace, and a boolean flag indicating whether to load the dataset with hf_datasets 3.6.0
+# All datasets which are commented out are the ones with less than 2 majority templates
 DATASETS = {
     "train": [
         ("Zaid/coqa_expanded", None, "train", True),
@@ -65,7 +66,6 @@ DATASETS = {
         ("e2e_nlg_cleaned", None, "train", True),
         ("ecthr_cases", "alleged-violation-prediction", "train", True),
         ("emotion", None, "train", False),
-        ("esnli", None, "train", True),
         # ('evidence_infer_treatment', '1.1', 'train'),
         # ('evidence_infer_treatment', '2.0', 'train'),
         ("financial_phrasebank", "sentences_allagree", "train", True),
@@ -109,7 +109,6 @@ DATASETS = {
         ("meta_woz", "dialogues", "train", True),
         ("mocha", None, "train", True),
         ("movie_rationales", None, "train", True),
-        ("multi_news", None, "train", True),
         ("multi_nli", None, "train", False),
         ("mwsc", None, "train", True),
         # ('narrativeqa', None, 'train'),
@@ -173,7 +172,6 @@ DATASETS = {
         ("social_i_qa", None, "train", True),
         ("species_800", None, "train", True),
         ("squad", None, "train", False),
-        ("squad_v2", None, "train", False),
         ("sst", "default", "train", True),
         ("stsb_multi_mt", "en", "train", False),
         ("subjqa", "books", "train", True),
@@ -202,7 +200,6 @@ DATASETS = {
         # ('tydiqa', 'primary_task', 'train'),
         # ('tydiqa', 'secondary_task', 'train'),
         # ('web_questions', None, 'train'),
-        ("wiki_bio", None, "train", True),
         ("wiki_qa", None, "train", False),
         ("wiki_split", None, "train", True),
         ("wino_bias", "type1_anti", "validation", False),

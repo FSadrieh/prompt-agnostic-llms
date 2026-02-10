@@ -37,5 +37,5 @@ echo "Submitting job for SPLIT=$SPLIT, DATASET_NAME=$DATASET_NAME, MODEL_NAME=$M
 # We export the variables so the SLURM script picks them up
 sbatch \
     --array=0-$(($N - 1))%10 \
-    --export=ALL,SPLIT=$SPLIT,DATASET_NAME=$DATASET_NAME,TODO_FILE=$TODO_FILE,MODEL_NAME=$MODEL_NAME \
+    --export=ALL,SPLIT=$SPLIT,TODO_FILE=$TODO_FILE,MODEL_NAME=$MODEL_NAME \
     slurm/sbatch/tokenize.slurm
