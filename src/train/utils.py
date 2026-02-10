@@ -54,6 +54,7 @@ def calculate_custom_losses(
             "distance_loss": torch.tensor(0.0, device=device),
             "variance_loss": torch.tensor(0.0, device=device),
             "sum_loss": torch.tensor(0.0, device=device),
+            "max_loss": torch.tensor(0.0, device=device),
         }
 
     return {
@@ -63,6 +64,7 @@ def calculate_custom_losses(
         "variance_loss": torch.stack(
             [torch.var(losses, unbiased=False) for losses in non_empty_groups]
         ).mean(),
+        "max_loss": torch.stack([losses.max() for losses in non_empty_groups]).mean(),
         "sum_loss": torch.stack([losses.sum() for losses in non_empty_groups]).mean(),
     }
 
@@ -79,6 +81,7 @@ def calculate_single_template_batches_losses(
     return {
         "distance_loss": torch.abs(torch.max(losses) - torch.min(losses)),
         "variance_loss": torch.var(losses, unbiased=False),
+        "max_loss": torch.max(losses),
         "sum_loss": losses.sum(),
         "loss": losses.mean(),
         "num_tokens": num_tokens,
@@ -112,3 +115,28 @@ def calculate_total_metrics(
             else float("inf")
         )
     return total_metrics
+
+
+def normalize_per_dataset_loss(
+    loss_per_dataset: dict[str, torch.Tensor],
+    tokens_per_dataset: dict[str, float],
+) -> dict[str, torch.Tensor]:
+    """
+    Reduce the per dataset loss to rank 0. Then normalize by total number of tokens.
+
+    Args:
+        loss_per_dataset: dict[str, torch.Tensor]: Running loss metrics collected during training or evaluation.
+        tokens_per_dataset: dict[str, float]: A dictionary mapping dataset names to the number of tokens processed for that dataset.
+    Returns:
+        loss_per_dataset: dict[str, torch.Tensor]: Normalized loss metrics per dataset.
+    """
+    normalized_loss_per_dataset = {}
+    torch.distributed.reduce(tokens_per_dataset["total_tokens"], dst=0)
+    for dataset, loss in loss_per_dataset.items():
+        torch.distributed.reduce(loss, dst=0)
+        normalized_loss_per_dataset[dataset] = (
+            loss / tokens_per_dataset[dataset]
+            if tokens_per_dataset[dataset] > 0
+            else float("inf")
+        )
+    return normalized_loss_per_dataset

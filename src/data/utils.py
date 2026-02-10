@@ -53,8 +53,7 @@ def get_datapaths(
         tokenizer_name,
         data_mode,
     )
-    if not os.path.isdir(processed_data_path):
-        os.makedirs(processed_data_path, exist_ok=True)
+
     return (
         processed_data_path,
         tokenized_data_dir,

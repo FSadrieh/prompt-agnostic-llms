@@ -23,15 +23,13 @@ class InferenceRecipe:
 
     def __init__(self, cfg: DictConfig, device, dtype, seed) -> None:
         self.cfg = cfg
-        self.checkpoint_dir = None
         self._device = device
         self._dtype = dtype
         self._seed = seed
 
-    def setup(self, checkpoint_dir, pad_token, eos_token):
-        self.checkpoint_dir = checkpoint_dir
+    def setup(self, checkpoint_dir: str, pad_token: int, eos_token: int):
         self.model = AutoModelForCausalLM.from_pretrained(
-            self.checkpoint_dir, torch_dtype=self._dtype
+            checkpoint_dir, torch_dtype=self._dtype
         ).to(self._device)
         self.model.config.pad_token_id = pad_token
         self.pad_token = pad_token
