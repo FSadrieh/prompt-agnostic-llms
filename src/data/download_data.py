@@ -10,29 +10,45 @@ from src.data.utils import log_done, try_to_load_dataset, get_path_with_subset
 
 
 def get_dataset(
-    dataset_id: str,
+    tokenized_dataset_path: str,
+    data_location: str,
+    hf_dataset_id: str,
     subset: str | None,
-    split: str,
+    hf_split: str,
     is_old_dataset: bool,
-    dataset_path: str,
-    raw_datasets_dir: str,
 ) -> tuple[Dataset, TemplateCollection, bool | None]:
     """
     Try to load a dataset first from tokenized cache, then from raw dataset cache,
     and finally download from the hub. For old datasets, loading from the hub may
     not work correctly, so we need to load it first with the old dataset version.
+    Args:
+        tokenized_dataset_path (str): The path where the tokenized dataset should be located.
+        data_location (str): The base location of the data.
+        hf_dataset_id (str): The HuggingFace dataset ID.
+        subset (str | None): The subset of the dataset, if applicable.
+        hf_split (str): The split of the dataset on HuggingFace.
+        is_old_dataset (bool): Whether to load the dataset with the old version of datasets.
+    Returns:
+        dataset (Dataset): The loaded dataset. Can be already tokenized or raw, depending on what is available.
+        templates (TemplateCollection): The templates for the dataset. Only returned if the dataset was not already tokenized, otherwise None.
+        already_tokenized (bool | None): Whether the loaded dataset was already tokenized.
     """
 
     # Step 1: Try to load tokenized dataset from disk
     tokenized_dataset = try_to_load_dataset(
-        dataset_path, split, f"Tokenized {dataset_id}"
+        tokenized_dataset_path, hf_split, f"Tokenized {hf_dataset_id}"
     )
     if tokenized_dataset is not None:
         return tokenized_dataset, None, True
 
     # Step 2: Try to load raw dataset from centralized cache
-    raw_dataset_path = get_path_with_subset(raw_datasets_dir, dataset_id, subset, split)
-    raw_dataset = try_to_load_dataset(raw_dataset_path, split, f"Raw {dataset_id}")
+    # The raw dataset path is constructed as: <data_location>/raw/<hf_dataset_id>/<subset>/<hf_split>
+    raw_dataset_path = get_path_with_subset(
+        os.path.join(data_location, "raw"), hf_dataset_id, subset, hf_split
+    )
+    raw_dataset = try_to_load_dataset(
+        raw_dataset_path, hf_split, f"Raw {hf_dataset_id}"
+    )
 
     # We also try to load the templates from the centralized cache
     templates_path = os.path.join(raw_dataset_path, "templates.pkl")
@@ -40,58 +56,58 @@ def get_dataset(
         try:
             with open(templates_path, "rb") as f:
                 templates = pickle.load(f)
-            logger.info(f"Loaded raw {dataset_id} and templates from cache.")
+            logger.info(f"Loaded raw {hf_dataset_id} and templates from cache.")
             return raw_dataset, templates, False
         except Exception as e:
             logger.info(f"Failed to load templates from cache: {e}")
-    logger.info(f"Raw dataset for {dataset_id} not found in cache. Downloading...")
+    logger.info(f"Raw dataset for {hf_dataset_id} not found in cache. Downloading...")
 
     # Step 3: Download from the hub
-    if dataset_id == "story_cloze":
-        dataset = _handle_story_cloze(split)
+    if hf_dataset_id == "story_cloze":
+        dataset = _handle_story_cloze(hf_split)
     else:
         try:
-            dataset = load_dataset(dataset_id, subset, split=split)
+            dataset = load_dataset(hf_dataset_id, subset, split=hf_split)
         except Exception as e:
             if is_old_dataset:
-                dataset = _load_old_dataset(dataset_id, subset, split)
+                dataset = _load_old_dataset(hf_dataset_id, subset, hf_split)
             else:
                 # If we do not have an old dataset then there is a real error in the first load attempt
                 raise e
-    logger.info(f"Downloaded {dataset_id} dataset from the hub.")
+    logger.info(f"Downloaded {hf_dataset_id} dataset from the hub.")
 
     os.makedirs(raw_dataset_path, exist_ok=True)
     dataset.save_to_disk(raw_dataset_path)
     log_done(raw_dataset_path)
     logger.info(
-        f"Saved raw {dataset_id} dataset to centralized cache at {raw_dataset_path}."
+        f"Saved raw {hf_dataset_id} dataset to centralized cache at {raw_dataset_path}."
     )
 
     # Step 4: Find majority label templates and save them
     templates = (
-        DatasetTemplates(dataset_id)
+        DatasetTemplates(hf_dataset_id)
         if not subset
-        else DatasetTemplates(f"{dataset_id}/{subset}")
+        else DatasetTemplates(f"{hf_dataset_id}/{subset}")
     )
-    majority_templates = _find_majority_label(dataset, templates, dataset_id)
+    majority_templates = _find_majority_label(dataset, templates, hf_dataset_id)
     if len(majority_templates) < 2:
         logger.warning(
-            f"Only {len(majority_templates)} templates found for dataset {dataset_id}. Skipping dataset."
+            f"Only {len(majority_templates)} templates found for dataset {hf_dataset_id}. Skipping dataset."
         )
         return None, None, False
 
     with open(templates_path, "wb") as f:
         pickle.dump(majority_templates, f)
-    logger.info(f"Saved templates for {dataset_id} to {templates_path}.")
+    logger.info(f"Saved templates for {hf_dataset_id} to {templates_path}.")
 
     return dataset, templates, False
 
 
-def _load_old_dataset(dataset_id: str, subset: str | None, split: str) -> Dataset:
+def _load_old_dataset(hf_dataset_id: str, subset: str | None, hf_split: str) -> Dataset:
     """Loads the dataset with the old version of datasets."""
     # Old datasets need to be downloaded once into the cache with an older version of datasets
     # Then we can load them with the current version. If the normal load_dataset fails we try this workaround.
-    logger.info(f"Loading old dataset {dataset_id} before processing.")
+    logger.info(f"Loading old dataset {hf_dataset_id} before processing.")
     command = [
         "uv",
         "run",
@@ -101,7 +117,7 @@ def _load_old_dataset(dataset_id: str, subset: str | None, split: str) -> Datase
         "datasets==3.6.0",
         "python",
         "-c",
-        f"from datasets import load_dataset; load_dataset('{dataset_id}', {f"'{subset}'" if subset else None}, trust_remote_code=True)",
+        f"from datasets import load_dataset; load_dataset('{hf_dataset_id}', {f"'{subset}'" if subset else None}, trust_remote_code=True)",
     ]
     # Pass through HuggingFace cache environment variables to avoid filling /tmp
     env = os.environ.copy()
@@ -111,18 +127,18 @@ def _load_old_dataset(dataset_id: str, subset: str | None, split: str) -> Datase
     try:
         subprocess.run(command, check=True, capture_output=True, text=True, env=env)
     except subprocess.CalledProcessError as e:
-        logger.error(f"Failed to load old dataset {dataset_id}. Error:\n{e.stderr}")
+        logger.error(f"Failed to load old dataset {hf_dataset_id}. Error:\n{e.stderr}")
         raise e
-    return load_dataset(dataset_id, subset, split=split)
+    return load_dataset(hf_dataset_id, subset, split=hf_split)
 
 
-def _handle_story_cloze(split: str) -> Dataset:
+def _handle_story_cloze(hf_split: str) -> Dataset:
     dataset = load_dataset(
         "csv",
         data_files={
             "test": "data/cloze_test_test__spring2016 - cloze_test_ALL_test.csv"
         },
-    )[split]
+    )[hf_split]
     return dataset.rename_columns(
         {
             "InputSentence1": "input_sentence_1",
@@ -137,7 +153,7 @@ def _handle_story_cloze(split: str) -> Dataset:
 
 
 def _find_majority_label(
-    dataset: Dataset, templates: TemplateCollection, dataset_id: str
+    dataset: Dataset, templates: TemplateCollection, hf_dataset_id: str
 ) -> list[tuple[str, TemplateCollection]]:
     """Finds the templates that expects the majority label for a given sample. We check the first 100 samples.
     We work with the assumption that if the labels are the same for the first 100 samples they are the same for all samples
@@ -166,7 +182,7 @@ def _find_majority_label(
         majority_templates = templates_by_label[majority_label]
 
     logger.info(
-        f"Selected {len(majority_templates)} of {len(templates.templates)} templates for dataset {dataset_id}."
+        f"Selected {len(majority_templates)} of {len(templates.templates)} templates for dataset {hf_dataset_id}."
     )
     # For logging purpose we return the first sample with a majority template applied
     majority_example = majority_templates[0][1].apply(samples[0])

@@ -25,13 +25,13 @@ data/
 - Loads datasets from HuggingFace Hub to local cache
 - Retrieves the majority prompt templates for each dataset
 - Looking at individual HF datasets
-- Saves raw datasets to `data/raw/`
+- Saves raw datasets to `data/raw/<hf_dataset_id>/<subset>/<hf_split>`
 
 ### Stage 2: Tokenization (`tokenize_data.py`)
 - Applies prompt templates to create input-output pairs
 - Tokenizes text using the specified tokenizer
 - Looking at individual HF datasets
-- Saves tokenized data to `data/tokenized/`
+- Saves tokenized data to `data/tokenized/<tokenizer_name>/<data_mode>/<hf_dataset_id>/<subset>/<hf_split>/`
 
 ### Stage 3: Batching (`batch_data.py`)
 - Groups tokenized samples into batches
@@ -39,7 +39,7 @@ data/
   - `single_sample_batch`: One sample per batch
   - `single_template_batches`: Samples from same template grouped together
 - Looking at our merged dataset level
-- Saves final processed datasets to `data/<dataset_name>/`
+- Saves final processed datasets to `data/<dataset_name>/<tokenizer_name>/<data_mode>/<split>_<batch_size>_<firstn_datasets>`
 
 ## Modules
 

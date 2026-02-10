@@ -43,11 +43,8 @@ class DataPreparer:
             raise ValueError(
                 "dataset_name cannot be 'raw' or 'tokenized'. Please specify a valid dataset name."
             )
-        self.dataset_location = os.path.join(cfg.project_dir, "data", cfg.dataset_name)
-        self.raw_data_location = os.path.join(cfg.project_dir, "data", "raw")
-        self.tokenized_data_location = os.path.join(
-            cfg.project_dir, "data", "tokenized"
-        )
+        self.dataset_name = cfg.dataset_name
+        self.data_location = os.path.join(cfg.project_dir, "data")
         self.firstn_datasets = cfg.firstn_datasets
         self.only_tokenize_data = cfg.only_tokenize_data
         self.preprocessing_workers = cfg.preprocessing_workers
@@ -75,13 +72,13 @@ class DataPreparer:
             data_mode,
             batch_size,
         ) = get_datapaths(
+            self.dataset_name,
             split,
             self.train_data_mode,
             self.batch_sizes,
-            self.dataset_location,
+            self.data_location,
             self.tokenizer_name,
             self.firstn_datasets,
-            self.tokenized_data_location,
         )
         # 1. Check if the data is already processed
         if try_to_load_dataset(processed_data_path, split, "Processed") is not None:
@@ -113,28 +110,33 @@ class DataPreparer:
     ) -> Dataset | None:
         """Handles individual datasets by tokenizing and saving them to disk."""
         dataset_list = []
-        individual_datasets = self.get_individual_datasets(split, data_mode)
-        for dataset_id, subset, dataset_split, is_old_dataset in tqdm(
+        individual_datasets = self.get_individual_datasets(split)
+        for hf_dataset_id, subset, hf_split, is_old_dataset in tqdm(
             individual_datasets, desc="Iterating over datasets"
         ):
-            dataset_path = get_path_with_subset(
-                tokenized_data_dir, dataset_id, subset, split
+            # We need to add <hf_dataset_id>/<subset>/<hf_split>/ to the tokenized_data_dir
+            tokenized_dataset_path = get_path_with_subset(
+                tokenized_data_dir, hf_dataset_id, subset, hf_split
             )
             dataset, templates, already_tokenized = get_dataset(
-                dataset_id,
+                tokenized_dataset_path,
+                self.data_location,
+                hf_dataset_id,
                 subset,
-                dataset_split,
+                hf_split,
                 is_old_dataset,
-                dataset_path,
-                self.raw_data_location,
             )
             if already_tokenized:
-                logger.info(f"Loaded {dataset_id} dataset from disk.")
+                logger.info(f"Loaded {hf_dataset_id} dataset from disk.")
                 dataset_list.append(dataset)
             else:
                 dataset_list.append(
                     self.tokenizer.tokenize_data(
-                        dataset, templates, dataset_id, subset, dataset_path
+                        dataset,
+                        templates,
+                        hf_dataset_id,
+                        subset,
+                        tokenized_dataset_path,
                     )
                 )
 
@@ -150,19 +152,19 @@ class DataPreparer:
         return full_dataset
 
     def get_individual_datasets(
-        self, split: str, data_mode: str
+        self, split: str
     ) -> list[tuple[str, str | None, str, bool]]:
         """Returns a list of datasets to be processed."""
         if self.tokenize_dataset:
             # If a specific dataset is given we only tokenize this one
-            dataset_id, subset, dataset_split, is_old_dataset = (
-                self.tokenize_dataset.split(";")
+            dataset_id, subset, hf_split, is_old_dataset = self.tokenize_dataset.split(
+                ";"
             )
             individual_datasets: list[tuple[str, str | None, str, bool]] = [
                 (
                     dataset_id,
                     subset if subset != "None" else None,
-                    dataset_split,
+                    hf_split,
                     is_old_dataset == "True",
                 )
             ]

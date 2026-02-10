@@ -18,11 +18,7 @@ class CheckDatasetStatus:
     """Checks the status of the dataset preparation."""
 
     def __init__(self, cfg: DictConfig):
-        self.dataset_location = os.path.join(cfg.project_dir, "data", cfg.dataset_name)
-        self.raw_data_location = os.path.join(cfg.project_dir, "data", "raw")
-        self.tokenized_data_location = os.path.join(
-            cfg.project_dir, "data", "tokenized"
-        )
+        self.data_location = os.path.join(cfg.project_dir, "data")
         self.train_data_mode = cfg.train_data_mode
         self.batch_sizes = {
             "train": cfg.train_batch_size,
@@ -37,13 +33,13 @@ class CheckDatasetStatus:
     def check_status(self, split: str) -> None:
         """Checks if the datasets for the specified splits are prepared."""
         (processed_data_path, tokenized_data_dir, __, __) = get_datapaths(
+            self.dataset_name,
             split,
             self.train_data_mode,
             self.batch_sizes,
-            self.dataset_location,
+            self.data_location,
             self.tokenizer_name,
             self.firstn_datasets,
-            self.tokenized_data_location,
         )
 
         already_tokenized = self._check_processed_dataset(processed_data_path, split)
@@ -75,33 +71,43 @@ class CheckDatasetStatus:
     def _checking_individual_datasets(
         self, split: str, tokenized_data_dir: str
     ) -> list[tuple[str, str, str, bool, bool]]:
-        """Checking the tokenization status of individual datasets."""
+        """Checking the tokenization status of individual datasets.
+        Returns:
+            - Indicator of all unprepared datasets (hf_dataset_id, subset, hf_split, is_old_dataset)
+            - Whether these datasets are downloaded in raw form (raw_exists)
+        """
         unprepared_datasets = []
         errors = []
         count = 0
-        for dataset_id, subset, dataset_split, is_old_dataset in DATASETS[split]:
-            dataset_path = get_path_with_subset(
-                tokenized_data_dir, dataset_id, subset, split
+        for hf_dataset_id, subset, hf_split, is_old_dataset in DATASETS[split]:
+            # We need to add <hf_dataset_id>/<subset>/<hf_split>/ to the tokenized_data_dir
+            tokenized_dataset_path = get_path_with_subset(
+                tokenized_data_dir, hf_dataset_id, subset, hf_split
             )
-            raw_dataset_path = get_path_with_subset(
-                self.raw_data_location, dataset_id, subset, split
-            )
-            if not check_done(dataset_path):
-                raw_exists = check_done(raw_dataset_path)
-                unprepared_datasets.append(
-                    (dataset_id, subset, dataset_split, is_old_dataset, raw_exists)
+            if not check_done(tokenized_dataset_path):
+                raw_exists = check_done(
+                    get_path_with_subset(
+                        os.path.join(self.data_location, "raw"),
+                        hf_dataset_id,
+                        subset,
+                        hf_split,
+                    )
                 )
-                errors.append(check_error(dataset_path))
+                unprepared_datasets.append(
+                    (hf_dataset_id, subset, hf_split, is_old_dataset, raw_exists)
+                )
+                errors.append(check_error(tokenized_dataset_path))
             count += 1
 
+        # Log unprepared datasets
         if unprepared_datasets:
             logger.warning(f"The following datasets for {split} are not prepared:")
             for dataset, error in zip(unprepared_datasets, errors):
-                dataset_id, subset, dataset_split, __, raw_exists = dataset
+                hf_dataset_id, subset, hf_split, __, raw_exists = dataset
                 error = error if error else "No error log found."
                 raw_status = "✓ raw downloaded" if raw_exists else "✗ not downloaded"
                 logger.warning(
-                    f"- {dataset_id} subset: {subset} split: {dataset_split} [{raw_status}] error: {error}"
+                    f"- {hf_dataset_id} subset: {subset} split: {hf_split} [{raw_status}] error: {error}"
                 )
 
         else:
@@ -122,13 +128,13 @@ class CheckDatasetStatus:
         )
         with open(file_name, "w") as f:
             for (
-                dataset_id,
+                hf_dataset_id,
                 subset,
-                dataset_split,
+                hf_split,
                 is_old_dataset,
                 __,
             ) in unprepared_datasets:
-                f.write(f"{dataset_id};{subset};{dataset_split};{is_old_dataset}\n")
+                f.write(f"{hf_dataset_id};{subset};{hf_split};{is_old_dataset}\n")
 
 
 @config.parse

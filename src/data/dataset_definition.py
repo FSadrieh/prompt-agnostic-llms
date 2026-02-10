@@ -1,4 +1,5 @@
-# Dictonary over the datasets per split. Each dataset has the dataset_id, the subset (or None), the original split, and a boolean flag indicating whether to load the dataset with hf_datasets 3.6.0
+# Dictonary over the datasets per split. Each dataset has the dataset_id, the subset (or None), the hf_split so the split of the dataset on HuggingFace, and a boolean flag indicating whether to load the dataset with hf_datasets 3.6.0
+# All datasets which are commented out are the ones with less than 2 majority templates
 DATASETS = {
     "train": [
         ("Zaid/coqa_expanded", None, "train", True),

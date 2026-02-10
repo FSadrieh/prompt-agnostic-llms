@@ -26,7 +26,7 @@ class Tokenizer:
         templates: TemplateCollection,
         dataset_id: str,
         subset: str | None,
-        dataset_path: str,
+        tokenized_dataset_path: str,
     ) -> Dataset:
         """Tokenizes a dataset with the given templates."""
         try:
@@ -41,15 +41,15 @@ class Tokenizer:
                 remove_columns=dataset.column_names,
                 desc="Tokenizing dataset",
             )
-            dataset.save_to_disk(dataset_path)
-            log_done(dataset_path)
+            dataset.save_to_disk(tokenized_dataset_path)
+            log_done(tokenized_dataset_path)
             logger.info(f"Tokenized and saved {dataset_id} dataset to disk.")
             return dataset
 
         except Exception as e:
-            os.makedirs(dataset_path, exist_ok=True)
+            os.makedirs(tokenized_dataset_path, exist_ok=True)
             logger.error(f"Error processing dataset {dataset_id}: {e}")
-            log_error(dataset_path, e)
+            log_error(tokenized_dataset_path, e)
 
 
 def make_tokenize_function(
