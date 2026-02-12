@@ -4,7 +4,6 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
-import datetime
 import os
 import sys
 import time
@@ -43,6 +42,7 @@ from torchtune.training.quantization import (
     is_fp8_tensorwise_scaling,
 )
 from tqdm import tqdm
+from glob import glob
 
 import wandb
 from src.data.load_data import get_dataloaders
@@ -141,6 +141,10 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
     """
 
     def __init__(self, cfg: DictConfig) -> None:
+        self.world_size, self.rank = utils.get_world_size_and_rank()
+        self._is_rank_zero = self.rank == 0
+        if cfg.debug:
+            wait_for_debugger(self._is_rank_zero)
         # ==================== DEVICE & DTYPE SETUP ====================
         device_type = cfg.device
         self._device = utils.get_device(device=device_type)
@@ -163,8 +167,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         init_process_group(self.distributed_backend)
 
         # Initialize distributed variables
-        self.world_size, self.rank = utils.get_world_size_and_rank()
-        self._is_rank_zero = self.rank == 0
         self.tp_plan = cfg.get("tensor_parallel_plan", None)
         self.tp_degree = cfg.get("tensor_parallel_dim", 1)
         if self.tp_degree > 1 and self.tp_plan is None:
@@ -196,19 +198,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         else:
             self.dp_degree, self.dp_rank = 1, 0
 
-        # ==================== MAKE FOLDER STRUCTURE ====================
+        # ==================== DATA ARGUMENTS ====================
         self._data_location = os.path.join(cfg.project_dir, "data")
-        self._dataset_name = cfg.dataset_name
-
-        timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-        self._output_dir = os.path.join(
-            cfg.project_dir, "artifacts", cfg.model_name, timestamp
-        )
-        # Needed for saving the config
-        cfg.output_dir = self._output_dir
-
-        cfg.checkpointer.output_dir = self._output_dir
-        cfg.profiler.output_dir = f"{self._output_dir}/profiling_outputs"
+        self._dataset_name = cfg.dataset.name
 
         # ==================== LOGGING CONFIGURATION ====================
         self._log_every_n_steps = cfg.get("log_every_n_steps", 1)
@@ -286,16 +278,30 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         ### OWN CODE ###
         # ==================== CUSTOM DEBUG & LOGGING SETUP ====================
-        if cfg.debug:
-            wait_for_debugger(self._is_rank_zero)
 
         if cfg.offline:
             self._metric_logger = {
                 "_component_": "torchtune.training.metric_logging.DiskLogger",
                 "log_dir": f"{self._output_dir}/logs",
             }
+            run_name = "offline"
         else:
+            assert cfg.run_name, "You need to provide a run_name when offline is False"
+            run_name = cfg.run_name
+            # We set for testing the same run name in the config, but of course
+            # dont want to overrride the checkpoint so we add _test to the metric logger name
+            # and output dir (see below in setup) to not be the same as the checkpoint dir
+            cfg.metric_logger.name = f"{run_name}_test" if cfg.run_test else run_name
             self._metric_logger = cfg.metric_logger
+
+        self._output_dir = os.path.join(
+            cfg.project_dir, "artifacts", cfg.model_name, run_name
+        )
+        # Needed for saving the config
+        cfg.output_dir = self._output_dir
+
+        cfg.checkpointer.output_dir = self._output_dir
+        cfg.profiler.output_dir = f"{self._output_dir}/profiling_outputs"
 
         # ==================== METRICS & EVALUATION SETUP ====================
         self._run_val_every_n_steps = cfg.get("run_val_every_n_steps", None)
@@ -343,6 +349,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 "label",
             ]
         )
+
+        self._evaluate_gradients_in_val = cfg.get("evaluate_gradients_in_val", False)
 
     def _update_recipe_state(self, ckpt_dict: dict[str, Any]) -> None:
         """
@@ -400,7 +408,45 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             # log config with parameter override
             self._metric_logger.log_config(cfg)
 
-        # Load the base model
+        # Load model
+        if cfg.run_test:
+            # We want to load a trained model to test it therefore we change the checkpoint dir
+            # to the dir of the run_name. We need to change the output dir to not be the same
+            run_dir = self._output_dir
+            # If there is no config.json in the run_dir it means the run failed at some point, so we need to load a epoch checkpoint
+            if os.path.exists(os.path.join(run_dir, "config.json")):
+                checkpoint_dir = run_dir
+            else:
+                # We save the real epoch checkpoints in epoch_{epoch} directories, but for validation in the middle
+                # of the training also one in epoch_{max_epochs + 100}. We check the two highest epoch checkpoints to
+                # find the latest checkpoint. the biggest real checkpoint and the epoch_{max_epochs + 100}. For the
+                # epoch_{max_epochs + 100} checkpoint we need to check the checkpoint_info.txt file to find the real epoch
+                epoch_dirs = glob(os.path.join(run_dir, "epoch_*"))
+                epochs = [
+                    int(epoch_dir.split("epoch_")[-1])
+                    for epoch_dir in epoch_dirs
+                    if os.path.isdir(epoch_dir)
+                ]
+                valdidation_checkpoint = f"epoch_{max(epochs)}"
+                validation_real_epoch = int(
+                    open(
+                        os.path.join(
+                            run_dir, valdidation_checkpoint, "checkpoint_info.txt"
+                        ),
+                        "r",
+                    ).read()
+                )
+                epochs.pop(epochs.index(max(epochs)))
+                if not epochs or validation_real_epoch >= max(epochs):
+                    checkpoint_dir = os.path.join(run_dir, valdidation_checkpoint)
+                else:
+                    checkpoint_dir = os.path.join(run_dir, f"epoch_{max(epochs)}")
+
+            self._checkpoint_client._cfg.checkpointer.checkpoint_dir = checkpoint_dir
+            self._checkpoint_client._cfg.checkpointer.output_dir = (
+                self._output_dir + "_test"
+            )
+
         checkpoint_dict = self._checkpoint_client.load_base_checkpoint()
 
         compile = cfg.get("compile")
@@ -848,7 +894,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         last_dataset_id = None
 
         for batch_idx, template_grouped_batches in tqdm(
-            enumerate(self._val_dataloader),
+            enumerate(self._test_dataloader if is_test else self._val_dataloader),
             disable=not self._is_rank_zero,
             desc="Validating" if not is_test else "Testing",
             total=self._eval_batches if self._eval_batches > 0 else None,
@@ -858,7 +904,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
             dataset_id = template_grouped_batches[0]["templates"][0].split("_")[0]
             new_dataset = last_dataset_id != dataset_id
-            last_dataset_id = dataset_id
+            last_dataset_id = dataset_id  # TODO: How does dataset shuffeling affect the dataset_id tracking?
 
             grads_per_template, running_metrics, em_per_template = (
                 self._get_gradients_and_metrics_per_template(
@@ -866,6 +912,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                     running_metrics,
                     batch_idx,
                     should_calculate_val_metrics=True,
+                    should_evaluate_gradients=self._evaluate_gradients_in_val,
                 )
             )
 
@@ -1215,7 +1262,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             ) + (em * new_tokens)
 
         # Analyze the gradients (only on rank 0 to avoid redundant computation)
-        if self._is_rank_zero:
+        if self._is_rank_zero and self._evaluate_gradients_in_val:
             gradient_metrics = self.calculate_gradient_metrics(grads_per_template)
             for key, value in gradient_metrics.items():
                 running_metrics[key] = running_metrics[key] + value
@@ -1316,7 +1363,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         running_metrics: dict[str, torch.Tensor],
         batch_idx: int,
         should_calculate_val_metrics: bool = False,
-    ) -> tuple[torch.Tensor, dict[str, torch.Tensor], dict[str, float]]:
+        should_evaluate_gradients: bool = True,
+    ) -> tuple[torch.Tensor | None, dict[str, torch.Tensor], dict[str, float]]:
         """
         For single template batches we compute gradients and metrics per template,
         by doing the forward and backward pass for each template sequentially.
@@ -1326,9 +1374,10 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         running_metrics: dict[str, torch.Tensor]: Metrics accumulated so far
         batch_idx: int: Index of the current batch
         should_calculate_val_metrics: bool: Whether to calculate validation metrics
+        should_evaluate_gradients: bool: Whether to calculate gradients (can be turned off for faster validation if not needed)
 
         Returns:
-        grads_per_template: list[list[torch.Tensor]]: The gradients per template and per parameter
+        grads_per_template: list[list[torch.Tensor]] | None: The gradients per template and per parameter
         template_metrics: list[dict[str, torch.Tensor]]: The metrics per template
         em_per_template: dict[str, float]: The exact match per template (Only if should_calculate_val_metrics is True)
         """
@@ -1378,7 +1427,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 metrics_per_template.append(
                     {"loss": current_loss, "num_tokens": current_num_tokens}
                 )
-                grads_per_template.append(self._get_gradients())
+                if should_evaluate_gradients:
+                    grads_per_template.append(self._get_gradients())
 
                 # We remove the gradients from the model to avoid accumulation across templates
                 # We will reapply them later
@@ -1391,7 +1441,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 running_metrics.get(key, torch.tensor(0.0, device=self._device)) + value
             )
 
-        return torch.stack(grads_per_template), running_metrics, em_per_template
+        if should_evaluate_gradients:
+            return torch.stack(grads_per_template), running_metrics, em_per_template
+        return None, running_metrics, em_per_template
 
     def _get_gradients(self) -> torch.Tensor:
         """We keep the gradients on GPU as the we need this for model training.
@@ -1424,6 +1476,12 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         )
         # After saving the checkpoint, we can safely update the current checkpoint directory
         self.current_checkpoint_dir = self._output_dir + f"/epoch_{epoch}"
+        # To keep an overview of the fake checkpoints for failed runs we need to save an extra file indicating from which epoch the checkpoint was saved
+        if not real_ckpt:
+            with open(
+                os.path.join(self.current_checkpoint_dir, "checkpoint_info.txt"), "w"
+            ) as f:
+                f.write(f"{curr_epoch}")
 
 
 def get_rank() -> int:
