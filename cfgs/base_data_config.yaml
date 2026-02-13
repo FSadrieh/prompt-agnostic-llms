@@ -21,8 +21,8 @@ seed: 42
 debug: False
 
 train_batch_size: 16
-batch_size_val: 16
-batch_size_test: 16
+batch_size_val: 128
+batch_size_test: 128
 
 # Which data splits to prepare
 splits:

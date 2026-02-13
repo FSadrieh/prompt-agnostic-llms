@@ -1,5 +1,6 @@
 import debugpy
 import torch
+from torchmetrics import Accuracy
 
 
 def wait_for_debugger(is_rank_zero: bool):
@@ -119,7 +120,7 @@ def calculate_total_metrics(
 
 def normalize_per_dataset_loss(
     loss_per_dataset: dict[str, torch.Tensor],
-    tokens_per_dataset: dict[str, float],
+    tokens_per_dataset: dict[str, int],
 ) -> dict[str, torch.Tensor]:
     """
     Reduce the per dataset loss to rank 0. Then normalize by total number of tokens.
@@ -131,8 +132,8 @@ def normalize_per_dataset_loss(
         loss_per_dataset: dict[str, torch.Tensor]: Normalized loss metrics per dataset.
     """
     normalized_loss_per_dataset = {}
-    torch.distributed.reduce(tokens_per_dataset["total_tokens"], dst=0)
     for dataset, loss in loss_per_dataset.items():
+        torch.distributed.reduce(tokens_per_dataset[dataset], dst=0)
         torch.distributed.reduce(loss, dst=0)
         normalized_loss_per_dataset[dataset] = (
             loss / tokens_per_dataset[dataset]
@@ -140,3 +141,12 @@ def normalize_per_dataset_loss(
             else float("inf")
         )
     return normalized_loss_per_dataset
+
+
+def initialize_acc(num_classes: int, device: torch.device) -> Accuracy:
+    return Accuracy(
+        task="multiclass",
+        num_classes=num_classes,
+        ignore_index=-100,
+        dist_sync_on_step=True,
+    ).to(device)

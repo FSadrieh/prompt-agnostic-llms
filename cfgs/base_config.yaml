@@ -20,12 +20,13 @@ batch_size: 16
 
 # Validation
 run_val_every_n_steps: 5_000  # Change to an integer to enable validation every N steps
-eval_batches: 50
-batch_size_val: 16
+eval_batches: 2_000
+batch_size_val: 128
 
 # Test
 run_test: False # Only runs tests
-batch_size_test: 16
+batch_size_test: 128
+test_base_model: False
 
 checkpointer:
   _component_: torchtune.training.FullModelHFCheckpointer

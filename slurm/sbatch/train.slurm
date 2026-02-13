@@ -14,13 +14,27 @@
 #SBATCH --mail-type=END
 #SBATCH --mail-user=frederic.sadrieh@student.hpi.uni-potsdam.de
 
-# Use the job name as the model name. Please call the script with:
-# sbatch --job-name=<model_name> slurm/sbatch/train.slurm
-# with <model_name> being one of the models defined in models.py
+# Usage:
+# sbatch --job-name=<run_name> slurm/sbatch/train.slurm <model_name>
+#
+# Arguments:
+#   <model_name>  - One of the models defined in models.py (e.g., Llama-1B, Llama-3B, Qwen-1B)
+#   <run_name>    - Specified via --job-name, used for wandb run name and checkpoint saving
+#
+# Example:
+#   sbatch --job-name=baseline_experiment slurm/sbatch/train.slurm Llama-1B
 
-MODEL_NAME=$SLURM_JOB_NAME
+MODEL_NAME=$1
+RUN_NAME=$SLURM_JOB_NAME
+
+if [ -z "$MODEL_NAME" ]; then
+    echo "Error: MODEL_NAME is required as first argument"
+    echo "Usage: sbatch --job-name=<run_name> slurm/sbatch/train.slurm <model_name>"
+    exit 1
+fi
+
 source ~/.bash_profile
 
 conda activate tune
 
-tune run --nnodes 1 --nproc-per-node 4 loss_approach.py --config cfgs/base_config.yaml model_name="${MODEL_NAME}"
+tune run --nnodes 1 --nproc-per-node 4 loss_approach.py --config cfgs/base_config.yaml model_name="${MODEL_NAME}" run_name="${RUN_NAME}"
