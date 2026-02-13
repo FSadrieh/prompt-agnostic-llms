@@ -1,12 +1,14 @@
 import torch
 
 
-def decode_with_eos_truncation(tokenizer, token_ids: list[int]) -> str:
+def decode_truncation(tokenizer, token_ids: list[int]) -> str:
     """
-    Decode token IDs with EOS truncation for compatibility with all tokenizers.
+    Decode token IDs with EOS or EOT truncation for compatibility with all tokenizers.
     """
     if tokenizer.eos_id in token_ids:
         token_ids = token_ids[: token_ids.index(tokenizer.eos_id)]
+    elif tokenizer.eot_id in token_ids:
+        token_ids = token_ids[: token_ids.index(tokenizer.eot_id)]
     return tokenizer.decode(token_ids)
 
 
@@ -21,7 +23,7 @@ def populate_sample_table(
 ):
     # We want to include special tokens in the predictions
     reversed_special_tokens = {v: k for k, v in tokenizer.special_tokens.items()}
-    prompt_text = decode_with_eos_truncation(tokenizer, prompt.tolist())
+    prompt_text = tokenizer.decode(prompt.tolist())
     pred_text_with_st = "".join(
         [
             (

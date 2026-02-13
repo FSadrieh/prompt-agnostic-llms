@@ -47,7 +47,7 @@ import wandb
 from src.data.load_data import get_dataloaders
 from src.generation.generate import InferenceRecipe
 from src.generation.utils import (
-    decode_with_eos_truncation,
+    decode_truncation,
     make_sanity_check,
     populate_sample_table,
 )
@@ -344,16 +344,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # ==================== Miscellaneous ====================
         self.inner_train = self._get_inner_training_loop()
 
-        self.sample_table = wandb.Table(
-            columns=[
-                "timestep",
-                "template",
-                "prompt",
-                "pred",
-                "pred_with_st",
-                "label",
-            ]
-        )
+        self._reset_sample_table()
 
         self._evaluate_gradients_in_val = cfg.get("evaluate_gradients_in_val", False)
 
@@ -681,9 +672,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             assert (
                 cfg_profiler.get("_component_")
                 == "torchtune.training.setup_torch_profiler"
-            ), (
-                "Only torch profiler supported currently: component must be `torchtune.training.setup_torch_profiler`"
-            )
+            ), "Only torch profiler supported currently: component must be `torchtune.training.setup_torch_profiler`"
 
         profiler, profiler_cfg = config.instantiate(cfg_profiler)
 
@@ -1128,11 +1117,10 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         # Decode labels and predictions
         pred_text = [
-            decode_with_eos_truncation(self._tokenizer, p) for p in predictions.tolist()
+            decode_truncation(self._tokenizer, p) for p in predictions.tolist()
         ]
         label_text = [
-            decode_with_eos_truncation(self._tokenizer, label)
-            for label in labels.tolist()
+            decode_truncation(self._tokenizer, label) for label in labels.tolist()
         ]
 
         # Get it into the squad format
@@ -1161,17 +1149,25 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                     self._tokenizer,
                 )
 
-            self.sample_table.add_data(
-                *populate_sample_table(
-                    self._tokenizer,
-                    self.global_step,
-                    predictions[0],
-                    template_name,
-                    prompts[0],
-                    pred_text[0],
-                    label_text[0],
+            if self._is_rank_zero and wandb.run is not None:
+                # Reset so each validation epoch logs a fresh table.
+                self._reset_sample_table()
+
+                self.sample_table.add_data(
+                    *populate_sample_table(
+                        self._tokenizer,
+                        self.global_step,
+                        predictions[0],
+                        template_name,
+                        prompts[0],
+                        pred_text[0],
+                        label_text[0],
+                    )
                 )
-            )
+                wandb.log(
+                    {"val/sample_table": self.sample_table},
+                    step=self.global_step,
+                )
 
         # Get EM for this batch
         # TODO: We could normalize by number of tokens of each sample (currently only normalized by tokens in one batch)
@@ -1342,7 +1338,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             f"{prefix}/f1": squad_metrics["f1"].item(),
             f"{prefix}/bleu": self.bleu.compute().item(),
             f"{prefix}/rougeL": self.rouge.compute()["rougeL_fmeasure"].item(),
-            "sample_table": self.sample_table,
         }
         for key, value in metrics.items():
             if key not in ["num_tokens"]:
@@ -1473,7 +1468,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
     def _get_gradients(self) -> torch.Tensor:
         """We keep the gradients on GPU as the we need this for model training.
-        Moving it for validation does not decrease the GPU memory, as we would still need it for training."""
+        Moving it for validation does not decrease the GPU memory, as we would still need it for training.
+        """
         grads_per_parameter: list[torch.Tensor] = []
         for p in self._model.parameters():
             if p.grad is not None:
@@ -1481,6 +1477,18 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         return torch.cat([g.view(-1) for g in grads_per_parameter])
 
     # ==================== HELPERS ====================
+
+    def _reset_sample_table(self) -> None:
+        self.sample_table = wandb.Table(
+            columns=[
+                "timestep",
+                "template",
+                "prompt",
+                "pred",
+                "pred_with_st",
+                "label",
+            ]
+        )
 
     def save_checkpoint(self, curr_epoch: int, real_ckpt: bool = True) -> None:
         """
