@@ -1,10 +1,13 @@
 # Base configuration for all models
 # Model-specific parameters are defined in src/train/models.py
 # 
-# REQUIRED: You must specify model_name
-# Example: tune run --config cfgs/base_config.yaml model_name=Llama-1B
+# REQUIRED: You must specify model_name and run_name
+# Example: tune run --config cfgs/base_config.yaml model_name=Llama-1B run_name=debug
 # Available models: Llama-1B, Llama-3B, Qwen-1B
 model_name: null
+# The run_name is not needed if offline=True. It will be used for the wandb run name and checkpoint saving.
+# If you are using only_test. Please use the run_name of the model you want to test. The correct checkpoint is loaded automatically.
+run_name: null
 
 project_dir: /sc/projects/sci-aisc/prompt-agnostic-llms
 
@@ -17,17 +20,18 @@ batch_size: 16
 
 # Validation
 run_val_every_n_steps: 5_000  # Change to an integer to enable validation every N steps
-eval_batches: 50
-batch_size_val: 16
+eval_batches: 2_000
+batch_size_val: 128
 
 # Test
 run_test: False # Only runs tests
-batch_size_test: 16
+batch_size_test: 128
+test_base_model: False
 
 checkpointer:
   _component_: torchtune.training.FullModelHFCheckpointer
   recipe_checkpoint: null
-resume_from_checkpoint: False
+resume_from_checkpoint: False # Currently unclear if supported. Do not see a reason to debug right now.
 
 
 # Optimizer
@@ -45,8 +49,8 @@ epochs: 10
 max_steps_per_epoch: null
 gradient_accumulation_steps: 4  # Use to increase effective batch size
 loss_type: default
-gradient_aggregation_type: mean  # only used if data_mode: single_template_batches 
-
+gradient_aggregation_type: mean  # only used if data_mode: single_template_batches
+evaluate_gradients_in_val: False  # If True, computes gradients in validation and logs them.
 # Environment
 device: cuda
 dtype: bf16
