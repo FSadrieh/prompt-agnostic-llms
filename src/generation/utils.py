@@ -15,17 +15,20 @@ def decode_truncation(tokenizer, token_ids: list[int]) -> str:
 def populate_sample_table(
     tokenizer,
     global_step: int,
-    prediction: str,
+    predictions: torch.Tensor,
     template_name: str,
-    prompt: torch.Tensor,
-    pred_text: str,
-    label_text: str,
-):
+    prompts: torch.Tensor,
+    pred_texts: list[str],
+    label_texts: list[str],
+) -> list[tuple[int, str, str, str, str, str]]:
+    """
+    Generates the data for the sample table. We return a list of table rows.
+    """
     # We want to include special tokens in the predictions
     reversed_special_tokens = {v: k for k, v in tokenizer.special_tokens.items()}
-    prompt_text = tokenizer.decode(prompt.tolist())
-    pred_text_with_st = "".join(
-        [
+    prompt_texts = [tokenizer.decode(prompt.tolist()) for prompt in prompts]
+    pred_text_with_st = [
+        "".join(
             (
                 tokenizer.decode([p])
                 if tokenizer.decode([p]) != ""
@@ -34,16 +37,15 @@ def populate_sample_table(
                 ]
             )
             for p in prediction
-        ]
-    )
+        )
+        for prediction in predictions
+    ]
 
     return [
-        global_step,
-        template_name,
-        prompt_text,
-        pred_text,
-        pred_text_with_st,
-        label_text,
+        (global_step, template_name, prompt, pred, pred_with_st, label)
+        for prompt, pred, pred_with_st, label in zip(
+            prompt_texts, pred_texts, pred_text_with_st, label_texts
+        )
     ]
 
 

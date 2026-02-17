@@ -31,7 +31,7 @@ data/
 - Applies prompt templates to create input-output pairs
 - Tokenizes text using the specified tokenizer
 - Looking at individual HF datasets
-- Saves tokenized data to `data/tokenized/<tokenizer_name>/<data_mode>/<hf_dataset_id>/<subset>/<hf_split>/`
+- Saves tokenized data to `data/<tokenizer_name>/<hf_dataset_id>/<subset>/<hf_split>/`
 
 ### Stage 3: Batching (`batch_data.py`)
 - Groups tokenized samples into batches
