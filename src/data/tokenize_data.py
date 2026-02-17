@@ -43,7 +43,9 @@ class Tokenizer:
             )
             dataset.save_to_disk(tokenized_dataset_path)
             log_done(tokenized_dataset_path)
-            logger.info(f"Tokenized and saved {dataset_id} dataset to disk.")
+            logger.info(
+                f"Tokenized and saved {dataset_id} dataset to disk at {tokenized_dataset_path}."
+            )
             return dataset
 
         except Exception as e:

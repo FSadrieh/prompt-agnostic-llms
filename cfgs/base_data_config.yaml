@@ -21,7 +21,7 @@ seed: 42
 debug: False
 
 train_batch_size: 16
-batch_size_val: 128
+batch_size_val: 32
 batch_size_test: 128
 
 # Which data splits to prepare
@@ -31,4 +31,4 @@ splits:
   - test
 
 # Select the data mode for training "single_sample_batch" for the loss_approach and "single_template_batches" for the gradient_approach
-train_data_mode: single_sample_batch
+train_data_mode: single_template_batches

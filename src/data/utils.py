@@ -51,7 +51,6 @@ def get_datapaths(
     tokenized_data_dir = get_tokenized_data_dir(
         data_location,
         tokenizer_name,
-        data_mode,
     )
 
     return (
@@ -76,11 +75,10 @@ def get_path_with_subset(
 def get_tokenized_data_dir(
     tokenized_data_location: str,
     tokenizer_name: str,
-    data_mode: str,
 ):
     """Returns the directory for the individual tokenized datasets.
-    It follows the structure: data/tokenized/<tokenizer_name>/<data_mode>"""
-    return os.path.join(tokenized_data_location, tokenizer_name, data_mode)
+    It follows the structure: data/tokenized/<tokenizer_name>"""
+    return os.path.join(tokenized_data_location, tokenizer_name)
 
 
 def get_processed_dataset_path(

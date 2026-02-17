@@ -38,7 +38,7 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
             Returns:
                 running_metrics: dict[str, torch.Tensor]: Updated running metrics
             """
-            grads_per_template, running_metrics, _ = (
+            running_metrics, metrics_per_template = (
                 self._get_gradients_and_metrics_per_template(
                     template_grouped_batches, running_metrics, batch_idx
                 )
@@ -46,10 +46,10 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
 
             # Aggregate the gradients for all templates in the batch
             if self.grads.numel() == 0:
-                self.grads = self.aggregate(grads_per_template)
+                self.grads = self.aggregate(metrics_per_template["grads"])
             else:
-                self.grads += self.aggregate(grads_per_template)
-            del grads_per_template  # Free up memory
+                self.grads += self.aggregate(metrics_per_template["grads"])
+            del metrics_per_template  # Free up memory
 
             if (batch_idx + 1) % self._gradient_accumulation_steps == 0:
                 # Reattach gradients to model to prepare for optimizer step
@@ -80,7 +80,7 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
         Provides the gradient aggregation function with different aggregations based on the gradient_aggregation_type.
         """
 
-        def mean_aggregation(grads_per_template):
+        def mean_aggregation(grads_per_template: torch.Tensor):
             return grads_per_template.mean(dim=0)
 
         if gradient_aggregation_type == "mean":

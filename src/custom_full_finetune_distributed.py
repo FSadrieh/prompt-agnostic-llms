@@ -47,7 +47,7 @@ import wandb
 from src.data.load_data import get_dataloaders
 from src.generation.generate import InferenceRecipe
 from src.generation.utils import (
-    decode_with_eos_truncation,
+    decode_with_truncation,
     make_sanity_check,
     populate_sample_table,
 )
@@ -55,7 +55,7 @@ from src.train.utils import (
     calculate_single_template_batches_losses,
     calculate_total_metrics,
     wait_for_debugger,
-    normalize_per_dataset_loss,
+    normalize_per_template_metrics,
     initialize_acc,
 )
 
@@ -307,13 +307,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._run_val_every_n_steps = cfg.get("run_val_every_n_steps", None)
         self._eval_batches = cfg.get("eval_batches", 0)
         self._run_test = cfg.get("run_test", False)
-        # If we test only we dont need to validate so we override the eval_batches
-        if self._run_test:
-            self._eval_batches = cfg.get("test_batches", 0)
         self.acc = None
-        self.acc_per_dataset = {}
-        self.loss_per_dataset = {}
-        self.tokens_per_dataset = {}
+        self.acc_per_template = {}
         self.squad = SQuAD(
             dist_sync_on_step=True,
         ).to(self._device)
@@ -352,8 +347,11 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 "pred",
                 "pred_with_st",
                 "label",
-            ]
+            ],
+            log_mode="INCREMENTAL",
         )
+        self.sample_table_data = {}
+        self.samples_in_sample_table = 2
 
         self._evaluate_gradients_in_val = cfg.get("evaluate_gradients_in_val", False)
 
@@ -908,43 +906,38 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         The validation loop includes teacher forcing loss and gradient computation; and generation.
         """
-        running_metrics, last_tokens, running_em_per_template = self._setup_validation()
+        running_metrics, running_metrics_per_template = self._setup_validation()
+
+        dataloader = self._test_dataloader if is_test else self._val_dataloader
 
         for batch_idx, template_grouped_batches in tqdm(
-            enumerate(self._test_dataloader if is_test else self._val_dataloader),
+            enumerate(dataloader),
             disable=not self._is_rank_zero,
             desc="Validating" if not is_test else "Testing",
-            total=self._eval_batches if self._eval_batches > 0 else None,
+            total=self._eval_batches if self._eval_batches > 0 else len(dataloader),
         ):
             if batch_idx >= self._eval_batches and self._eval_batches > 0:
                 break
 
-            dataset_id = template_grouped_batches[0]["templates"][0].split("_")[0]
-
-            grads_per_template, running_metrics, em_per_template = (
+            running_metrics, metrics_per_template = (
                 self._get_gradients_and_metrics_per_template(
                     template_grouped_batches,
                     running_metrics,
                     batch_idx,
-                    dataset_id=dataset_id,
                     should_calculate_val_metrics=True,
                     should_evaluate_gradients=self._evaluate_gradients_in_val,
                 )
             )
 
-            running_metrics, last_tokens, running_em_per_template = (
-                self._validation_log_batch(
-                    running_metrics,
-                    last_tokens,
-                    running_em_per_template,
-                    em_per_template,
-                    grads_per_template,
-                    dataset_id,
-                )
+            running_metrics, running_metrics_per_template = self._validation_log_batch(
+                batch_idx,
+                running_metrics,
+                running_metrics_per_template,
+                metrics_per_template,
             )
 
         return self._finalize_validation(
-            running_metrics, running_em_per_template, is_test
+            running_metrics, running_metrics_per_template, is_test
         )
 
     def train(self) -> None:
@@ -1114,7 +1107,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self, batch: dict[str, torch.Tensor], batch_idx: int, template_name: str
     ) -> float:
         """
-        Generate while training to log EM and F1 scores.
+        Generate while training to log EM and F1 scores. Returns the exact match for the batch.
         """
         prompts = batch["prompt"]
         labels = batch["generation_label"]
@@ -1128,11 +1121,10 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         # Decode labels and predictions
         pred_text = [
-            decode_with_eos_truncation(self._tokenizer, p) for p in predictions.tolist()
+            decode_with_truncation(self._tokenizer, p) for p in predictions.tolist()
         ]
         label_text = [
-            decode_with_eos_truncation(self._tokenizer, label)
-            for label in labels.tolist()
+            decode_with_truncation(self._tokenizer, label) for label in labels.tolist()
         ]
 
         # Get it into the squad format
@@ -1161,20 +1153,18 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                     self._tokenizer,
                 )
 
-            self.sample_table.add_data(
-                *populate_sample_table(
+            if self._is_rank_zero:
+                self.sample_table_data[template_name] = populate_sample_table(
                     self._tokenizer,
                     self.global_step,
-                    predictions[0],
+                    predictions[: self.samples_in_sample_table],
                     template_name,
-                    prompts[0],
-                    pred_text[0],
-                    label_text[0],
+                    prompts[: self.samples_in_sample_table],
+                    pred_text[: self.samples_in_sample_table],
+                    label_text[: self.samples_in_sample_table],
                 )
-            )
 
         # Get EM for this batch
-        # TODO: We could normalize by number of tokens of each sample (currently only normalized by tokens in one batch)
         return sum(pred_text[i] == label_text[i] for i in range(len(label_text))) / len(
             label_text
         )
@@ -1211,13 +1201,12 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
     def _setup_validation(
         self,
-    ) -> tuple[dict[str, torch.Tensor], torch.Tensor, dict[str, torch.Tensor]]:
+    ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
         """
         Setup for validation loop.
         Returns:
             running_metrics: dict[str, torch.Tensor]: Initialized running metrics.
-            last_tokens: torch.Tensor: Initialized last tokens count.
-            running_em_per_template: dict[str, torch.Tensor]: Initialized EM per template.
+            running_metrics_per_template: dict[str, torch.Tensor]: Initialized running metrics per template.
         """
         self._model.eval()  # TODO: is this correct
         for m in (self.acc, self.bleu, self.squad, self.rouge, self.ppl):
@@ -1235,57 +1224,64 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             }
         else:
             running_metrics = {}
-        last_tokens = torch.tensor(0.0)
-        running_em_per_template: dict[str, torch.tensor] = {}
+        running_metrics_per_template: dict[
+            str, dict[str, torch.Tensor | list[torch.Tensor] | torch.Tensor]
+        ] = {"em": {}, "loss": {}, "num_tokens": {}, "grads": []}
 
         self.generator.setup(
             self.current_checkpoint_dir,
             self._tokenizer.pad_id,
             self._tokenizer.eos_id,
         )
-        return running_metrics, last_tokens, running_em_per_template
+        return running_metrics, running_metrics_per_template
 
     def _validation_log_batch(
         self,
+        batch_idx: int,
         running_metrics: dict[str, torch.Tensor],
-        last_tokens: torch.Tensor,
-        running_em_per_template: dict[str, torch.Tensor],
-        em_per_template: dict[str, torch.Tensor],
-        grads_per_template: torch.Tensor,
-        dataset_id: str,
-    ) -> tuple[dict[str, torch.Tensor], torch.Tensor, dict[str, torch.Tensor]]:
+        running_metrics_per_template: dict[str, torch.Tensor],
+        metrics_per_template: dict[str, torch.Tensor],
+    ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
         """
         Log batch-level information during validation.
         """
 
-        new_tokens = running_metrics["num_tokens"] - last_tokens
-        last_tokens = running_metrics["num_tokens"]
-        # We store the loss and num tokens per dataset
-        self.loss_per_dataset.setdefault(
-            dataset_id, torch.tensor(0.0, device=self._device)
-        )
-        self.loss_per_dataset[dataset_id] += running_metrics["loss"].detach().clone()
-
-        self.tokens_per_dataset.setdefault(
-            dataset_id, torch.tensor(0.0, device=self._device)
-        )
-        self.tokens_per_dataset[dataset_id] += new_tokens
-
-        # Store EM per template
-        # We first want to multiply it by the number of tokens for the batch
-        for prompt, em in em_per_template.items():
-            running_em_per_template.setdefault(
-                prompt, torch.tensor(0.0, device=self._device)
+        # Log per template metrics
+        def _init_metric(label: str):
+            running_metrics_per_template[label].setdefault(
+                template, torch.tensor(0.0, device=self._device)
             )
-            running_em_per_template[prompt] += em * new_tokens
+
+        def _add_to_metric(label: str, value: torch.Tensor):
+            running_metrics_per_template[label][template] += value
+
+        for template, num_tokens in metrics_per_template["num_tokens"].items():
+            _init_metric("em"), _init_metric("loss"), _init_metric("num_tokens")  # type: ignore
+            _add_to_metric("em", metrics_per_template["em"][template] * num_tokens)
+            # Loss is already normalized
+            _add_to_metric("loss", metrics_per_template["loss"][template])
+            _add_to_metric("num_tokens", num_tokens)
 
         # Analyze the gradients (only on rank 0 to avoid redundant computation)
         if self._is_rank_zero and self._evaluate_gradients_in_val:
-            gradient_metrics = self.calculate_gradient_metrics(grads_per_template)
+            gradient_metrics = self.calculate_gradient_metrics(
+                metrics_per_template["grads"]
+            )
             for key, value in gradient_metrics.items():
                 running_metrics[key] = running_metrics[key] + value
 
-        return running_metrics, last_tokens, running_em_per_template
+        # Fill and log the sample table
+        if self._is_rank_zero and wandb.run is not None and batch_idx == 0:
+            for i in range(self.samples_in_sample_table):
+                for rows in self.sample_table_data.values():
+                    self.sample_table.add_data(*rows[i])
+
+            self._metric_logger.log_dict(
+                {"tables/sample_table": self.sample_table},
+                step=self.global_step,
+            )
+
+        return running_metrics, running_metrics_per_template
 
     def calculate_gradient_metrics(
         self, grads_per_template: torch.Tensor
@@ -1327,7 +1323,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         return gradient_metrics
 
     def _finalize_validation(
-        self, running_metrics, running_em_per_template, is_test=False
+        self, running_metrics, running_metrics_per_template, is_test=False
     ) -> dict[str, float]:
         # Aggregate validation metrics across all ranks
         metrics = calculate_total_metrics(running_metrics)
@@ -1342,26 +1338,27 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             f"{prefix}/f1": squad_metrics["f1"].item(),
             f"{prefix}/bleu": self.bleu.compute().item(),
             f"{prefix}/rougeL": self.rouge.compute()["rougeL_fmeasure"].item(),
-            "sample_table": self.sample_table,
         }
         for key, value in metrics.items():
             if key not in ["num_tokens"]:
                 log_dict[f"{prefix}/{key}"] = value.item()
 
-        for prompt, em in running_em_per_template.items():
-            log_dict[f"em/{prompt}"] = (
-                (em / running_metrics["num_tokens"]).item()
-                if running_metrics["num_tokens"] > 0
-                else 0.0
-            )
-
-        loss_per_dataset = normalize_per_dataset_loss(
-            self.loss_per_dataset, self.tokens_per_dataset
+        # Normalize and log template metrics
+        normalized_metrics_per_template, metrics_per_dataset = (
+            normalize_per_template_metrics(running_metrics_per_template, prefix)
         )
-        for dataset, loss in loss_per_dataset.items():
-            log_dict[f"per_dataset/{prefix}_loss_{dataset}"] = loss.item()
-        for dataset, acc in self.acc_per_dataset.items():
-            log_dict[f"per_dataset/{prefix}_acc_{dataset}"] = acc.compute().item()
+        log_dict.update(normalized_metrics_per_template)
+        log_dict.update(metrics_per_dataset)
+        # The accuracy per template is calculated differently as we use the torchmetrics accumulators directly
+        acc_per_dataset = {}
+        for template, accuracy_metric in self.acc_per_template.items():
+            acc = accuracy_metric.compute().item()
+            log_dict[f"per_template/{prefix}_acc_{template}"] = acc
+            dataset_name = template.split("_")[0]
+            acc_per_dataset.setdefault(dataset_name, []).append(acc)
+
+        for dataset_name, accs in acc_per_dataset.items():
+            log_dict[f"per_dataset/{prefix}_acc_{dataset_name}"] = sum(accs) / len(accs)
 
         self._logger.info(f"Validation loss: {metrics['loss']:.4f}")
         if self._is_rank_zero:
@@ -1380,10 +1377,12 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         template_grouped_batches: list[dict[str, torch.Tensor]],
         running_metrics: dict[str, torch.Tensor],
         batch_idx: int,
-        dataset_id: str | None = None,
         should_calculate_val_metrics: bool = False,
         should_evaluate_gradients: bool = True,
-    ) -> tuple[torch.Tensor | None, dict[str, torch.Tensor], dict[str, float]]:
+    ) -> tuple[
+        dict[str, torch.Tensor],
+        dict[str, dict[str, torch.Tensor | list[torch.Tensor] | torch.Tensor]],
+    ]:
         """
         For single template batches we compute gradients and metrics per template,
         by doing the forward and backward pass for each template sequentially.
@@ -1392,19 +1391,16 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         template_grouped_batches: list[dict[str, torch.Tensor]]: List of batches, each which only one template
         running_metrics: dict[str, torch.Tensor]: Metrics accumulated so far
         batch_idx: int: Index of the current batch
-        dataset_id: str | None: The dataset id for the current batch (used for per dataset metrics, can be None if not needed)
         should_calculate_val_metrics: bool: Whether to calculate validation metrics
         should_evaluate_gradients: bool: Whether to calculate gradients (can be turned off for faster validation if not needed)
 
         Returns:
-        grads_per_template: list[list[torch.Tensor]] | None: The gradients per template and per parameter
         template_metrics: list[dict[str, torch.Tensor]]: The metrics per template
-        em_per_template: dict[str, float]: The exact match per template (Only if should_calculate_val_metrics is True)
+        metrics_per_template: dict[str, dict[str, torch.Tensor | list[torch.Tensor] | torch.Tensor]]: The metrics per template, including gradients if should_evaluate_gradients is True
         """
-        metrics_per_template: list[dict[str, torch.Tensor]] = []
-        # Store gradients per template
-        grads_per_template: list[torch.Tensor] = []
-        em_per_template = {}
+        metrics_per_template: dict[
+            str, dict[str, torch.Tensor | list[torch.Tensor] | torch.Tensor]
+        ] = {"em": {}, "loss": {}, "num_tokens": {}, "grads": []}
 
         for single_template_batch in template_grouped_batches:
             templates = single_template_batch.pop("templates", None)
@@ -1423,6 +1419,12 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 current_loss = loss * current_num_tokens
                 current_loss.backward()
 
+                # Should only be used for metric calculation as we detached
+                metrics_per_template["loss"][templates[0]] = (
+                    current_loss.detach().clone()
+                )
+                metrics_per_template["num_tokens"][templates[0]] = current_num_tokens
+
                 if should_calculate_val_metrics:
                     self.ppl.update(
                         logits,
@@ -1435,8 +1437,10 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                         preds=predictions[mask],
                         target=single_template_batch["labels"].view(-1)[mask],
                     )
-                    self.acc_per_dataset.setdefault(
-                        dataset_id,
+                    self.acc_per_template.setdefault(
+                        templates[
+                            0
+                        ],  # we can take the first one as all templates in the batch are the same
                         initialize_acc(
                             self._model.tok_embeddings.weight.shape[0],
                             self._device,
@@ -1446,21 +1450,20 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                         target=single_template_batch["labels"].view(-1)[mask],
                     )
 
-                    em_per_template[templates[0]] = self.generate(
+                    metrics_per_template["em"][templates[0]] = self.generate(
                         single_template_batch, batch_idx, templates[0]
                     )
 
-                metrics_per_template.append(
-                    {"loss": current_loss, "num_tokens": current_num_tokens}
-                )
                 if should_evaluate_gradients:
-                    grads_per_template.append(self._get_gradients())
+                    metrics_per_template["grads"].append(self._get_gradients())
 
                 # We remove the gradients from the model to avoid accumulation across templates
                 # We will reapply them later
                 self._optimizer.zero_grad(set_to_none=True)
 
-        current_metrics = calculate_single_template_batches_losses(metrics_per_template)
+        current_metrics = calculate_single_template_batches_losses(
+            metrics_per_template["loss"], metrics_per_template["num_tokens"]
+        )
 
         for key, value in current_metrics.items():
             running_metrics[key] = (
@@ -1468,12 +1471,13 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             )
 
         if should_evaluate_gradients:
-            return torch.stack(grads_per_template), running_metrics, em_per_template
-        return None, running_metrics, em_per_template
+            metrics_per_template["grads"] = torch.stack(metrics_per_template["grads"])
+        return running_metrics, metrics_per_template
 
     def _get_gradients(self) -> torch.Tensor:
         """We keep the gradients on GPU as the we need this for model training.
-        Moving it for validation does not decrease the GPU memory, as we would still need it for training."""
+        Moving it for validation does not decrease the GPU memory, as we would still need it for training.
+        """
         grads_per_parameter: list[torch.Tensor] = []
         for p in self._model.parameters():
             if p.grad is not None:

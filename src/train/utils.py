@@ -71,14 +71,11 @@ def calculate_custom_losses(
 
 
 def calculate_single_template_batches_losses(
-    metrics_per_template: list[dict[str, torch.Tensor]],
+    loss_per_template: dict[str, torch.Tensor],
+    num_tokens_per_template: dict[str, torch.Tensor],
 ) -> dict[str, torch.Tensor]:
-    losses = torch.stack(
-        [template_metric["loss"] for template_metric in metrics_per_template]
-    )
-    num_tokens = sum(
-        template_metric["num_tokens"] for template_metric in metrics_per_template
-    )
+    losses = torch.stack(list(loss_per_template.values()))
+    num_tokens = sum(num_tokens_per_template.values())
     return {
         "distance_loss": torch.abs(torch.max(losses) - torch.min(losses)),
         "variance_loss": torch.var(losses, unbiased=False),
@@ -118,29 +115,47 @@ def calculate_total_metrics(
     return total_metrics
 
 
-def normalize_per_dataset_loss(
-    loss_per_dataset: dict[str, torch.Tensor],
-    tokens_per_dataset: dict[str, int],
-) -> dict[str, torch.Tensor]:
+def normalize_per_template_metrics(
+    running_metrics_per_template: dict[str, dict[str, torch.Tensor]], prefix: str
+) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
     """
-    Reduce the per dataset loss to rank 0. Then normalize by total number of tokens.
+    Reduce the per template metrics to rank 0. Then normalize by total number of tokens.
+
+    Also calculate the average normalized metric per dataset.
 
     Args:
-        loss_per_dataset: dict[str, torch.Tensor]: Running loss metrics collected during training or evaluation.
-        tokens_per_dataset: dict[str, float]: A dictionary mapping dataset names to the number of tokens processed for that dataset.
+        running_metrics_per_template: dict[str, dict[str, torch.Tensor]]: Running metrics per template collected during training or evaluation.
+        prefix: str: Prefix to be used in the normalized metric keys.
     Returns:
-        loss_per_dataset: dict[str, torch.Tensor]: Normalized loss metrics per dataset.
+        normalized_metrics_per_template: dict[str, torch.Tensor]: Normalized metrics per template.
+        metrics_per_dataset: dict[str, torch.Tensor]: Average normalized metrics per dataset.
     """
-    normalized_loss_per_dataset = {}
-    for dataset, loss in loss_per_dataset.items():
-        torch.distributed.reduce(tokens_per_dataset[dataset], dst=0)
-        torch.distributed.reduce(loss, dst=0)
-        normalized_loss_per_dataset[dataset] = (
-            loss / tokens_per_dataset[dataset]
-            if tokens_per_dataset[dataset] > 0
-            else float("inf")
+    normalized_metrics_per_template = {}
+    metrics_per_dataset = {}
+
+    def _reduce_and_normalize_metric(metric_key: str):
+        metric_value: torch.Tensor = running_metrics_per_template[metric_key][template]
+        torch.distributed.reduce(metric_value, dst=0)
+        normalized_metric = (
+            (metric_value / num_tokens).item() if num_tokens > 0 else float("inf")
         )
-    return normalized_loss_per_dataset
+        normalized_metrics_per_template[
+            f"per_template/{prefix}_{metric_key}_{template}"
+        ] = normalized_metric
+        dataset_name = template.split("_")[0]
+        metrics_per_dataset.setdefault(
+            f"per_dataset/{prefix}_{metric_key}_{dataset_name}", []
+        ).append(normalized_metric)
+
+    for template, num_tokens in running_metrics_per_template["num_tokens"].items():
+        torch.distributed.reduce(num_tokens, dst=0)
+        _reduce_and_normalize_metric("em")
+        _reduce_and_normalize_metric("loss")
+    for dataset_metric_key, dataset_metrics in metrics_per_dataset.items():
+        metrics_per_dataset[dataset_metric_key] = sum(dataset_metrics) / len(
+            dataset_metrics
+        )
+    return normalized_metrics_per_template, metrics_per_dataset
 
 
 def initialize_acc(num_classes: int, device: torch.device) -> Accuracy:
