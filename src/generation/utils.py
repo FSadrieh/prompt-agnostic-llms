@@ -1,7 +1,7 @@
 import torch
 
 
-def decode_truncation(tokenizer, token_ids: list[int]) -> str:
+def decode_with_truncation(tokenizer, token_ids: list[int]) -> str:
     """
     Decode token IDs with EOS or EOT truncation for compatibility with all tokenizers.
     """

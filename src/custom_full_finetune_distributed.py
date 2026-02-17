@@ -47,7 +47,7 @@ import wandb
 from src.data.load_data import get_dataloaders
 from src.generation.generate import InferenceRecipe
 from src.generation.utils import (
-    decode_truncation,
+    decode_with_truncation,
     make_sanity_check,
     populate_sample_table,
 )
@@ -1121,10 +1121,10 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         # Decode labels and predictions
         pred_text = [
-            decode_truncation(self._tokenizer, p) for p in predictions.tolist()
+            decode_with_truncation(self._tokenizer, p) for p in predictions.tolist()
         ]
         label_text = [
-            decode_truncation(self._tokenizer, label) for label in labels.tolist()
+            decode_with_truncation(self._tokenizer, label) for label in labels.tolist()
         ]
 
         # Get it into the squad format
