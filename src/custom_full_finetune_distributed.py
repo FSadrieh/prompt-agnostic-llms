@@ -930,6 +930,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             )
 
             running_metrics, running_metrics_per_template = self._validation_log_batch(
+                batch_idx,
                 running_metrics,
                 running_metrics_per_template,
                 metrics_per_template,
@@ -1236,6 +1237,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
     def _validation_log_batch(
         self,
+        batch_idx: int,
         running_metrics: dict[str, torch.Tensor],
         running_metrics_per_template: dict[str, torch.Tensor],
         metrics_per_template: dict[str, torch.Tensor],
@@ -1269,7 +1271,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 running_metrics[key] = running_metrics[key] + value
 
         # Fill and log the sample table
-        if self._is_rank_zero and wandb.run is not None:
+        if self._is_rank_zero and wandb.run is not None and batch_idx == 0:
             for i in range(self.samples_in_sample_table):
                 for rows in self.sample_table_data.values():
                     self.sample_table.add_data(*rows[i])
