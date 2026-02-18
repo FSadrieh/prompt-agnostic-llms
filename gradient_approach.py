@@ -18,7 +18,11 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
         super().__init__(cfg)
         self.set_gradient_aggregation(cfg.gradient_aggregation_type)
 
-        self.train_data_mode = "single_template_batches"
+        if cfg.train_data_mode != "single_template_batches":
+            raise ValueError(
+                "The 'single_template_batches' mode is must be used with the gradient_approach.py. Please use the loss_approach.py recipe for other modes."
+            )
+        self.train_data_mode = cfg.train_data_mode
 
     def _get_inner_training_loop(self):
         def _inner_train_gradient_approach(

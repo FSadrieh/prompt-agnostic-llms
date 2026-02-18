@@ -92,6 +92,14 @@ def make_preprocess_function(
     ) -> dict:
         """
         Takes all lists and makes one batch out of them. Converts the lists to tensors and pads them.
+        Input:
+        - batch_tokens: list of tokenized examples (including prompt, label, eos and maybe right padding)
+        - batch_prompt: list of tokenized prompts (including left padding)
+        - batch_generation_label: list of tokenized generation labels (the part of the label that the model should generate, without left padding)
+        - batch_templates: list of templates for each example
+        - batch_counter: list of how many examples for each sample in the batch (only needed for single_sample_batch)
+        Output:
+        - batch: dict with keys "tokens", "labels", "templates", "prompt" and "generation_label". The values are tensors of the corresponding batch data.
         """
         # We find the maximum length in the batch and pad the input
         tokens = padding_helper(
@@ -132,11 +140,17 @@ def make_preprocess_function(
 
     def single_sample_batch_preprocess_function(examples):
         """
+        single_sample_batch
         Goal: Keep all paraphrasings of one sample together in the same batch.
         The input examples are lists of the tokens, prompts and templates for each sample (That means each sample gets one list with all examples for this sample).
         The goal for single_sample_batch preprocessing is to ensure that in each batch we have all examples for a given sample.
         We do this by greedily filling the batch until the next sample would not fit.
         Mixing datasets in a batch is ensured, by having the examples shuffled, prior to this function.
+
+        only_single_template
+        Goal: Only keep one template per sample and put it in a batch. This is used to analyze the effect of training with only one template per sample.
+
+        Both data modes use this function.
         """
         batches = []
         batch_tokens = []
@@ -150,6 +164,11 @@ def make_preprocess_function(
             examples["prompt"],
             examples["templates"],
         ):
+            if data_mode == "only_single_template":
+                sample_tokens = [sample_tokens[0]]
+                sample_prompt = [sample_prompt[0]]
+                sample_templates = [sample_templates[0]]
+
             # If we have more examples for a give input than micro batch size we can not leave them in one batch
             if len(sample_tokens) > batch_size:
                 raise ValueError(
@@ -276,7 +295,7 @@ def make_preprocess_function(
 
         return {"batches": batches}
 
-    if data_mode == "single_sample_batch":
+    if data_mode in ["single_sample_batch", "only_single_template"]:
         return single_sample_batch_preprocess_function
     if data_mode == "single_template_batches":
         return single_template_batches_preprocess_function

@@ -20,10 +20,14 @@ class LossBasedFullFinetune(FullFinetuneRecipeDistributed):
         super().__init__(cfg)
 
         # The calculate loss allows us to combine different loss functions
-        self._calculate_loss = _get_calculate_loss(cfg.loss_type)
+        self._calculate_loss = self._get_calculate_loss(cfg.loss_type)
         self.custom_loss = nn.CrossEntropyLoss(ignore_index=-100, reduction="none")
 
-        self.train_data_mode = "single_sample_batch"
+        if cfg.train_data_mode == "single_template_batches":
+            raise ValueError(
+                "The 'single_template_batches' mode is not supported in the loss_approach.py. Please use the gradoient_approach.py recipe for this mode."
+            )
+        self.train_data_mode = cfg.train_data_mode
 
     def _get_inner_training_loop(self):
         def _inner_train_loss_approach(
@@ -41,12 +45,16 @@ class LossBasedFullFinetune(FullFinetuneRecipeDistributed):
                 ).sum()
                 loss, logits = self._loss_step(batch)
 
-                current_metrics = calculate_custom_losses(
-                    self.custom_loss,
-                    logits,
-                    batch["labels"],
-                    batch["sample_count"].tolist(),
-                )
+                if self.train_data_mode == "single_template_batches":
+                    current_metrics = calculate_custom_losses(
+                        self.custom_loss,
+                        logits,
+                        batch["labels"],
+                        batch["sample_count"].tolist(),
+                    )
+                elif self.train_data_mode == "only_single_template":
+                    current_metrics = {}
+
                 current_metrics["loss"] = loss
 
                 # Loss is normalized by default so we multiply by the number of tokens
@@ -72,24 +80,22 @@ class LossBasedFullFinetune(FullFinetuneRecipeDistributed):
 
         return _inner_train_loss_approach
 
+    # ==================== HELPERS ====================
 
-# ==================== HELPERS ====================
+    def _get_calculate_loss(self, loss_type):
+        def normal_loss(metrics):
+            return metrics["loss"]
 
+        def variance_loss(metrics):
+            return metrics["loss"] + metrics["variance_loss"]
 
-def _get_calculate_loss(loss_type):
-    def normal_loss(metrics):
-        return metrics["loss"]
-
-    def variance_loss(metrics):
-        return metrics["loss"] + metrics["variance_loss"]
-
-    if loss_type == "default":
-        return normal_loss
-    if loss_type == "variance":
-        return variance_loss
-    raise ValueError(
-        f"Unknown loss type: {loss_type}. Supported types are 'default' and 'variance'."
-    )
+        if loss_type == "default" or self.train_data_mode == "only_single_template":
+            return normal_loss
+        if loss_type == "variance":
+            return variance_loss
+        raise ValueError(
+            f"Unknown loss type: {loss_type}. Supported types are 'default' and 'variance'."
+        )
 
 
 @config.parse

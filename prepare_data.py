@@ -147,7 +147,7 @@ class DataPreparer:
         # We merge all datasets, shuffle them and save them to disk
         full_dataset = concatenate_datasets(dataset_list)
         del dataset_list
-        if data_mode == "single_sample_batch":
+        if data_mode in ["single_sample_batch", "only_single_template"]:
             full_dataset = full_dataset.shuffle(seed=self.seed)
 
         return full_dataset

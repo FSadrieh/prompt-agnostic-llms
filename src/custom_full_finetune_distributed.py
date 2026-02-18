@@ -576,6 +576,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         """
         # Default case we just load the base model
         if not run_test or test_base_model:
+            self._logger.info(
+                f"Loading base checkpoint. From {self._checkpoint_client._cfg.checkpointer.checkpoint_dir}"
+            )
             return self._checkpoint_client.load_base_checkpoint()
         # We want to load a trained model to test therefore we need to load the model from the output path.
         # We load the model attached to the run name. Please give the test run the same run name as training.
@@ -618,6 +621,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self._output_dir + "_test"
         )
         try:
+            self._logger.info(
+                f"Loading checkpoint from {checkpoint_dir} for testing from {checkpoint_dir}"
+            )
             return self._checkpoint_client.load_base_checkpoint()
         except Exception as e:
             raise RuntimeError(
