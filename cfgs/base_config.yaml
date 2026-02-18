@@ -45,10 +45,11 @@ loss:
   _component_: torchtune.modules.loss.LinearCrossEntropyLoss
 
 # Training
+train_data_mode: single_template_batches
 epochs: 10
 max_steps_per_epoch: null
 gradient_accumulation_steps: 4  # Use to increase effective batch size
-loss_type: default
+loss_type: default # Only used for train_data_mode == single_sample_batch
 gradient_aggregation_type: mean  # only used if data_mode: single_template_batches
 evaluate_gradients_in_val: True  # If True, computes gradients in validation and logs them.
 # Environment

@@ -30,5 +30,8 @@ splits:
   - validation
   - test
 
-# Select the data mode for training "single_sample_batch" for the loss_approach and "single_template_batches" for the gradient_approach
-train_data_mode: single_template_batches
+# Select the data mode for training
+# - "single_sample_batch": All templates of a sample are in a batch
+# - "single_template_batches": Each batch contains batches of templates where each batch contains only one template.
+# - "only_single_template": We only train with one template per sample
+train_data_mode: only_single_template
