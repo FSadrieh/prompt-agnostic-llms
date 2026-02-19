@@ -589,7 +589,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         else:
             # We always load the checkpoint with the most global steps
             epoch_dirs = glob(os.path.join(self._output_dir, "step_*"))
-            max_steps_checkpoint = max(epoch_dirs, key=lambda x: int(x.split("step_")[-1]))
+            max_steps_checkpoint = max(
+                epoch_dirs, key=lambda x: int(x.split("step_")[-1])
+            )
             checkpoint_dir = os.path.join(self._output_dir, max_steps_checkpoint)
 
         # We need to change 3 directories for testing:
@@ -866,15 +868,14 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
     def _loss_step(
         self, batch: dict[str, torch.Tensor]
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        # Shape [b, s], needed for the loss not the model
-        labels = batch["labels"]
-
         with self.activations_handling_ctx:
-            outputs = self._model(tokens=batch["tokens"])
+            outputs = self._model(
+                tokens=batch["tokens"], attention_mask=batch["attention_mask"]
+            )
 
         # post process for third party loss functions
         if not isinstance(self._loss_fn, modules.loss.SFTLoss):
-            labels = labels.reshape(-1)
+            labels = batch["labels"].reshape(-1)
             outputs = outputs.reshape(-1, outputs.size(-1))
             if isinstance(outputs, DTensor):
                 outputs = outputs.full_tensor()
@@ -887,7 +888,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         del outputs
         return loss, logits
 
-    def validate(self, is_test: bool = False, test_on_val_data: bool = True) -> dict[str, float]:
+    def validate(
+        self, is_test: bool = False, test_on_val_data: bool = True
+    ) -> dict[str, float]:
         """
         Run validation loop and return average validation loss.
 
@@ -895,7 +898,11 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         """
         running_metrics, running_metrics_per_template = self._setup_validation()
 
-        dataloader = self._test_dataloader if is_test and not test_on_val_data else self._val_dataloader
+        dataloader = (
+            self._test_dataloader
+            if is_test and not test_on_val_data
+            else self._val_dataloader
+        )
 
         for batch_idx, template_grouped_batches in tqdm(
             enumerate(dataloader),
@@ -1489,7 +1496,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 steps_run=self.global_step,
             ),
             epoch=epoch,
-            dir_prefix="step"
+            dir_prefix="step",
         )
         # After saving the checkpoint, we can safely update the current checkpoint directory
         self.current_checkpoint_dir = self._output_dir + f"/step_{self.global_step}"
