@@ -1348,7 +1348,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         for template, accuracy_metric in self.acc_per_template.items():
             acc = accuracy_metric.compute().item()
             log_dict[f"per_template/{prefix}_acc_{template}"] = acc
-            dataset_name = template.split("_")[0]
+            dataset_name = template.split(";")[0]
             acc_per_dataset.setdefault(dataset_name, []).append(acc)
 
         for dataset_name, accs in acc_per_dataset.items():
