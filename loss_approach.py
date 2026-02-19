@@ -45,7 +45,7 @@ class LossBasedFullFinetune(FullFinetuneRecipeDistributed):
                 ).sum()
                 loss, logits = self._loss_step(batch)
 
-                if self.train_data_mode == "single_template_batches":
+                if self.train_data_mode == "single_sample_batch":
                     current_metrics = calculate_custom_losses(
                         self.custom_loss,
                         logits,

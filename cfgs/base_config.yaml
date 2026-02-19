@@ -27,6 +27,7 @@ batch_size_val: 32
 run_test: False # Only runs tests
 batch_size_test: 128
 test_base_model: False
+test_on_val_data: True # To not poison our test set we test on the val set
 
 checkpointer:
   _component_: torchtune.training.FullModelHFCheckpointer
@@ -45,7 +46,11 @@ loss:
   _component_: torchtune.modules.loss.LinearCrossEntropyLoss
 
 # Training
-train_data_mode: single_template_batches
+# Select the data mode for training
+# - "single_sample_batch": All templates of a sample are in a batch
+# - "single_template_batches": Each batch contains batches of templates where each batch contains only one template.
+# - "only_single_template": We only train with one template per sample
+train_data_mode: single_sample_batch
 epochs: 10
 max_steps_per_epoch: null
 gradient_accumulation_steps: 4  # Use to increase effective batch size
