@@ -30,7 +30,7 @@ class Batcher:
                 batch_size, self.tokenizer, data_mode, is_training, self.pad_token_id
             ),
             batched=True,
-            batch_size=1_000,
+            batch_size=batch_size,
             remove_columns=tokenized_dataset.column_names,
             num_proc=self.preprocessing_workers,
             desc="Batching dataset",
@@ -79,7 +79,11 @@ def make_preprocess_function(
         """Makes the label and generation label.
         Both labels only cover the assistant response and the eot token. For the training label we need to set the rest to -100."""
         generation_label = example_tokens[len(example_prompt) : -1]
-        label = torch.tensor([-100] * len(example_prompt) + generation_label + [-100])
+        # We alo need to shift the labels one to the left, because the model needs to predict the next token. Therefore we add a -100 at the end of the label.
+        # The 2 is for the eos token and for the left shift
+        label = torch.tensor(
+            [-100] * (len(example_prompt) - 1) + generation_label + [-100] * 2
+        )
 
         return label, torch.tensor(generation_label)
 
@@ -107,7 +111,13 @@ def make_preprocess_function(
             pad_right=True,
             pad_id=-100,
         )
-        batch["attention_mask"] = batch["tokens"].ne(pad_token_id).long()
+        attention_mask = batch["tokens"].ne(pad_token_id)
+        # Make attention mask causal by making it lower triangular.
+        seq_len = attention_mask.size(1)
+        causal_mask = torch.tril(
+            torch.ones((seq_len, seq_len), device=attention_mask.device)
+        ).bool()
+        batch["attention_mask"] = attention_mask[:, None, :] & causal_mask
 
         if not is_training:
             batch["prompt"] = _padding_helper(batch["prompt"], pad_right=False).long()
@@ -183,6 +193,10 @@ def make_preprocess_function(
             # For each samples we append how many examples it has
             single_sample_batch["sample_count"].append(len(sample_tokens))
             single_sample_batch["templates"].extend(sample_templates)
+
+        # If we have examples left flush them to one last batch
+        if single_sample_batch["tokens"]:
+            batches.append(_flush_batch(single_sample_batch))
 
         return {"batches": batches}
 
@@ -265,6 +279,16 @@ def make_preprocess_function(
                     pass
 
             current_batch_size += 1
+
+        # If we have examples left flush them to one last batch
+        if single_template_batches and current_batch_size > 0:
+            template_batches = []
+            for template_name, single_template_batch in single_template_batches.items():
+                single_template_batch["templates"] = [template_name] * len(
+                    single_template_batch["tokens"]
+                )
+                template_batches.append(_flush_batch(single_template_batch))
+            batches.append(template_batches)
 
         return {"batches": batches}
 

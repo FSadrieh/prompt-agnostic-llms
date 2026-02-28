@@ -1,16 +1,23 @@
 import os
 import sys
+import math
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-import os
+from datasets import Dataset
 
 from omegaconf import DictConfig
 from print_on_steroids import logger
 from torchtune import config
 
 from src.data.dataset_definition import DATASETS
-from src.data.utils import check_done, check_error, get_datapaths, get_path_with_subset
+from src.data.utils import (
+    check_done,
+    check_error,
+    get_datapaths,
+    get_path_with_subset,
+    get_processed_shard_path,
+)
 from src.train.models import merge_model_config
 
 
@@ -29,10 +36,16 @@ class CheckDatasetStatus:
         self.firstn_datasets = cfg.firstn_datasets
         self.model_name = cfg.model_name
         self.dataset_name = cfg.dataset_name
+        self.examples_per_shard = cfg.examples_per_shard
+
+        if self.examples_per_shard <= 0:
+            raise ValueError(
+                "examples_per_shard must be greater than 0. Please set cfg.examples_per_shard to a positive integer."
+            )
 
     def check_status(self, split: str) -> None:
         """Checks if the datasets for the specified splits are prepared."""
-        (processed_data_path, tokenized_data_dir, __, __) = get_datapaths(
+        (processed_data_path, tokenized_data_dir, __, batch_size) = get_datapaths(
             self.dataset_name,
             split,
             self.train_data_mode,
@@ -42,17 +55,26 @@ class CheckDatasetStatus:
             self.firstn_datasets,
         )
 
-        already_tokenized = self._check_processed_dataset(processed_data_path, split)
+        if self._check_processed_dataset(processed_data_path, split):
+            return
 
+        # First we check the status of the tokenized datasets
         unprepared_datasets = []
-        if not already_tokenized:
-            logger.info(f"Checking individual datasets for {split}...")
-            unprepared_datasets = self._checking_individual_datasets(
-                split, tokenized_data_dir
-            )
+        logger.info(f"Checking individual datasets for {split}...")
+        unprepared_datasets = self._checking_individual_datasets(
+            split, tokenized_data_dir
+        )
 
-        # Log unprepared datasets
-        self._log(unprepared_datasets, split)
+        self._log_unprepared_datasets(unprepared_datasets, split)
+
+        # If everything is tokenized we check the shards for the
+        if not unprepared_datasets:
+            missing_shards = self._check_missing_shards(
+                split=split,
+                tokenized_data_dir=tokenized_data_dir,
+                processed_data_path=processed_data_path,
+            )
+            self._log_unprepared_shards(missing_shards, split, batch_size)
 
         logger.info(f"Dataset status check complete for {split}.")
 
@@ -64,7 +86,7 @@ class CheckDatasetStatus:
             )
             return True
         logger.warning(
-            f"Processed dataset for {split} does not exist at {processed_data_path}."
+            f"Processed dataset for {split} does not exist at {processed_data_path}. Note this is not a problem if all shards exist."
         )
         return False
 
@@ -118,14 +140,65 @@ class CheckDatasetStatus:
         )
         return unprepared_datasets
 
-    def _log(
+    def _count_tokenized_samples(self, split: str, tokenized_data_dir: str) -> int:
+        """Count samples in merged tokenized data by summing per-dataset lengths."""
+        total = 0
+        datasets_for_split = DATASETS[split]
+        if self.firstn_datasets > 0:
+            datasets_for_split = datasets_for_split[: self.firstn_datasets]
+
+        for hf_dataset_id, subset, hf_split, __ in datasets_for_split:
+            tokenized_dataset_path = get_path_with_subset(
+                tokenized_data_dir, hf_dataset_id, subset, hf_split
+            )
+            dataset = Dataset.load_from_disk(tokenized_dataset_path)
+            total += len(dataset)
+
+        return total
+
+    def _check_missing_shards(
+        self,
+        split: str,
+        tokenized_data_dir: str,
+        processed_data_path: str,
+    ) -> list[int]:
+        total_samples = self._count_tokenized_samples(split, tokenized_data_dir)
+        expected_shard_count = math.ceil(total_samples / self.examples_per_shard)
+
+        logger.info(
+            f"Checking batch shards for split={split}: total_samples={total_samples}, examples_per_shard={self.examples_per_shard}, expected_shards={expected_shard_count}."
+        )
+
+        missing_shards: list[int] = []
+        for shard_id in range(expected_shard_count):
+            shard_path = get_processed_shard_path(
+                processed_data_path,
+                shard_id,
+            )
+            if not check_done(shard_path):
+                missing_shards.append(shard_id)
+
+        if missing_shards:
+            logger.warning(
+                f"Found {len(missing_shards)} unprocessed shards for split={split}."
+            )
+        else:
+            logger.info(
+                f"All {expected_shard_count} batch shards for split={split} are prepared."
+            )
+
+        return missing_shards
+
+    def _log_unprepared_datasets(
         self, unprepared_datasets: list[tuple[str, str, str, bool, bool]], split: str
     ) -> None:
-        if not unprepared_datasets:
-            return
         file_name = (
             f"unprepared_datasets/{self.dataset_name}_{self.model_name}_{split}.txt"
         )
+        if not unprepared_datasets:
+            if os.path.exists(file_name):
+                os.remove(file_name)
+            return
         with open(file_name, "w") as f:
             for (
                 hf_dataset_id,
@@ -135,6 +208,18 @@ class CheckDatasetStatus:
                 __,
             ) in unprepared_datasets:
                 f.write(f"{hf_dataset_id};{subset};{hf_split};{is_old_dataset}\n")
+
+    def _log_unprepared_shards(
+        self, shard_ids: list[int], split: str, batch_size: int
+    ) -> None:
+        file_name = f"unprepared_datasets/{self.dataset_name}_{self.model_name}_{split}_{batch_size}_shards.txt"
+        if not shard_ids:
+            if os.path.exists(file_name):
+                os.remove(file_name)
+            return
+        with open(file_name, "w") as f:
+            for shard_id in shard_ids:
+                f.write(f"{shard_id}\n")
 
 
 @config.parse

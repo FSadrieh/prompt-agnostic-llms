@@ -20,6 +20,12 @@ preprocessing_workers: 64
 seed: 42
 debug: False
 
+# Number of tokenized samples processed per independent batching shard.
+# Must be > 0 and bigger than the bacth size.
+examples_per_shard: 2048
+# Optional shard id for array execution. Leave null for local/full preprocessing.
+batch_shard_id: null
+
 train_batch_size: 16
 batch_size_val: 32
 batch_size_test: 128
@@ -34,4 +40,4 @@ splits:
 # - "single_sample_batch": All templates of a sample are in a batch
 # - "single_template_batches": Each batch contains batches of templates where each batch contains only one template.
 # - "only_single_template": We only train with one template per sample
-train_data_mode: only_single_template
+train_data_mode: single_sample_batch

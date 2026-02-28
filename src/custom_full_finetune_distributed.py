@@ -354,7 +354,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self.samples_in_sample_table = 2
 
         self._evaluate_gradients_in_val = cfg.get("evaluate_gradients_in_val", False)
-        self.test_on_val_data = cfg.get("test_on_val_data", True)
+        self.test_on_val_data = cfg.test_on_val_data
 
     def _update_recipe_state(self, ckpt_dict: dict[str, Any]) -> None:
         """
@@ -518,7 +518,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self.train_data_mode,
             batch_sizes,
             cfg.get("sanity_check_dataloading", False),
-        )
+            self.test_on_val_data,
+        ).values()
 
         if cfg.dataset.get("only_tokenize_data", False):
             self._logger.info(
@@ -869,9 +870,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self, batch: dict[str, torch.Tensor]
     ) -> tuple[torch.Tensor, torch.Tensor]:
         with self.activations_handling_ctx:
-            outputs = self._model(
-                tokens=batch["tokens"], attention_mask=batch["attention_mask"]
-            )
+            outputs = self._model(tokens=batch["tokens"], mask=batch["attention_mask"])
 
         # post process for third party loss functions
         if not isinstance(self._loss_fn, modules.loss.SFTLoss):
@@ -881,7 +880,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 outputs = outputs.full_tensor()
 
         # Compute loss
-        loss: torch.Tensor = self._loss_fn(outputs, labels)
+        loss: torch.Tensor = self._loss_fn(outputs, batch["labels"])
 
         logits: torch.Tensor = self._model.output(outputs)
 
@@ -1399,12 +1398,11 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         for single_template_batch in template_grouped_batches:
             templates = single_template_batch.pop("templates", None)
             utils.batch_to_device(single_template_batch, self._device)
+            labels = single_template_batch["labels"]
 
             with self.context_parallel_manager(list(single_template_batch.values())):
                 # Calculate the number of unmasked tokens in the current batch
-                current_num_tokens = (
-                    single_template_batch["labels"] != self._loss_fn.ignore_index
-                ).sum()
+                current_num_tokens = (labels != self._loss_fn.ignore_index).sum()
                 loss, logits = self._loss_step(single_template_batch)
 
                 # Loss is normalized by default so we multiply by the number of tokens
@@ -1422,14 +1420,14 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 if should_calculate_val_metrics:
                     self.ppl.update(
                         logits,
-                        single_template_batch["labels"],
+                        labels,
                     )
                     predictions = torch.argmax(logits, axis=-1).view(-1)
-                    mask = single_template_batch["labels"].view(-1).ne(-100)
+                    mask = labels.view(-1).ne(-100)
                     # We keep track of the overall acc and the one per dataset
                     self.acc.update(
                         preds=predictions[mask],
-                        target=single_template_batch["labels"].view(-1)[mask],
+                        target=labels.view(-1)[mask],
                     )
                     self.acc_per_template.setdefault(
                         templates[
@@ -1441,7 +1439,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                         ),
                     ).update(
                         preds=predictions[mask],
-                        target=single_template_batch["labels"].view(-1)[mask],
+                        target=labels.view(-1)[mask],
                     )
 
                     metrics_per_template["em"][templates[0]] = self.generate(
