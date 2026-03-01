@@ -35,6 +35,6 @@ echo "Found $N batch shards to process."
 echo "Submitting batching array for SPLIT=$SPLIT, DATASET_NAME=$DATASET_NAME, MODEL_NAME=$MODEL_NAME"
 
 sbatch \
-    --array=0-$(($N - 1))%20 \
+    --array=0-$(($N - 1))%32 \
     --export=ALL,SPLIT=$SPLIT,TODO_FILE=$TODO_FILE,MODEL_NAME=$MODEL_NAME \
     slurm/sbatch/batching.slurm

@@ -112,13 +112,6 @@ class DataPreparer:
         tokenized_dataset = self.tokenize_individual_datasets(
             split, data_mode, tokenized_data_dir
         )
-
-        if self.only_tokenize_data:
-            logger.warning(
-                "Only tokenizing data is set, but have found tokenized data."
-            )
-            return
-
         tokenized_len = len(tokenized_dataset)
         expected_shards = math.ceil(tokenized_len / self.examples_per_shard)
         write_shard_info(
@@ -127,6 +120,13 @@ class DataPreparer:
             examples_per_shard=self.examples_per_shard,
             total_samples=tokenized_len,
         )
+
+        if self.only_tokenize_data:
+            logger.warning(
+                "Only tokenizing data is set, but have found tokenized data."
+            )
+            return
+
         logger.info(
             f"Wrote shard info for split={split}: total_samples={tokenized_len}, examples_per_shard={self.examples_per_shard}, expected_shards={expected_shards}."
         )

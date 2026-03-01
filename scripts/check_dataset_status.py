@@ -1,10 +1,7 @@
 import os
 import sys
-import math
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
-from datasets import Dataset
 
 from omegaconf import DictConfig
 from print_on_steroids import logger
@@ -17,8 +14,10 @@ from src.data.utils import (
     get_datapaths,
     get_path_with_subset,
     get_processed_shard_path,
+    read_shard_info,
 )
 from src.train.models import merge_model_config
+from src.train.utils import wait_for_debugger
 
 
 class CheckDatasetStatus:
@@ -59,7 +58,6 @@ class CheckDatasetStatus:
             return
 
         # First we check the status of the tokenized datasets
-        unprepared_datasets = []
         logger.info(f"Checking individual datasets for {split}...")
         unprepared_datasets = self._checking_individual_datasets(
             split, tokenized_data_dir
@@ -69,11 +67,7 @@ class CheckDatasetStatus:
 
         # If everything is tokenized we check the shards for the
         if not unprepared_datasets:
-            missing_shards = self._check_missing_shards(
-                split=split,
-                tokenized_data_dir=tokenized_data_dir,
-                processed_data_path=processed_data_path,
-            )
+            missing_shards = self._check_missing_shards(split, processed_data_path)
             self._log_unprepared_shards(missing_shards, split, batch_size)
 
         logger.info(f"Dataset status check complete for {split}.")
@@ -123,7 +117,7 @@ class CheckDatasetStatus:
 
         # Log unprepared datasets
         if unprepared_datasets:
-            logger.warning(f"The following datasets for {split} are not prepared:")
+            logger.warning(f"The following datasets for {split} are not tokenized:")
             for dataset, error in zip(unprepared_datasets, errors):
                 hf_dataset_id, subset, hf_split, __, raw_exists = dataset
                 error = error if error else "No error log found."
@@ -133,40 +127,31 @@ class CheckDatasetStatus:
                 )
 
         else:
-            logger.info(f"All {count} datasets for {split} are prepared.")
+            logger.info(f"All {count} datasets for {split} are tokenized.")
 
         logger.info(
-            f"Found {count - len(unprepared_datasets)} prepared and {len(unprepared_datasets)} unprepared datasets for {split}."
+            f"Found {count - len(unprepared_datasets)} tokenized and {len(unprepared_datasets)} untokenized datasets for {split}."
         )
         return unprepared_datasets
-
-    def _count_tokenized_samples(self, split: str, tokenized_data_dir: str) -> int:
-        """Count samples in merged tokenized data by summing per-dataset lengths."""
-        total = 0
-        datasets_for_split = DATASETS[split]
-        if self.firstn_datasets > 0:
-            datasets_for_split = datasets_for_split[: self.firstn_datasets]
-
-        for hf_dataset_id, subset, hf_split, __ in datasets_for_split:
-            tokenized_dataset_path = get_path_with_subset(
-                tokenized_data_dir, hf_dataset_id, subset, hf_split
-            )
-            dataset = Dataset.load_from_disk(tokenized_dataset_path)
-            total += len(dataset)
-
-        return total
 
     def _check_missing_shards(
         self,
         split: str,
-        tokenized_data_dir: str,
         processed_data_path: str,
     ) -> list[int]:
-        total_samples = self._count_tokenized_samples(split, tokenized_data_dir)
-        expected_shard_count = math.ceil(total_samples / self.examples_per_shard)
+        shard_info = read_shard_info(processed_data_path)
+        if shard_info is None:
+            logger.warning(
+                f"No shard info found for processed dataset at {processed_data_path}. Cannot check for missing shards. Make sure the dataset is fully tokenized."
+            )
+            return []
+        expected_shard_count = int(shard_info["expected_shard_count"])
+        assert shard_info["examples_per_shard"] == self.examples_per_shard, (
+            f"Shard info mismatch: expected examples_per_shard {shard_info['examples_per_shard']} but got {self.examples_per_shard}. Make sure to use the same examples_per_shard for checking as for preparation."
+        )
 
         logger.info(
-            f"Checking batch shards for split={split}: total_samples={total_samples}, examples_per_shard={self.examples_per_shard}, expected_shards={expected_shard_count}."
+            f"Checking batch shards for split={split} examples_per_shard={self.examples_per_shard}, expected_shards={expected_shard_count}."
         )
 
         missing_shards: list[int] = []
@@ -238,6 +223,8 @@ def recipe_main(cfg: DictConfig) -> None:
 
     cfg = merge_model_config(cfg)
     config.log_config(recipe_name="DataPreparation", cfg=cfg)
+    if cfg.get("debug", False):
+        wait_for_debugger(True)
     checker = CheckDatasetStatus(cfg)
     for split in cfg.splits:
         print(f"Checking status of {split} data...")

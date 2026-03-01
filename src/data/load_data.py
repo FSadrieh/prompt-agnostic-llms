@@ -106,9 +106,13 @@ def _try_load_sharded_processed_dataset(processed_data_path: str):
             f"Expected parent directory for sharded dataset does not exist: {parent_dir}"
         )
 
-    expected_shard_count = int(
-        read_shard_info(processed_data_path)["expected_shard_count"]
-    )
+    shard_info = read_shard_info(processed_data_path)
+    if shard_info is None:
+        raise OSError(
+            f"No shard info found for processed dataset at {processed_data_path}. Cannot load sharded dataset. Make sure the dataset is fully tokenized."
+        )
+
+    expected_shard_count = int(shard_info["expected_shard_count"])
 
     for shard_id in range(expected_shard_count):
         shard_path = get_processed_shard_path(processed_data_path, shard_id)
