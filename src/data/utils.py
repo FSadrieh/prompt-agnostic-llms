@@ -15,6 +15,7 @@ def get_datapaths(
     data_location: str,
     tokenizer_name: str,
     firstn_datasets: int,
+    limit_examples_per_dataset: int,
 ) -> tuple[str, str, str, int]:
     """
     Generates the datapaths for the dataset. Note we are looking at our merge of multiple hf datasets here
@@ -27,6 +28,7 @@ def get_datapaths(
         - data_location: The base location for data
         - tokenizer_name: The name of the tokenizer used
         - firstn_datasets: The number of datasets to use
+        - limit_examples_per_dataset: The maximum number of examples to use per dataset. Set to 0 to use all examples.
 
     Output:
         - processed_data_path: The path to the final processed dataset for the given split
@@ -44,6 +46,7 @@ def get_datapaths(
         split,
         batch_size,
         firstn_datasets,
+        limit_examples_per_dataset,
     )
     if not os.path.isdir(processed_data_path):
         os.makedirs(processed_data_path, exist_ok=True)
@@ -89,6 +92,7 @@ def get_processed_dataset_path(
     split: str,
     batch_size: int,
     firstn_datasets: int,
+    limit_examples_per_dataset: int,
 ) -> str:
     """Returns the path for the final processed dataset.
     It follows the structure: data/<dataset_name>/<tokenizer_name>/<data_mode>/<split>_<batch_size>_<firstn_datasets>"""
@@ -97,7 +101,7 @@ def get_processed_dataset_path(
         dataset_name,
         tokenizer_name,
         data_mode,
-        f"{split}_{batch_size}_{firstn_datasets}",
+        f"{split}_{batch_size}_{firstn_datasets}_{limit_examples_per_dataset}",
     )
 
 

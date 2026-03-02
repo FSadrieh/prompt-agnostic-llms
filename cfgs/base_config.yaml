@@ -12,9 +12,10 @@ run_name: null
 project_dir: /sc/projects/sci-aisc/prompt-agnostic-llms
 
 # Dataset and Sampler
-train_data_mode: single_template_batches # single_sample_batch, single_template_batches, only_single_template
+train_data_mode: single_sample_batch # single_sample_batch, single_template_batches, only_single_template
 dataset:
   firstn_datasets: 0
+  limit_examples_per_dataset: 8_000 # Set to a positive integer to limit the number of examples per dataset. Only applied after shuffling.
   name: full
 seed: 42
 batch_size: 16

@@ -111,13 +111,7 @@ def make_preprocess_function(
             pad_right=True,
             pad_id=-100,
         )
-        attention_mask = batch["tokens"].ne(pad_token_id)
-        # Make attention mask causal by making it lower triangular.
-        seq_len = attention_mask.size(1)
-        causal_mask = torch.tril(
-            torch.ones((seq_len, seq_len), device=attention_mask.device)
-        ).bool()
-        batch["attention_mask"] = attention_mask[:, None, :] & causal_mask
+        batch["attention_mask"] = batch["tokens"].ne(pad_token_id)
 
         if not is_training:
             batch["prompt"] = _padding_helper(batch["prompt"], pad_right=False).long()

@@ -12,6 +12,7 @@ project_dir: /sc/projects/sci-aisc/prompt-agnostic-llms
 
 # Only process parts of the datasets
 firstn_datasets: 0
+limit_examples_per_dataset: 8_000 # Set to a positive integer to limit the number of examples per dataset. Only applied after shuffling.
 # To enable slurm dataset-parallelism for tokenization use the sbatch_tok.slurm. Not tested in combination with firstn_datasets
 tokenize_dataset: null
 only_tokenize_data: False
@@ -22,7 +23,7 @@ debug: False
 
 # Number of tokenized samples processed per independent batching shard.
 # Must be > 0 and bigger than the bacth size.
-examples_per_shard: 2048
+examples_per_shard: 65_536
 # Optional shard id for array execution. Leave null for local/full preprocessing.
 batch_shard_id: null
 

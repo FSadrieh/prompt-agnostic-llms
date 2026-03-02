@@ -36,6 +36,7 @@ class CheckDatasetStatus:
         self.model_name = cfg.model_name
         self.dataset_name = cfg.dataset_name
         self.examples_per_shard = cfg.examples_per_shard
+        self.limit_examples_per_dataset = cfg.limit_examples_per_dataset
 
         if self.examples_per_shard <= 0:
             raise ValueError(
@@ -44,7 +45,7 @@ class CheckDatasetStatus:
 
     def check_status(self, split: str) -> None:
         """Checks if the datasets for the specified splits are prepared."""
-        (processed_data_path, tokenized_data_dir, __, batch_size) = get_datapaths(
+        (processed_data_path, tokenized_data_dir, data_mode, batch_size) = get_datapaths(
             self.dataset_name,
             split,
             self.train_data_mode,
@@ -52,6 +53,7 @@ class CheckDatasetStatus:
             self.data_location,
             self.tokenizer_name,
             self.firstn_datasets,
+            self.limit_examples_per_dataset
         )
 
         if self._check_processed_dataset(processed_data_path, split):
@@ -68,7 +70,7 @@ class CheckDatasetStatus:
         # If everything is tokenized we check the shards for the
         if not unprepared_datasets:
             missing_shards = self._check_missing_shards(split, processed_data_path)
-            self._log_unprepared_shards(missing_shards, split, batch_size)
+            self._log_unprepared_shards(missing_shards, split, batch_size, data_mode)
 
         logger.info(f"Dataset status check complete for {split}.")
 
@@ -195,9 +197,9 @@ class CheckDatasetStatus:
                 f.write(f"{hf_dataset_id};{subset};{hf_split};{is_old_dataset}\n")
 
     def _log_unprepared_shards(
-        self, shard_ids: list[int], split: str, batch_size: int
+        self, shard_ids: list[int], split: str, batch_size: int, data_mode: str
     ) -> None:
-        file_name = f"unprepared_datasets/{self.dataset_name}_{self.model_name}_{split}_{batch_size}_shards.txt"
+        file_name = f"unprepared_datasets/{self.dataset_name}_{self.model_name}_{split}_{data_mode}_{batch_size}_shards.txt"
         if not shard_ids:
             if os.path.exists(file_name):
                 os.remove(file_name)

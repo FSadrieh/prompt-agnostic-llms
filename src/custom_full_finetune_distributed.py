@@ -514,6 +514,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self._dataset_name,
             tokenizer_name,
             cfg.dataset.get("firstn_datasets", None),
+            cfg.dataset.get("limit_examples_per_dataset", None),
             cfg.run_test,
             self.train_data_mode,
             batch_sizes,
@@ -869,15 +870,16 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
     def _loss_step(
         self, batch: dict[str, torch.Tensor]
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        with self.activations_handling_ctx:
-            outputs = self._model(tokens=batch["tokens"], mask=batch["attention_mask"])
+        # Make attention mask causal by making it lower triangular.
+        attention_mask = batch["attention_mask"]
+        seq_len = attention_mask.size(1)
+        causal_mask = torch.tril(
+            torch.ones((seq_len, seq_len), device=attention_mask.device)
+        ).bool()
+        attention_mask = attention_mask[:, None, :] & causal_mask
 
-        # post process for third party loss functions
-        if not isinstance(self._loss_fn, modules.loss.SFTLoss):
-            labels = batch["labels"].reshape(-1)
-            outputs = outputs.reshape(-1, outputs.size(-1))
-            if isinstance(outputs, DTensor):
-                outputs = outputs.full_tensor()
+        with self.activations_handling_ctx:
+            outputs = self._model(tokens=batch["tokens"], mask=attention_mask)
 
         # Compute loss
         loss: torch.Tensor = self._loss_fn(outputs, batch["labels"])

@@ -16,6 +16,7 @@ from src.data.tokenize_data import Tokenizer
 from src.data.utils import (
     get_datapaths,
     log_done,
+    read_shard_info,
     try_to_load_dataset,
     get_path_with_subset,
     get_processed_shard_path,
@@ -55,6 +56,7 @@ class DataPreparer:
         self.seed = cfg.seed
         self.examples_per_shard = cfg.examples_per_shard
         self.batch_shard_id = cfg.batch_shard_id
+        self.limit_examples_per_dataset = cfg.limit_examples_per_dataset
 
         if self.examples_per_shard <= 0:
             raise ValueError(
@@ -103,6 +105,7 @@ class DataPreparer:
             self.data_location,
             self.tokenizer_name,
             self.firstn_datasets,
+            self.limit_examples_per_dataset,
         )
         # 1. Check if the data is already processed
         if try_to_load_dataset(processed_data_path, split, "Processed") is not None:
@@ -114,12 +117,14 @@ class DataPreparer:
         )
         tokenized_len = len(tokenized_dataset)
         expected_shards = math.ceil(tokenized_len / self.examples_per_shard)
-        write_shard_info(
-            processed_data_path=processed_data_path,
-            expected_shard_count=expected_shards,
-            examples_per_shard=self.examples_per_shard,
-            total_samples=tokenized_len,
-        )
+
+        if not read_shard_info(processed_data_path):
+            write_shard_info(
+                processed_data_path=processed_data_path,
+                expected_shard_count=expected_shards,
+                examples_per_shard=self.examples_per_shard,
+                total_samples=tokenized_len,
+            )
 
         if self.only_tokenize_data:
             logger.warning(
@@ -195,6 +200,12 @@ class DataPreparer:
             )
             if already_tokenized:
                 logger.info(f"Loaded {hf_dataset_id} dataset from disk.")
+                # For the training and validation data we limit each dataset to only have self.limit_examples_per_dataset examples to keep the diversity high
+                if self.limit_examples_per_dataset > 0 and split != "test":
+                    logger.info(
+                        f"Limiting {hf_dataset_id} dataset from {len(dataset)} to {self.limit_examples_per_dataset} examples after shuffling."
+                    )
+                    dataset = dataset.shuffle(seed=self.seed).select(range(min(len(dataset), self.limit_examples_per_dataset)))
                 dataset_list.append(dataset)
             else:
                 dataset_list.append(
@@ -210,7 +221,7 @@ class DataPreparer:
         if self.only_tokenize_data:
             return None
 
-        # We merge all datasets, shuffle them and save them to disk
+        # We merge all datasets and shuffle them
         full_dataset = concatenate_datasets(dataset_list)
         del dataset_list
         if data_mode in ["single_sample_batch", "only_single_template"]:

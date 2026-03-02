@@ -2,25 +2,42 @@
 set -e
 
 # Usage check
-if [ "$#" -ne 4 ]; then
-    echo "Usage: $0 <split> <dataset_name> <model_name> <batch_size>"
-    echo "Example: $0 train full Llama-1B 16"
+if [ "$#" -ne 2 ]; then
+    echo "Usage: $0 <split> <model_name>"
+    echo "Example: $0 train Llama-1B"
     exit 1
 fi
 
 SPLIT=$1
-DATASET_NAME=$2
-MODEL_NAME=$3
-BATCH_SIZE=$4
+MODEL_NAME=$2
+CONFIG_FILE="cfgs/base_data_config.yaml"
+
+get_yaml_value() {
+    local key="$1"
+    awk -F': *' -v key="$key" '$1 == key {print $2; exit}' "$CONFIG_FILE" | sed 's/#.*//' | xargs
+}
+
+DATASET_NAME=$(get_yaml_value "dataset_name")
+
+if [ "$SPLIT" = "train" ]; then
+    DATA_MODE=$(get_yaml_value "train_data_mode")
+    BATCH_SIZE=$(get_yaml_value "train_batch_size")
+elif [ "$SPLIT" = "validation" ]; then
+    DATA_MODE="single_template_batches"
+    BATCH_SIZE=$(get_yaml_value "batch_size_val")
+else
+    DATA_MODE="single_template_batches"
+    BATCH_SIZE=$(get_yaml_value "batch_size_test")
+fi
 
 # Paths
-TODO_FILE="unprepared_datasets/${DATASET_NAME}_${MODEL_NAME}_${SPLIT}_${BATCH_SIZE}_shards.txt"
+TODO_FILE="unprepared_datasets/${DATASET_NAME}_${MODEL_NAME}_${SPLIT}_${DATA_MODE}_${BATCH_SIZE}_shards.txt"
 
 echo "Checking for shard todo file: $TODO_FILE"
 
 if [ ! -f "$TODO_FILE" ]; then
     echo "Error: $TODO_FILE does not exist."
-    echo "Please run: python scripts/check_dataset_status.py --config cfgs/base_data_config.yaml model_name=${MODEL_NAME} splits='[${SPLIT}]'"
+    echo "Please run: python scripts/check_dataset_status.py --config $CONFIG_FILE model_name=${MODEL_NAME} splits='[${SPLIT}]'"
     exit 1
 fi
 
