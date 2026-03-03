@@ -118,13 +118,12 @@ class DataPreparer:
         tokenized_len = len(tokenized_dataset)
         expected_shards = math.ceil(tokenized_len / self.examples_per_shard)
 
-        if not read_shard_info(processed_data_path):
-            write_shard_info(
-                processed_data_path=processed_data_path,
-                expected_shard_count=expected_shards,
-                examples_per_shard=self.examples_per_shard,
-                total_samples=tokenized_len,
-            )
+        write_shard_info(
+            processed_data_path=processed_data_path,
+            expected_shard_count=expected_shards,
+            examples_per_shard=self.examples_per_shard,
+            total_samples=tokenized_len,
+        )
 
         if self.only_tokenize_data:
             logger.warning(
@@ -205,7 +204,9 @@ class DataPreparer:
                     logger.info(
                         f"Limiting {hf_dataset_id} dataset from {len(dataset)} to {self.limit_examples_per_dataset} examples after shuffling."
                     )
-                    dataset = dataset.shuffle(seed=self.seed).select(range(min(len(dataset), self.limit_examples_per_dataset)))
+                    dataset = dataset.shuffle(seed=self.seed).select(
+                        range(min(len(dataset), self.limit_examples_per_dataset))
+                    )
                 dataset_list.append(dataset)
             else:
                 dataset_list.append(
