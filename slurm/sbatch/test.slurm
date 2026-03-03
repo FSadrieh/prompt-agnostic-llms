@@ -15,7 +15,7 @@
 #SBATCH --mail-user=frederic.sadrieh@student.hpi.uni-potsdam.de
 
 # Usage:
-# sbatch --job-name=<run_name> slurm/sbatch/train.slurm <model_name>
+# sbatch --job-name=<run_name> slurm/sbatch/test.slurm <model_name>
 #
 # Arguments:
 #   <model_name>  - One of the models defined in models.py (e.g., Llama-1B, Llama-3B, Qwen-1B)

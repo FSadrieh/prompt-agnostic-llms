@@ -142,7 +142,7 @@ def normalize_per_template_metrics(
         normalized_metrics_per_template[
             f"per_template/{prefix}_{metric_key}_{template}"
         ] = normalized_metric
-        dataset_name = template.split("_")[0]
+        dataset_name = template.split(";")[0]
         metrics_per_dataset.setdefault(
             f"per_dataset/{prefix}_{metric_key}_{dataset_name}", []
         ).append(normalized_metric)

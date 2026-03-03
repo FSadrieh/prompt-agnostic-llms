@@ -279,12 +279,14 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         ### OWN CODE ###
         # ==================== CUSTOM DEBUG & LOGGING INIT ====================
 
+        base_output_dir = os.path.join(cfg.project_dir, "artifacts", cfg.model_name)
         if cfg.offline:
+            run_name = "offline"
+            self._output_dir = os.path.join(base_output_dir, run_name)
             self._metric_logger = {
                 "_component_": "torchtune.training.metric_logging.DiskLogger",
                 "log_dir": f"{self._output_dir}/logs",
             }
-            run_name = "offline"
         else:
             assert cfg.run_name, "You need to provide a run_name when offline is False"
             run_name = cfg.run_name
@@ -293,10 +295,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             # and output dir (see below in setup) to not be the same as the checkpoint dir
             cfg.metric_logger.name = f"{run_name}_test" if cfg.run_test else run_name
             self._metric_logger = cfg.metric_logger
+            self._output_dir = os.path.join(base_output_dir, run_name)
 
-        self._output_dir = os.path.join(
-            cfg.project_dir, "artifacts", cfg.model_name, run_name
-        )
         # Needed for saving the config
         cfg.output_dir = self._output_dir
 
@@ -354,6 +354,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self.samples_in_sample_table = 2
 
         self._evaluate_gradients_in_val = cfg.get("evaluate_gradients_in_val", False)
+        self.test_on_val_data = cfg.test_on_val_data
 
     def _update_recipe_state(self, ckpt_dict: dict[str, Any]) -> None:
         """
@@ -513,11 +514,13 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self._dataset_name,
             tokenizer_name,
             cfg.dataset.get("firstn_datasets", None),
+            cfg.dataset.get("limit_examples_per_dataset", None),
             cfg.run_test,
             self.train_data_mode,
             batch_sizes,
             cfg.get("sanity_check_dataloading", False),
-        )
+            self.test_on_val_data,
+        ).values()
 
         if cfg.dataset.get("only_tokenize_data", False):
             self._logger.info(
@@ -582,34 +585,16 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             return self._checkpoint_client.load_base_checkpoint()
         # We want to load a trained model to test therefore we need to load the model from the output path.
         # We load the model attached to the run name. Please give the test run the same run name as training.
-        # If there is no config.json in the self._output_dir it means the run failed at some point, so we need to load a epoch checkpoint
+        # If there is no config.json in the self._output_dir it means the run failed at some point, so we need to load a validation checkpoint
         if os.path.exists(os.path.join(self._output_dir, "config.json")):
             checkpoint_dir = self._output_dir
         else:
-            # We save the real epoch checkpoints in epoch_{epoch} directories, but for validation in the middle
-            # of the training also one in epoch_{max_epochs + 100}. We check the two highest epoch checkpoints to
-            # find the latest checkpoint. the biggest real checkpoint and the epoch_{max_epochs + 100}. For the
-            # epoch_{max_epochs + 100} checkpoint we need to check the checkpoint_info.txt file to find the real epoch
-            epoch_dirs = glob(os.path.join(self._output_dir, "epoch_*"))
-            epochs = [
-                int(epoch_dir.split("epoch_")[-1])
-                for epoch_dir in epoch_dirs
-                if os.path.isdir(epoch_dir)
-            ]
-            valdidation_checkpoint = f"epoch_{max(epochs)}"
-            validation_real_epoch = int(
-                open(
-                    os.path.join(
-                        self._output_dir, valdidation_checkpoint, "checkpoint_info.txt"
-                    ),
-                    "r",
-                ).read()
+            # We always load the checkpoint with the most global steps
+            epoch_dirs = glob(os.path.join(self._output_dir, "step_*"))
+            max_steps_checkpoint = max(
+                epoch_dirs, key=lambda x: int(x.split("step_")[-1])
             )
-            epochs.pop(epochs.index(max(epochs)))
-            if not epochs or validation_real_epoch >= max(epochs):
-                checkpoint_dir = os.path.join(self._output_dir, valdidation_checkpoint)
-            else:
-                checkpoint_dir = os.path.join(self._output_dir, f"epoch_{max(epochs)}")
+            checkpoint_dir = os.path.join(self._output_dir, max_steps_checkpoint)
 
         # We need to change 3 directories for testing:
         # - self.current_checkpoint_dir: For loading the model in generation
@@ -885,28 +870,28 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
     def _loss_step(
         self, batch: dict[str, torch.Tensor]
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        # Shape [b, s], needed for the loss not the model
-        labels = batch["labels"]
+        # Make attention mask causal by making it lower triangular.
+        attention_mask = batch["attention_mask"]
+        seq_len = attention_mask.size(1)
+        causal_mask = torch.tril(
+            torch.ones((seq_len, seq_len), device=attention_mask.device)
+        ).bool()
+        attention_mask = attention_mask[:, None, :] & causal_mask
 
         with self.activations_handling_ctx:
-            outputs = self._model(tokens=batch["tokens"])
-
-        # post process for third party loss functions
-        if not isinstance(self._loss_fn, modules.loss.SFTLoss):
-            labels = labels.reshape(-1)
-            outputs = outputs.reshape(-1, outputs.size(-1))
-            if isinstance(outputs, DTensor):
-                outputs = outputs.full_tensor()
+            outputs = self._model(tokens=batch["tokens"], mask=attention_mask)
 
         # Compute loss
-        loss: torch.Tensor = self._loss_fn(outputs, labels)
+        loss: torch.Tensor = self._loss_fn(outputs, batch["labels"])
 
         logits: torch.Tensor = self._model.output(outputs)
 
         del outputs
         return loss, logits
 
-    def validate(self, is_test: bool = False) -> dict[str, float]:
+    def validate(
+        self, is_test: bool = False, test_on_val_data: bool = True
+    ) -> dict[str, float]:
         """
         Run validation loop and return average validation loss.
 
@@ -914,7 +899,11 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         """
         running_metrics, running_metrics_per_template = self._setup_validation()
 
-        dataloader = self._test_dataloader if is_test else self._val_dataloader
+        dataloader = (
+            self._test_dataloader
+            if is_test and not test_on_val_data
+            else self._val_dataloader
+        )
 
         for batch_idx, template_grouped_batches in tqdm(
             enumerate(dataloader),
@@ -966,7 +955,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._profiler.start()
 
         if self._run_test:
-            self.validate(is_test=True)
+            self.validate(is_test=True, test_on_val_data=self.test_on_val_data)
             self._profiler.stop()
             return
 
@@ -1090,7 +1079,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                         and self.global_step % self._run_val_every_n_steps == 0
                     ):
                         pbar.refresh()
-                        self.save_checkpoint(curr_epoch, real_ckpt=False)
+                        self.save_checkpoint(curr_epoch)
                         self.validate()
 
                 if (
@@ -1360,7 +1349,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         for template, accuracy_metric in self.acc_per_template.items():
             acc = accuracy_metric.compute().item()
             log_dict[f"per_template/{prefix}_acc_{template}"] = acc
-            dataset_name = template.split("_")[0]
+            dataset_name = template.split(";")[0]
             acc_per_dataset.setdefault(dataset_name, []).append(acc)
 
         for dataset_name, accs in acc_per_dataset.items():
@@ -1411,12 +1400,11 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         for single_template_batch in template_grouped_batches:
             templates = single_template_batch.pop("templates", None)
             utils.batch_to_device(single_template_batch, self._device)
+            labels = single_template_batch["labels"]
 
             with self.context_parallel_manager(list(single_template_batch.values())):
                 # Calculate the number of unmasked tokens in the current batch
-                current_num_tokens = (
-                    single_template_batch["labels"] != self._loss_fn.ignore_index
-                ).sum()
+                current_num_tokens = (labels != self._loss_fn.ignore_index).sum()
                 loss, logits = self._loss_step(single_template_batch)
 
                 # Loss is normalized by default so we multiply by the number of tokens
@@ -1434,14 +1422,14 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 if should_calculate_val_metrics:
                     self.ppl.update(
                         logits,
-                        single_template_batch["labels"],
+                        labels,
                     )
                     predictions = torch.argmax(logits, axis=-1).view(-1)
-                    mask = single_template_batch["labels"].view(-1).ne(-100)
+                    mask = labels.view(-1).ne(-100)
                     # We keep track of the overall acc and the one per dataset
                     self.acc.update(
                         preds=predictions[mask],
-                        target=single_template_batch["labels"].view(-1)[mask],
+                        target=labels.view(-1)[mask],
                     )
                     self.acc_per_template.setdefault(
                         templates[
@@ -1453,7 +1441,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                         ),
                     ).update(
                         preds=predictions[mask],
-                        target=single_template_batch["labels"].view(-1)[mask],
+                        target=labels.view(-1)[mask],
                     )
 
                     metrics_per_template["em"][templates[0]] = self.generate(
@@ -1492,12 +1480,10 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
     # ==================== HELPERS ====================
 
-    def save_checkpoint(self, curr_epoch: int, real_ckpt: bool = True) -> None:
+    def save_checkpoint(self, epoch: int) -> None:
         """
-        Saves the current model and optimizer state to a checkpoint.
-        Due to a hacky usage of the library we save the in between epoch checkpoints to 100 + max epochs. This makes saving ca. 10 seconds faster
+        Saves the current model and optimizer state to a checkpoint. Saves it based on the global step.
         """
-        epoch = curr_epoch if real_ckpt else self.total_epochs + 100
         self._checkpoint_client.save_checkpoint(
             model=self._model,
             optimizer=self._optimizer,
@@ -1507,17 +1493,13 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 total_epochs=self.total_epochs,
                 max_steps_per_epoch=self.max_steps_per_epoch,
                 dataloader_state_dict=self._dataloader.state_dict(),
+                steps_run=self.global_step,
             ),
             epoch=epoch,
+            dir_prefix="step",
         )
         # After saving the checkpoint, we can safely update the current checkpoint directory
-        self.current_checkpoint_dir = self._output_dir + f"/epoch_{epoch}"
-        # To keep an overview of the fake checkpoints for failed runs we need to save an extra file indicating from which epoch the checkpoint was saved
-        if not real_ckpt:
-            with open(
-                os.path.join(self.current_checkpoint_dir, "checkpoint_info.txt"), "w"
-            ) as f:
-                f.write(f"{curr_epoch}")
+        self.current_checkpoint_dir = self._output_dir + f"/step_{self.global_step}"
 
 
 def get_rank() -> int:

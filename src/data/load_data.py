@@ -1,5 +1,7 @@
+import os
+
 import torch
-from datasets import load_from_disk
+from datasets import concatenate_datasets, load_from_disk
 from print_on_steroids import logger
 from torchdata.stateful_dataloader import StatefulDataLoader
 
@@ -7,7 +9,13 @@ from src.data.sanity_check_classes import (
     validate_single_sample_batch,
     validate_single_template_batches,
 )
-from src.data.utils import get_batch_size, get_data_mode, get_processed_dataset_path
+from src.data.utils import (
+    get_batch_size,
+    get_data_mode,
+    get_processed_dataset_path,
+    get_processed_shard_path,
+    read_shard_info,
+)
 
 
 def get_dataloaders(
@@ -15,11 +23,13 @@ def get_dataloaders(
     dataset_name: str,
     tokenizer_name: str,
     firstn_datasets: int,
+    limit_examples_per_dataset: int,
     run_test: bool,
     train_data_mode: str,
     batch_sizes: dict[str, int],
     sanity_check_dataloading: bool,
-) -> list[StatefulDataLoader | None]:
+    test_on_val_data: bool,
+) -> dict[str, StatefulDataLoader | None]:
     """Function to get the dataloaders for training, validation and testing.
 
     Args:
@@ -31,9 +41,9 @@ def get_dataloaders(
         train_data_mode (str): Data mode for training.
         batch_sizes (dict[str, int]): Batch sizes for train, validation and test.
         sanity_check_dataloading (bool): Whether to perform sanity checks on the dataloaders.
+        test_on_val_data (bool): Whether to use validation data for testing.
     Returns:
-        list[StatefulDataLoader | None]: List containing the train, validation and test dataloaders.
-        If run_test is True, the train and validation dataloaders will be None. Else the test dataloader will be None.
+        dict[str, StatefulDataLoader | None]: Dictionary containing the train, validation and test dataloaders.
 
     Hint: You must first prepare the data using the prepare_data.py script before using this function.
     """
@@ -43,11 +53,15 @@ def get_dataloaders(
         "dataset_name": dataset_name,
         "tokenizer_name": tokenizer_name,
         "firstn_datasets": firstn_datasets,
+        "limit_examples_per_dataset": limit_examples_per_dataset,
     }
 
-    splits = ["test"] if run_test else ["train", "validation"]
+    if not run_test:
+        splits = ["train", "validation"]
+    else:
+        splits = ["validation"] if test_on_val_data else ["test"]
 
-    dataloaders = []
+    dataloaders = {"train": None, "validation": None, "test": None}
 
     for split in splits:
         data_mode = get_data_mode(split, train_data_mode)
@@ -61,28 +75,57 @@ def get_dataloaders(
             }
         )
         collator = _get_collator(data_mode, batch_size, sanity_check_dataloading)
-        dataloaders.append(
-            StatefulDataLoader(
-                dataset=dataset,
-                batch_size=1,
-                collate_fn=collator,
-                drop_last=False,
-            )
+        dataloaders[split] = StatefulDataLoader(
+            dataset=dataset,
+            batch_size=1,
+            collate_fn=collator,
+            drop_last=False,
         )
 
-    return [None, None, dataloaders[0]] if run_test else dataloaders + [None]
+    return dataloaders
 
 
 def _get_dataset(dataset_args: dict) -> None:
     """Function to load the processed dataset from disk."""
+    processed_data_path = get_processed_dataset_path(**dataset_args)
     try:
-        dataset = load_from_disk(get_processed_dataset_path(**dataset_args))
+        dataset = load_from_disk(processed_data_path)
         logger.info("Successfully loaded processed dataset from disk.")
         return dataset
-    except OSError as e:
+    except OSError:
+        sharded_dataset = _try_load_sharded_processed_dataset(processed_data_path)
+        if sharded_dataset is not None:
+            return sharded_dataset
         raise OSError(
-            "Could not load processed dataset! Make sure to prepare it."
-        ) from e
+            "Could not load processed dataset or processed shards! Make sure to prepare it."
+        )
+
+
+def _try_load_sharded_processed_dataset(processed_data_path: str):
+    parent_dir = os.path.dirname(processed_data_path)
+    if not os.path.isdir(parent_dir):
+        raise OSError(
+            f"Expected parent directory for sharded dataset does not exist: {parent_dir}"
+        )
+
+    shard_info = read_shard_info(processed_data_path)
+    if shard_info is None:
+        raise OSError(
+            f"No shard info found for processed dataset at {processed_data_path}. Cannot load sharded dataset. Make sure the dataset is fully tokenized."
+        )
+
+    expected_shard_count = int(shard_info["expected_shard_count"])
+
+    for shard_id in range(expected_shard_count):
+        shard_path = get_processed_shard_path(processed_data_path, shard_id)
+        try:
+            dataset = load_from_disk(shard_path)
+            logger.info(f"Successfully loaded processed shard {shard_id} from disk.")
+        except OSError:
+            raise OSError(
+                f"Could not load processed shard {shard_id} at {shard_path}. Make sure to prepare it."
+            )
+    return concatenate_datasets([dataset for _ in range(expected_shard_count)])
 
 
 def _get_collator(
