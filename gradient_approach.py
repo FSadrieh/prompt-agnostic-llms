@@ -18,12 +18,6 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
         super().__init__(cfg)
         self.set_gradient_aggregation(cfg.gradient_aggregation_type)
 
-        if cfg.train_data_mode != "single_template_batches":
-            raise ValueError(
-                "The 'single_template_batches' mode is must be used with the gradient_approach.py. Please use the loss_approach.py recipe for other modes."
-            )
-        self.train_data_mode = cfg.train_data_mode
-
     def _get_inner_training_loop(self):
         def _inner_train_gradient_approach(
             batch_idx: int,
@@ -84,7 +78,7 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
         Provides the gradient aggregation function with different aggregations based on the gradient_aggregation_type.
         """
 
-        def mean_aggregation(grads_per_template: torch.Tensor):
+        def mean_aggregation(grads_per_template: torch.Tensor) -> torch.Tensor:
             return grads_per_template.mean(dim=0)
 
         if gradient_aggregation_type == "mean":
@@ -94,7 +88,7 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
                 f"Unknown gradient aggregation method: {gradient_aggregation_type}. Supported methods are 'mean'."
             )
 
-        def aggregate(grads_per_template: list[torch.Tensor]):
+        def aggregate(grads_per_template: torch.Tensor):
             return _aggregate(grads_per_template)
 
         self.aggregate = aggregate

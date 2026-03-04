@@ -1,32 +1,6 @@
 import torch
 
 
-def validate_single_sample_batch(
-    batch: dict[str, torch.Tensor | list[str]],
-    batch_size: int,
-):
-    """The idea of a single_sample_batch is to pack all prompts for a sample into a single batch and then pack the batches with as many samples as possible.
-    A valid single sample batch is a dictionary with the following keys:
-    - 'generation_label': a tensor of shape (batch_size, n) with generation labels
-    - 'labels': a tensor of shape (batch_size, n) with labels
-    - 'prompt': a tensor of shape (batch_size, m) with prompts
-    - 'sample_count': a tensor of shape (batch_size,) with sample counts
-    - 'templates': a list of strings with templates
-    - 'tokens': a tensor of shape (batch_size, p) with tokens
-    NOTE: The batch size will vary depending how many samples we can pack into a batch.
-
-    The function checks the following:
-    1. Validate the basic of the single sample batch
-    2. Validate batch lengths
-    3. Validate individual contents of the batch
-    """
-    _validate_basic_batch(
-        batch,
-        batch_size,
-        is_single_sample_batch=True,
-    )
-
-
 def validate_single_template_batches(
     batches: list[dict[str, torch.Tensor | list[str]]],
     batch_size: int,

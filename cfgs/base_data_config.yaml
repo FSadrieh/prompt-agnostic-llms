@@ -12,7 +12,7 @@ project_dir: /sc/projects/sci-aisc/prompt-agnostic-llms
 
 # Only process parts of the datasets
 firstn_datasets: 0
-limit_examples_per_dataset: 8_000 # Set to a positive integer to limit the number of examples per dataset. Only applied after shuffling.
+limit_examples_per_dataset: 0 # Set to a positive integer to limit the number of examples per dataset. Only applied after shuffling.
 # To enable slurm dataset-parallelism for tokenization use the sbatch_tok.slurm. Not tested in combination with firstn_datasets
 tokenize_dataset: null
 only_tokenize_data: False
@@ -22,8 +22,8 @@ seed: 42
 debug: False
 
 # Number of tokenized samples processed per independent batching shard.
-# Must be > 0 and bigger than the bacth size.
-examples_per_shard: 65_536
+# Must be > 0 and bigger than the batch size.
+examples_per_shard: 1_048_576
 # Optional shard id for array execution. Leave null for local/full preprocessing.
 batch_shard_id: null
 
@@ -36,9 +36,3 @@ splits:
   - train
   - validation
   - test
-
-# Select the data mode for training
-# - "single_sample_batch": All templates of a sample are in a batch
-# - "single_template_batches": Each batch contains batches of templates where each batch contains only one template.
-# - "only_single_template": We only train with one template per sample
-train_data_mode: single_sample_batch

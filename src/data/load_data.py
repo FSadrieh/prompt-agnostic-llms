@@ -6,12 +6,10 @@ from print_on_steroids import logger
 from torchdata.stateful_dataloader import StatefulDataLoader
 
 from src.data.sanity_check_classes import (
-    validate_single_sample_batch,
     validate_single_template_batches,
 )
 from src.data.utils import (
     get_batch_size,
-    get_data_mode,
     get_processed_dataset_path,
     get_processed_shard_path,
     read_shard_info,
@@ -25,7 +23,6 @@ def get_dataloaders(
     firstn_datasets: int,
     limit_examples_per_dataset: int,
     run_test: bool,
-    train_data_mode: str,
     batch_sizes: dict[str, int],
     sanity_check_dataloading: bool,
     test_on_val_data: bool,
@@ -38,7 +35,6 @@ def get_dataloaders(
         tokenizer_name (str): Name of the tokenizer used in preprocessing.
         firstn_datasets (int): Number of datasets to use. Set to 0 to use all datasets.
         run_test (bool): Whether to only load the test dataloader.
-        train_data_mode (str): Data mode for training.
         batch_sizes (dict[str, int]): Batch sizes for train, validation and test.
         sanity_check_dataloading (bool): Whether to perform sanity checks on the dataloaders.
         test_on_val_data (bool): Whether to use validation data for testing.
@@ -64,17 +60,15 @@ def get_dataloaders(
     dataloaders = {"train": None, "validation": None, "test": None}
 
     for split in splits:
-        data_mode = get_data_mode(split, train_data_mode)
         batch_size = get_batch_size(split, batch_sizes)
         dataset = _get_dataset(
             {
                 **dataset_args,
                 "split": split,
-                "data_mode": data_mode,
                 "batch_size": batch_size,
             }
         )
-        collator = _get_collator(data_mode, batch_size, sanity_check_dataloading)
+        collator = _get_collator(batch_size, sanity_check_dataloading)
         dataloaders[split] = StatefulDataLoader(
             dataset=dataset,
             batch_size=1,
@@ -129,12 +123,9 @@ def _try_load_sharded_processed_dataset(processed_data_path: str):
 
 
 def _get_collator(
-    data_mode: str,
     batch_size: int,
     sanity_check_dataloading: bool,
 ):
-    """Function to get the collator function for the dataloader based on the data mode."""
-
     def _collate(
         batch: dict[str, list[list[int | str]]],
     ) -> dict[str, torch.Tensor | list[str]]:
@@ -146,16 +137,7 @@ def _get_collator(
         collated_batch["templates"] = templates
         return collated_batch
 
-    def collate_for_single_sample_batch(
-        examples: list[dict[str, dict[str, list[list[int | str]]]]],
-    ) -> dict[str, torch.Tensor | list[str]]:
-        """Collate function for single sample batch data mode. Packs all samples into one batch."""
-        batch = _collate(examples[0]["batches"])
-        if sanity_check_dataloading:
-            validate_single_sample_batch(batch, batch_size)
-        return batch
-
-    def collate_for_single_template_batches(
+    def collate(
         examples: tuple[dict[str, list[dict[str, list[list[int | str]]]]]],
     ) -> list[dict[str, torch.Tensor | str]]:
         """Collate function for single template batches data mode. Returns a list of batches, one per template."""
@@ -166,8 +148,4 @@ def _get_collator(
             validate_single_template_batches(collated_batch, batch_size)
         return collated_batch
 
-    return (
-        collate_for_single_sample_batch
-        if data_mode == "single_sample_batch"
-        else collate_for_single_template_batches
-    )
+    return collate

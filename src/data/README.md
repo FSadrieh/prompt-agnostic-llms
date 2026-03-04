@@ -35,12 +35,9 @@ data/
 
 ### Stage 3: Batching (`batch_data.py`)
 - Groups tokenized samples into batches
-- Supports multiple data modes:
-  - `single_sample_batch`: One sample per batch
-  - `single_template_batches`: Samples from same template grouped together
 - Looking at our merged dataset level
-- Saves final processed datasets to `data/<dataset_name>/<tokenizer_name>/<data_mode>/<split>_<batch_size>_<firstn_datasets>`
-- For Slurm-array batching, each shard is saved independently as `data/<dataset_name>/<tokenizer_name>/<data_mode>/<split>_<batch_size>_<firstn_datasets>_<shard_id>`
+- Saves final processed datasets to `data/<dataset_name>/<tokenizer_name>/<split>_<batch_size>_<firstn_datasets>_<limit_examples_per_dataset>`
+- For Slurm-array batching, each shard is saved independently as `data/<dataset_name>/<tokenizer_name>/<split>_<batch_size>_<firstn_datasets>_<limit_examples_per_dataset>_<shard_id>`
 
 ## Modules
 

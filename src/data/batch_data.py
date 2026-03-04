@@ -22,28 +22,22 @@ class Batcher:
         self,
         tokenized_dataset: Dataset,
         batch_size: int,
-        data_mode: str,
         is_training: bool,
     ) -> Dataset:
         dataset = tokenized_dataset.map(
-            make_preprocess_function(
-                batch_size, self.tokenizer, data_mode, is_training, self.pad_token_id
-            ),
+            make_preprocess_function(self.tokenizer, is_training, self.pad_token_id),
             batched=True,
-            batch_size=batch_size,
+            batch_size=batch_size,  # Keep it this way to only need to flush once
             remove_columns=tokenized_dataset.column_names,
             num_proc=self.preprocessing_workers,
             desc="Batching dataset",
         )
-        if data_mode == "single_template_batches":
-            dataset = dataset.shuffle(seed=self.seed)
+        dataset = dataset.shuffle(seed=self.seed)
         return dataset
 
 
 def make_preprocess_function(
-    batch_size: int,
     tokenizer: PreTrainedTokenizerFast,
-    data_mode: str,
     is_training: bool,
     pad_token_id: int,
 ):
@@ -77,7 +71,8 @@ def make_preprocess_function(
         example_tokens: list[int], example_prompt: list[int]
     ) -> tuple[torch.tensor, torch.tensor]:
         """Makes the label and generation label.
-        Both labels only cover the assistant response and the eot token. For the training label we need to set the rest to -100."""
+        Both labels only cover the assistant response and the eot token. For the training label we need to set the rest to -100.
+        """
         generation_label = example_tokens[len(example_prompt) : -1]
         # We alo need to shift the labels one to the left, because the model needs to predict the next token. Therefore we add a -100 at the end of the label.
         # The 2 is for the eos token and for the left shift
@@ -121,80 +116,7 @@ def make_preprocess_function(
 
         return batch
 
-    def single_sample_batch_preprocess_function(examples):
-        """
-        single_sample_batch
-        Goal: Keep all paraphrasings of one sample together in the same batch.
-        The input examples are lists of the tokens, prompts and templates for each sample (That means each sample gets one list with all examples for this sample).
-        The goal for single_sample_batch preprocessing is to ensure that in each batch we have all examples for a given sample.
-        We do this by greedily filling the batch until the next sample would not fit.
-        Mixing datasets in a batch is ensured, by having the examples shuffled, prior to this function.
-
-        only_single_template
-        Goal: Only keep one template per sample and put it in a batch. This is used to analyze the effect of training with only one template per sample.
-
-        Both data modes use this function.
-        """
-        batches = []
-        single_sample_batch = {
-            "tokens": [],
-            "labels": [],
-            "prompt": [],
-            "generation_label": [],
-            "templates": [],
-            "sample_count": [],
-        }
-
-        for sample_tokens, sample_prompt, sample_templates in zip(
-            examples["tokens"],
-            examples["prompt"],
-            examples["templates"],
-        ):
-            if data_mode == "only_single_template":
-                sample_tokens = [sample_tokens[0]]
-                sample_prompt = [sample_prompt[0]]
-                sample_templates = [sample_templates[0]]
-
-            # If we have more examples for a give input than micro batch size we can not leave them in one batch
-            if len(sample_tokens) > batch_size:
-                raise ValueError(
-                    f"Examples per sample {len(sample_tokens)} is greater than micro batch size {batch_size}."
-                )
-
-            # If the examples of the next sample would not fit in the batch we create a new batch
-            # Note: Sample tokens is a list of all examples for this one sample so taking the length we identify how many templates are there
-            if len(single_sample_batch["tokens"]) + len(sample_tokens) > batch_size:
-                batches.append(_flush_batch(single_sample_batch))
-                # Reset everything for the next batch
-                single_sample_batch = {
-                    "tokens": [],
-                    "labels": [],
-                    "prompt": [],
-                    "generation_label": [],
-                    "templates": [],
-                    "sample_count": [],
-                }
-
-            for example_tokens, example_prompt in zip(sample_tokens, sample_prompt):
-                single_sample_batch["tokens"].append(torch.tensor(example_tokens))
-                label, generation_label = _make_labels(example_tokens, example_prompt)
-                single_sample_batch["labels"].append(label)
-
-                if not is_training:
-                    single_sample_batch["prompt"].append(torch.tensor(example_prompt))
-                    single_sample_batch["generation_label"].append(generation_label)
-
-            # For each samples we append how many examples it has
-            single_sample_batch["sample_count"].append(len(sample_tokens))
-            single_sample_batch["templates"].extend(sample_templates)
-
-        # If we have examples left flush them to one last batch
-        if single_sample_batch["tokens"]:
-            batches.append(_flush_batch(single_sample_batch))
-
-        return {"batches": batches}
-
-    def single_template_batches_preprocess_function(examples):
+    def preprocess_function(examples):
         """
         Goal: Keep all examples of one template together, and organize batches so that all templates of a dataset appear within one optimizer step across multiple gradient-accumulation steps.
 
@@ -208,9 +130,16 @@ def make_preprocess_function(
         The single template batches ensures 1 and 2. To ensure 3 we shuffle the single template batches afterwards and need to set gradient accumulation steps to > 1.
         """
         # batches is a list of all single template batches
-        batches = []
-        single_template_batches = None
-        current_batch_size = 0
+        single_template_batches = {
+            template_name: {
+                "tokens": [],
+                "labels": [],
+                "prompt": [],
+                "generation_label": [],
+            }
+            for template_name in examples["templates"][0]
+        }
+
         # We go through all examples. Each examples is a list of the same input with different templates
         # We now want to put all examples of the same template in the same batch
         for sample_tokens, sample_prompt, sample_templates in zip(
@@ -218,37 +147,6 @@ def make_preprocess_function(
             examples["prompt"],
             examples["templates"],
         ):
-            # If the batch is full we flush it. On dataset borders it does not need to be full
-            if current_batch_size >= batch_size:
-                # We append a list of template_batches to the batches
-                # Each batch in the template_batches has one template
-                template_batches = []
-                for (
-                    template_name,
-                    single_template_batch,
-                ) in single_template_batches.items():
-                    single_template_batch["templates"] = [template_name] * len(
-                        single_template_batch["tokens"]
-                    )
-                    template_batches.append(_flush_batch(single_template_batch))
-                batches.append(template_batches)
-
-                # Reset the single template batch for the next sample
-                current_batch_size = 0
-                single_template_batches = None
-
-            if not single_template_batches:
-                # We know now we are at the start of a new batch so we reset the single_template_batches
-                single_template_batches = {
-                    template_name: {
-                        "tokens": [],
-                        "labels": [],
-                        "prompt": [],
-                        "generation_label": [],
-                    }
-                    for template_name in sample_templates
-                }
-
             # We put each template in its own batch
             for example_tokens, example_prompt, example_template in zip(
                 sample_tokens, sample_prompt, sample_templates
@@ -270,26 +168,17 @@ def make_preprocess_function(
                         ].append(generation_label)
                 except KeyError:
                     # We make sure each batch has only one dataset. Thus we throw away the first examples of the next dataset and create a smaller batch
+                    # We could also flush both batches but would be more work and more small batches
                     pass
 
-            current_batch_size += 1
+        # Flush the batch
+        template_batches = []
+        for template_name, single_template_batch in single_template_batches.items():
+            single_template_batch["templates"] = [template_name] * len(
+                single_template_batch["tokens"]
+            )
+            template_batches.append(_flush_batch(single_template_batch))
 
-        # If we have examples left flush them to one last batch
-        if single_template_batches and current_batch_size > 0:
-            template_batches = []
-            for template_name, single_template_batch in single_template_batches.items():
-                single_template_batch["templates"] = [template_name] * len(
-                    single_template_batch["tokens"]
-                )
-                template_batches.append(_flush_batch(single_template_batch))
-            batches.append(template_batches)
+        return {"batches": template_batches}
 
-        return {"batches": batches}
-
-    if data_mode in ["single_sample_batch", "only_single_template"]:
-        return single_sample_batch_preprocess_function
-    if data_mode == "single_template_batches":
-        return single_template_batches_preprocess_function
-    raise ValueError(
-        f"Unknown data mode {data_mode}. Please use 'single_sample_batch' or 'single_template_batches'."
-    )
+    return preprocess_function

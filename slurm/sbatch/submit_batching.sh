@@ -20,18 +20,15 @@ get_yaml_value() {
 DATASET_NAME=$(get_yaml_value "dataset_name")
 
 if [ "$SPLIT" = "train" ]; then
-    DATA_MODE=$(get_yaml_value "train_data_mode")
     BATCH_SIZE=$(get_yaml_value "train_batch_size")
 elif [ "$SPLIT" = "validation" ]; then
-    DATA_MODE="single_template_batches"
     BATCH_SIZE=$(get_yaml_value "batch_size_val")
 else
-    DATA_MODE="single_template_batches"
     BATCH_SIZE=$(get_yaml_value "batch_size_test")
 fi
 
 # Paths
-TODO_FILE="unprepared_datasets/${DATASET_NAME}_${MODEL_NAME}_${SPLIT}_${DATA_MODE}_${BATCH_SIZE}_shards.txt"
+TODO_FILE="unprepared_datasets/${DATASET_NAME}_${MODEL_NAME}_${SPLIT}_${BATCH_SIZE}_shards.txt"
 
 echo "Checking for shard todo file: $TODO_FILE"
 
