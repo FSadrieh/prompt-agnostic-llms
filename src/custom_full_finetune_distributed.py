@@ -516,7 +516,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             cfg.dataset.get("firstn_datasets", None),
             cfg.dataset.get("limit_examples_per_dataset", None),
             cfg.run_test,
-            self.train_data_mode,
             batch_sizes,
             cfg.get("sanity_check_dataloading", False),
             self.test_on_val_data,

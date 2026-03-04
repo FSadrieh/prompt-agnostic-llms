@@ -37,7 +37,6 @@ class DataPreparer:
         if cfg.debug:
             wait_for_debugger(True)
 
-        self.train_data_mode = cfg.train_data_mode
         self.batch_sizes = {
             "train": cfg.train_batch_size,
             "validation": cfg.batch_size_val,
@@ -95,12 +94,10 @@ class DataPreparer:
         (
             processed_data_path,
             tokenized_data_dir,
-            data_mode,
             batch_size,
         ) = get_datapaths(
             self.dataset_name,
             split,
-            self.train_data_mode,
             self.batch_sizes,
             self.data_location,
             self.tokenizer_name,
@@ -112,9 +109,7 @@ class DataPreparer:
             return
 
         # 2. We need get the tokenized data, therefore we need to go down to the dataset level
-        tokenized_dataset = self.tokenize_individual_datasets(
-            split, data_mode, tokenized_data_dir
-        )
+        tokenized_dataset = self.tokenize_individual_datasets(split, tokenized_data_dir)
         tokenized_len = len(tokenized_dataset)
         expected_shards = math.ceil(tokenized_len / self.examples_per_shard)
 
@@ -149,7 +144,7 @@ class DataPreparer:
             )
             sharded_dataset = tokenized_dataset.select(range(start_idx, end_idx))
             dataset = self.batcher.batch_data(
-                sharded_dataset, batch_size, data_mode, split == "train"
+                sharded_dataset, batch_size, split == "train"
             )
 
             shard_path = get_processed_shard_path(
@@ -162,14 +157,14 @@ class DataPreparer:
                 f"Saved shard {shard_id} dataset for split={split} to {shard_path}"
             )
             return
-        else:
-            logger.info(
-                "Running non-sharded batching path. "
-                f"With examples_per_shard={self.examples_per_shard}, this split would have {expected_shards} shards in Slurm array mode."
-            )
-            dataset = self.batcher.batch_data(
-                tokenized_dataset, batch_size, data_mode, split == "train"
-            )
+
+        logger.info(
+            "Running non-sharded batching path. "
+            f"With examples_per_shard={self.examples_per_shard}, this split would have {expected_shards} shards in Slurm array mode."
+        )
+        dataset = self.batcher.batch_data(
+            tokenized_dataset, batch_size, split == "train"
+        )
 
         # 5. Save the processed dataset
         dataset.save_to_disk(processed_data_path, num_proc=self.preprocessing_workers)
@@ -177,7 +172,7 @@ class DataPreparer:
         logger.info(f"Saved {split} dataset to {processed_data_path}")
 
     def tokenize_individual_datasets(
-        self, split: str, data_mode: str, tokenized_data_dir
+        self, split: str, tokenized_data_dir
     ) -> Dataset | None:
         """Handles individual datasets by tokenizing and saving them to disk."""
         dataset_list = []
@@ -225,8 +220,6 @@ class DataPreparer:
         # We merge all datasets and shuffle them
         full_dataset = concatenate_datasets(dataset_list)
         del dataset_list
-        if data_mode in ["single_sample_batch", "only_single_template"]:
-            full_dataset = full_dataset.shuffle(seed=self.seed)
 
         return full_dataset
 

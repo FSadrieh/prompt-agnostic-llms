@@ -5,12 +5,12 @@
 #SBATCH --partition=aisc-batch
 #SBATCH --account=aisc
 #SBATCH --qos=aisc
-#SBATCH --exclude=ga03
+#SBATCH --exclude=ga03,gx17v1,gx15v1
 #SBATCH --nodes=1
 #SBATCH --gpus=4
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=64G
-#SBATCH --time=01:00:00               # Maximum runtime (D-HH:MM:SS)
+#SBATCH --time=04:00:00               # Maximum runtime (D-HH:MM:SS)
 #SBATCH --mail-type=END
 #SBATCH --mail-user=frederic.sadrieh@student.hpi.uni-potsdam.de
 
@@ -37,4 +37,4 @@ source ~/.bash_profile
 
 conda activate tune
 
-tune run --nnodes 1 --nproc-per-node 4 loss_approach.py --config cfgs/base_config.yaml model_name="${MODEL_NAME}" run_name="${RUN_NAME}" run_test=1 eval_batches=0
+tune run --nnodes 1 --nproc-per-node 4 gradient_approach.py --config cfgs/base_config.yaml model_name="${MODEL_NAME}" run_name="${RUN_NAME}" run_test=1 eval_batches=0

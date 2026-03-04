@@ -10,20 +10,18 @@ from print_on_steroids import logger
 def get_datapaths(
     dataset_name: str,
     split: str,
-    train_data_mode: str,
     batch_sizes: dict[str, int],
     data_location: str,
     tokenizer_name: str,
     firstn_datasets: int,
     limit_examples_per_dataset: int,
-) -> tuple[str, str, str, int]:
+) -> tuple[str, str, int]:
     """
     Generates the datapaths for the dataset. Note we are looking at our merge of multiple hf datasets here
 
     Input:
         - dataset_name: The name of the dataset
         - split: The split for which to get the datapaths (train, validation, test)
-        - train_data_mode: The mode for the training data (single_template_batches, single_sample_batches)
         - batch_sizes: A dictionary containing the batch sizes for each split
         - data_location: The base location for data
         - tokenizer_name: The name of the tokenizer used
@@ -33,16 +31,13 @@ def get_datapaths(
     Output:
         - processed_data_path: The path to the final processed dataset for the given split
         - tokenized_data_dir: The directory where the individual tokenized datasets are stored after tokenization
-        - data_mode: The data mode for the given split (single_template_batches for validation and test, train_data_mode for train)
         - batch_size: The batch size for the given split
     """
-    data_mode = get_data_mode(split, train_data_mode)
     batch_size = get_batch_size(split, batch_sizes)
     processed_data_path = get_processed_dataset_path(
         data_location,
         dataset_name,
         tokenizer_name,
-        data_mode,
         split,
         batch_size,
         firstn_datasets,
@@ -59,7 +54,6 @@ def get_datapaths(
     return (
         processed_data_path,
         tokenized_data_dir,
-        data_mode,
         batch_size,
     )
 
@@ -88,19 +82,17 @@ def get_processed_dataset_path(
     data_location: str,
     dataset_name: str,
     tokenizer_name: str,
-    data_mode: str,
     split: str,
     batch_size: int,
     firstn_datasets: int,
     limit_examples_per_dataset: int,
 ) -> str:
     """Returns the path for the final processed dataset.
-    It follows the structure: data/<dataset_name>/<tokenizer_name>/<data_mode>/<split>_<batch_size>_<firstn_datasets>"""
+    It follows the structure: data/<dataset_name>/<tokenizer_name>/<split>_<batch_size>_<firstn_datasets>"""
     return os.path.join(
         data_location,
         dataset_name,
         tokenizer_name,
-        data_mode,
         f"{split}_{batch_size}_{firstn_datasets}_{limit_examples_per_dataset}",
     )
 
@@ -163,12 +155,6 @@ def get_batch_size(split: str, batch_sizes: dict[str, int]) -> int:
     elif split == "validation":
         return batch_sizes["validation"]
     return batch_sizes["test"]
-
-
-def get_data_mode(split: str, train_data_mode: str) -> str:
-    # To keep the validation comparable we always use single template batches for validation and testing
-    eval_data_mode = "single_template_batches"
-    return train_data_mode if split == "train" else eval_data_mode
 
 
 def log_done(dataset_path: str):

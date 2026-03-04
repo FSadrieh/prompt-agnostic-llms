@@ -12,14 +12,9 @@ run_name: null
 project_dir: /sc/projects/sci-aisc/prompt-agnostic-llms
 
 # Dataset and Sampler
-# Select the data mode for training
-# - "single_sample_batch": All templates of a sample are in a batch
-# - "single_template_batches": Each batch contains batches of templates where each batch contains only one template.
-# - "only_single_template": We only train with one template per sample
-train_data_mode: single_sample_batch # single_sample_batch, single_template_batches, only_single_template
 dataset:
   firstn_datasets: 0
-  limit_examples_per_dataset: 0 # Set to a positive integer to limit the number of examples per dataset. Only applied after shuffling.
+  limit_examples_per_dataset: 8_000 # Set to a positive integer to limit the number of examples per dataset. Only applied after shuffling.
   name: full
 seed: 42
 batch_size: 16
@@ -55,8 +50,7 @@ loss:
 epochs: 10
 max_steps_per_epoch: null
 gradient_accumulation_steps: 4  # Use to increase effective batch size
-loss_type: default # Only used for train_data_mode == single_sample_batch
-gradient_aggregation_type: mean  # only used if data_mode: single_template_batches
+gradient_aggregation_type: mean
 evaluate_gradients_in_val: True  # If True, computes gradients in validation and logs them.
 # Environment
 device: cuda
@@ -66,7 +60,7 @@ dtype: bf16
 enable_activation_checkpointing: True  # True reduces memory
 enable_activation_offloading: False  # True reduces memory
 clip_grad_norm: null
-compile: True  # torch.compile the model + loss, True increases speed + decreases memory
+compile: False  # torch.compile the model + loss, True increases speed + decreases memory
 
 
 # Logging
