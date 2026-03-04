@@ -88,7 +88,7 @@ def get_processed_dataset_path(
     limit_examples_per_dataset: int,
 ) -> str:
     """Returns the path for the final processed dataset.
-    It follows the structure: data/<dataset_name>/<tokenizer_name>/<split>_<batch_size>_<firstn_datasets>"""
+    It follows the structure: data/<dataset_name>/<tokenizer_name>/<split>_<batch_size>_<firstn_datasets>_<limit_examples_per_dataset>"""
     return os.path.join(
         data_location,
         dataset_name,

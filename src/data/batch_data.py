@@ -168,6 +168,7 @@ def make_preprocess_function(
                         ].append(generation_label)
                 except KeyError:
                     # We make sure each batch has only one dataset. Thus we throw away the first examples of the next dataset and create a smaller batch
+                    # We could also flush both batches but would be more work and more small batches
                     pass
 
         # Flush the batch

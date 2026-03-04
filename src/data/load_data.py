@@ -126,8 +126,6 @@ def _get_collator(
     batch_size: int,
     sanity_check_dataloading: bool,
 ):
-    """Function to get the collator function for the dataloader based on the data mode."""
-
     def _collate(
         batch: dict[str, list[list[int | str]]],
     ) -> dict[str, torch.Tensor | list[str]]:
