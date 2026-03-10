@@ -21,19 +21,28 @@ def prepare(
     hf_split: str,
     is_old_dataset: bool,
     batch_size: int,
+    template_mode: str,
 ) -> Dataset:
     individual_dataset_paths = get_individual_dataset_paths(
-        data_location, hf_dataset_id, subset, hf_split, tokenizer_name, batch_size
-    )
-
-    dataset, templates, already_batched, already_tokenized = get_dataset(
-        individual_dataset_paths,
+        data_location,
         hf_dataset_id,
         subset,
         hf_split,
-        is_old_dataset,
+        tokenizer_name,
+        batch_size,
+        template_mode,
     )
-    if dataset is None or templates is None:
+
+    dataset, templates, majority_template_count, already_batched, already_tokenized = (
+        get_dataset(
+            individual_dataset_paths,
+            hf_dataset_id,
+            subset,
+            hf_split,
+            is_old_dataset,
+        )
+    )
+    if not (dataset and templates and majority_template_count):
         raise ValueError(
             f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}."
         )
@@ -64,6 +73,8 @@ def prepare(
         individual_dataset_paths["batched"],
         batch_size,
         is_training,
+        majority_template_count,
+        template_mode,
     )
     write_properties(
         "batched",
@@ -102,6 +113,7 @@ def run(cfg: DictConfig) -> None:
         cfg.hf_split,
         cfg.is_old_dataset,
         cfg.batch_size,
+        cfg.template_mode,
     )
 
 

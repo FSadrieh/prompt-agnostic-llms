@@ -14,6 +14,7 @@ def get_individual_dataset_paths(
     split: str,
     tokenizer_name: str,
     batch_size: int,
+    template_mode: str,
 ) -> dict[str, str]:
     dataset_folder = os.path.join(
         data_location,
@@ -26,7 +27,7 @@ def get_individual_dataset_paths(
         "raw": os.path.join(dataset_folder, "raw"),
         "tokenized": os.path.join(dataset_folder, "tokenized", tokenizer_name),
         "batched": os.path.join(
-            dataset_folder, "batched", tokenizer_name, str(batch_size)
+            dataset_folder, "batched", tokenizer_name, str(batch_size), template_mode
         ),
         "dataset_properties": os.path.join(dataset_folder, "dataset_properties.json"),
     }
@@ -38,16 +39,13 @@ def get_processed_dataset_path(
     tokenizer_name: str,
     split: str,
     batch_size: int,
-    firstn_datasets: int,
-    limit_batches_per_dataset: int,
 ) -> str:
     """Returns the path for the final processed dataset.
-    It follows the structure: data/<dataset_name>/<tokenizer_name>/<split>_<batch_size>_<firstn_datasets>_<limit_batches_per_dataset>"""
+    It follows the structure: data/<dataset_name>/<tokenizer_name>_<split>_<batch_size>"""
     return os.path.join(
         data_location,
         dataset_name,
-        tokenizer_name,
-        f"{split}_{batch_size}_{firstn_datasets}_{limit_batches_per_dataset}",
+        f"{tokenizer_name}_{split}_{batch_size}",
     )
 
 

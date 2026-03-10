@@ -15,7 +15,9 @@ def get_dataset(
     subset: str | None,
     hf_split: str,
     is_old_dataset: bool,
-) -> tuple[Dataset | None, TemplateCollection | None, bool, bool]:
+) -> tuple[
+    Dataset | None, list[tuple[str, TemplateCollection]] | None, int | None, bool, bool
+]:
     """
     Try to load a dataset first from batched then tokenized cache, then from raw dataset cache,
     and finally download from the hub. For old datasets, loading from the hub may
@@ -28,7 +30,8 @@ def get_dataset(
         is_old_dataset (bool): Whether to load the dataset with the old version of datasets.
     Returns:
         dataset (Dataset | None): The loaded dataset. Can be already tokenized or raw, depending on what is available.
-        templates (TemplateCollection | None): The templates for the dataset. Only returned if the dataset was not already tokenized, otherwise None.
+        templates ( list[tuple[str, TemplateCollection]] | None): The templates for the dataset (majority templates first). Only returned if the dataset was not already tokenized, otherwise None.
+        majority_template_count ( int | None): The number of majority templates. Only returned if the dataset was not already tokenized, otherwise None.
         already_batched (bool): Whether the loaded dataset was already batched.
         already_tokenized (bool): Whether the loaded dataset was already tokenized.
     """
@@ -41,7 +44,7 @@ def get_dataset(
         assert batched_dataset, (
             f"Corrupted batched dataset at {individual_dataset_paths['batched']}. It has a DONE-marker but failed to load."
         )
-        return batched_dataset, None, True, True
+        return batched_dataset, None, None, True, True
 
     # Step 2: Try to load tokenized dataset from disk
     if check_done(individual_dataset_paths["tokenized"]):
@@ -53,7 +56,7 @@ def get_dataset(
         assert tokenized_dataset, (
             f"Corrupted tokenized dataset at {individual_dataset_paths['tokenized']}. It has a DONE-marker but failed to load."
         )
-        return tokenized_dataset, None, False, True
+        return tokenized_dataset, None, None, False, True
 
     # Step 2: Try to load raw dataset from centralized cache
     raw_dataset_path = individual_dataset_paths["raw"]
@@ -69,9 +72,11 @@ def get_dataset(
         )
         try:
             with open(templates_path, "rb") as f:
-                majority_templates = pickle.load(f)
+                template_info = pickle.load(f)
+                templates = template_info["templates"]
+                majority_template_count = template_info["majority_template_count"]
             logger.info(f"Loaded raw {hf_dataset_id} and templates from cache.")
-            return raw_dataset, majority_templates, False, False
+            return raw_dataset, templates, majority_template_count, False, False
         except Exception as e:
             logger.info(f"Failed to load templates from cache: {e}")
 
@@ -79,20 +84,20 @@ def get_dataset(
 
     # Step 3: Download from the hub
     if hf_dataset_id == "story_cloze":
-        dataset = _handle_story_cloze(hf_split)
+        raw_dataset = _handle_story_cloze(hf_split)
     else:
         try:
-            dataset = load_dataset(hf_dataset_id, subset, split=hf_split)
+            raw_dataset = load_dataset(hf_dataset_id, subset, split=hf_split)
         except Exception as e:
             if is_old_dataset:
-                dataset = _load_old_dataset(hf_dataset_id, subset, hf_split)
+                raw_dataset = _load_old_dataset(hf_dataset_id, subset, hf_split)
             else:
                 # If we do not have an old dataset then there is a real error in the first load attempt
                 raise e
     logger.info(f"Downloaded {hf_dataset_id} dataset from the hub.")
 
     os.makedirs(raw_dataset_path, exist_ok=True)
-    dataset.save_to_disk(raw_dataset_path)
+    raw_dataset.save_to_disk(raw_dataset_path)
     log_done(raw_dataset_path)
     logger.info(
         f"Saved raw {hf_dataset_id} dataset to centralized cache at {raw_dataset_path}."
@@ -104,18 +109,26 @@ def get_dataset(
         if not subset
         else DatasetTemplates(f"{hf_dataset_id}/{subset}")
     )
-    majority_templates = _find_majority_label(dataset, templates, hf_dataset_id)
-    if len(majority_templates) < 2:
+    templates, majority_template_count = _find_majority_label(
+        raw_dataset, templates, hf_dataset_id
+    )
+    if majority_template_count < 2:
         logger.warning(
-            f"Only {len(majority_templates)} templates found for dataset {hf_dataset_id}. Skipping dataset."
+            f"Only {majority_template_count} templates found for dataset {hf_dataset_id}. Skipping dataset."
         )
-        return None, None, False, False
+        return None, None, None, False, False
 
     with open(templates_path, "wb") as f:
-        pickle.dump(majority_templates, f)
+        pickle.dump(
+            {
+                "templates": templates,
+                "majority_template_count": majority_template_count,
+            },
+            f,
+        )
     logger.info(f"Saved templates for {hf_dataset_id} to {templates_path}.")
 
-    return dataset, majority_templates, False, False
+    return raw_dataset, templates, majority_template_count, False, False
 
 
 def _load_old_dataset(hf_dataset_id: str, subset: str | None, hf_split: str) -> Dataset:
@@ -169,9 +182,10 @@ def _handle_story_cloze(hf_split: str) -> Dataset:
 
 def _find_majority_label(
     dataset: Dataset, templates: TemplateCollection, hf_dataset_id: str
-) -> list[tuple[str, TemplateCollection]]:
+) -> tuple[list[tuple[str, TemplateCollection]], int]:
     """Finds the templates that expects the majority label for a given sample. We check the first 100 samples.
-    We work with the assumption that if the labels are the same for the first 100 samples they are the same for all samples
+    We work with the assumption that if the labels are the same for the first 100 samples they are the same for all samples.
+    We return a sorted list of ALL templates where the first k are the majority templates and the rest are the others. We also return k.
     """
     samples = dataset.select(range(min(100, len(dataset))))
     majority_templates = list(templates.templates.items())
@@ -204,4 +218,9 @@ def _find_majority_label(
     logger.info(
         f'A majority template gives: "{majority_example[0]}" -> "{majority_example[1]}"'
     )
-    return majority_templates
+    other_templates = [
+        template
+        for template in templates.templates.items()
+        if template not in majority_templates
+    ]
+    return majority_templates + other_templates, len(majority_templates)

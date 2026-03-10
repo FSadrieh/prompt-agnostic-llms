@@ -13,8 +13,6 @@ def get_dataloaders(
     data_location: str,
     dataset_name: str,
     tokenizer_name: str,
-    firstn_datasets: int,
-    limit_examples_per_dataset: int,
     run_test: bool,
     batch_sizes: dict[str, int],
     sanity_check_dataloading: bool,
@@ -41,8 +39,6 @@ def get_dataloaders(
         "data_location": data_location,
         "dataset_name": dataset_name,
         "tokenizer_name": tokenizer_name,
-        "firstn_datasets": firstn_datasets,
-        "limit_examples_per_dataset": limit_examples_per_dataset,
     }
 
     if not run_test:

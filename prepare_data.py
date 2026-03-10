@@ -49,11 +49,13 @@ class DataPreparer:
         self.dataset_name = cfg.dataset_name
         self.model_name = cfg.model_name
         self.data_location = os.path.join(cfg.project_dir, "data")
+        # TODO: Filter options firstn_datasets and limit_batches_per_dataset are currently not implemented.
         self.firstn_datasets = cfg.firstn_datasets
         self.launch_sbatch = cfg.launch_sbatch
         self.preprocessing_workers = cfg.preprocessing_workers
         self.seed = cfg.seed
         self.limit_batches_per_dataset = cfg.limit_batches_per_dataset
+        self.template_mode = cfg.template_mode
 
         # Specify only_get_status to only get a overview of the individual dataset status
         self.only_get_status = cfg.get("only_get_status", False)
@@ -81,16 +83,16 @@ class DataPreparer:
             self.tokenizer_name,
             split,
             self.batch_sizes[split],
-            self.firstn_datasets,
-            self.limit_batches_per_dataset,
         )
 
         # Check if the data is already processed
         if try_to_load_dataset(processed_data_path, split, "Processed") is not None:
+            logger.info(
+                f"Processed dataset for split={split} already exists. Skipping preparation."
+            )
             return
 
         # Prepare the individual datasets
-        # TODO: We have not implemented any limit_batches_per_dataset or other filtering
         prepared_dataset = self.prepare_individual_datasets(split)
 
         if self.only_get_status:
@@ -133,16 +135,17 @@ class DataPreparer:
         ):
             dataset_list.append(
                 prepare(
-                    self.tokenize_helper,
-                    self.batcher,
-                    self.data_location,
-                    hf_dataset_id,
-                    self.tokenizer_name,
-                    bool(split == "train"),
-                    subset,
-                    hf_split,
-                    is_old_dataset,
-                    self.batch_sizes[split],
+                    tokenizer_helper=self.tokenize_helper,
+                    batcher=self.batcher,
+                    data_location=self.data_location,
+                    hf_dataset_id=hf_dataset_id,
+                    tokenizer_name=self.tokenizer_name,
+                    is_training=bool(split == "train"),
+                    subset=subset,
+                    hf_split=hf_split,
+                    is_old_dataset=is_old_dataset,
+                    batch_size=self.batch_sizes[split],
+                    template_mode=self.template_mode,
                 )
             )
 
@@ -166,6 +169,7 @@ class DataPreparer:
                 hf_split,
                 self.tokenizer_name,
                 self.batch_sizes[split],
+                self.template_mode,
             )["batched"]
             if not check_done(batched_dataset_path):
                 unfinished_datasets.append(
@@ -211,7 +215,8 @@ class DataPreparer:
             "is_old_dataset=$IS_OLD_DATASET "
             f"batch_size={batch_size} "
             f"preprocessing_workers={self.preprocessing_workers} "
-            f"seed={self.seed}"
+            f"seed={self.seed} "
+            f"template_mode={self.template_mode}"
         )
 
         cmd = [
