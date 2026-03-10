@@ -1,7 +1,7 @@
 #!/bin/bash
-#SBATCH --job-name=Preprocess_%x
-#SBATCH --output=slurm/output/preprocess_%x.txt
-#SBATCH --error=slurm/error/preprocess_%x.txt
+#SBATCH --job-name=Preprocess
+#SBATCH --output=slurm/output/preprocess.txt
+#SBATCH --error=slurm/error/preprocess.txt
 #SBATCH --partition=cpu-batch
 #SBATCH --account=sci-demelo
 #SBATCH --exclude=ga03

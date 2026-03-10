@@ -17,7 +17,8 @@ limit_examples_per_dataset: 0 # Set to a positive integer to limit the number of
 tokenize_dataset: null
 only_tokenize_data: False
 
-preprocessing_workers: 64
+launch_sbatch: True # Whether to use a slurm array for the construction. Much faster!
+preprocessing_workers: 128
 seed: 42
 debug: False
 
