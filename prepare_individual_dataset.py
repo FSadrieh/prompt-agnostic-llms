@@ -1,6 +1,7 @@
 from print_on_steroids import logger
 from torchtune import config
 from omegaconf import DictConfig
+from datasets import Dataset
 
 from src.data.download_data import get_dataset
 from src.data.utils import get_individual_dataset_paths, log_done
@@ -15,12 +16,12 @@ def prepare(
     data_location: str,
     hf_dataset_id: str,
     tokenizer_name: str,
-    is_training: str,
+    is_training: bool,
     subset: str | None,
     hf_split: str,
     is_old_dataset: bool,
     batch_size: int,
-) -> None:
+) -> Dataset:
     individual_dataset_paths = get_individual_dataset_paths(
         data_location, hf_dataset_id, subset, hf_split, tokenizer_name, batch_size
     )

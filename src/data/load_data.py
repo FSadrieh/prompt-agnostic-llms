@@ -80,7 +80,7 @@ def _get_dataset(dataset_args: dict) -> None:
         return dataset
     except OSError as exc:
         raise OSError(
-            "Could not load processed dataset or processed shards! Make sure to prepare it."
+            "Could not load processed dataset! Make sure to prepare it."
         ) from exc
 
 

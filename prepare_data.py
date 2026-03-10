@@ -72,7 +72,7 @@ class DataPreparer:
             cfg.seed,
         )
 
-    def prepare_data(self, split: str) -> Dataset:
+    def prepare_data(self, split: str):
         """Prepares the data for the given split by tokenizing and preprocessing it."""
 
         processed_data_path = get_processed_dataset_path(
@@ -138,7 +138,7 @@ class DataPreparer:
                     self.data_location,
                     hf_dataset_id,
                     self.tokenizer_name,
-                    split,
+                    bool(split == "train"),
                     subset,
                     hf_split,
                     is_old_dataset,
@@ -204,11 +204,11 @@ class DataPreparer:
             f"model_name={self.model_name} "
             f"data_location={self.data_location} "
             f"tokenizer_name={self.tokenizer_name} "
-            f"is_training={split == 'train'} "
+            f"is_training={bool(split == 'train')} "
             'hf_dataset_id="$HF_DATASET_ID" '
             "subset=$SUBSET "
             'hf_split="$HF_SPLIT" '
-            'is_old_dataset="$IS_OLD_DATASET" '
+            "is_old_dataset=$IS_OLD_DATASET "
             f"batch_size={batch_size} "
             f"preprocessing_workers={self.preprocessing_workers} "
             f"seed={self.seed}"

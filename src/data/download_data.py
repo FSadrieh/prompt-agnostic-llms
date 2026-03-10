@@ -6,7 +6,7 @@ from datasets import Dataset, load_dataset
 from print_on_steroids import logger
 from promptsource.templates import DatasetTemplates, TemplateCollection
 
-from src.data.utils import log_done, try_to_load_dataset
+from src.data.utils import log_done, try_to_load_dataset, check_done
 
 
 def get_dataset(
@@ -15,7 +15,7 @@ def get_dataset(
     subset: str | None,
     hf_split: str,
     is_old_dataset: bool,
-) -> tuple[Dataset, TemplateCollection, bool, bool]:
+) -> tuple[Dataset | None, TemplateCollection | None, bool, bool]:
     """
     Try to load a dataset first from batched then tokenized cache, then from raw dataset cache,
     and finally download from the hub. For old datasets, loading from the hub may
@@ -27,34 +27,37 @@ def get_dataset(
         hf_split (str): The split of the dataset on HuggingFace.
         is_old_dataset (bool): Whether to load the dataset with the old version of datasets.
     Returns:
-        dataset (Dataset): The loaded dataset. Can be already tokenized or raw, depending on what is available.
-        templates (TemplateCollection): The templates for the dataset. Only returned if the dataset was not already tokenized, otherwise None.
+        dataset (Dataset | None): The loaded dataset. Can be already tokenized or raw, depending on what is available.
+        templates (TemplateCollection | None): The templates for the dataset. Only returned if the dataset was not already tokenized, otherwise None.
         already_batched (bool): Whether the loaded dataset was already batched.
         already_tokenized (bool): Whether the loaded dataset was already tokenized.
     """
 
     # Step 1: Try to load batched dataset from disk
-    batched_dataset = try_to_load_dataset(
-        individual_dataset_paths["batched"], hf_split, f"Batched {hf_dataset_id}"
-    )
-    if batched_dataset is not None:
+    if check_done(individual_dataset_paths["batched"]):
+        batched_dataset = try_to_load_dataset(
+            individual_dataset_paths["batched"], hf_split, f"Batched {hf_dataset_id}"
+        )
         return batched_dataset, None, True, True
 
     # Step 2: Try to load tokenized dataset from disk
-    tokenized_dataset = try_to_load_dataset(
-        individual_dataset_paths["tokenized"], hf_split, f"Tokenized {hf_dataset_id}"
-    )
-    if tokenized_dataset is not None:
+    if check_done(individual_dataset_paths["tokenized"]):
+        tokenized_dataset = try_to_load_dataset(
+            individual_dataset_paths["tokenized"],
+            hf_split,
+            f"Tokenized {hf_dataset_id}",
+        )
         return tokenized_dataset, None, False, True
 
     # Step 2: Try to load raw dataset from centralized cache
     raw_dataset_path = individual_dataset_paths["raw"]
-    raw_dataset = try_to_load_dataset(
-        raw_dataset_path, hf_split, f"Raw {hf_dataset_id}"
-    )
+
     # We also try to load the templates from the centralized cache
     templates_path = os.path.join(raw_dataset_path, "templates.pkl")
-    if raw_dataset is not None:
+    if check_done(raw_dataset_path):
+        raw_dataset = try_to_load_dataset(
+            raw_dataset_path, hf_split, f"Raw {hf_dataset_id}"
+        )
         try:
             with open(templates_path, "rb") as f:
                 majority_templates = pickle.load(f)
@@ -62,6 +65,7 @@ def get_dataset(
             return raw_dataset, majority_templates, False, False
         except Exception as e:
             logger.info(f"Failed to load templates from cache: {e}")
+
     logger.info(f"Raw dataset for {hf_dataset_id} not found in cache. Downloading...")
 
     # Step 3: Download from the hub

@@ -14,7 +14,7 @@ Data preparation follows a three-stage pipeline:
 
 ```
 data/
-├── individual_datasets/<hf_dataset_name>/<subset>/<split>  # The indiviudal HF datasets
+├── individual_datasets/<hf_dataset_name>/<subset>/<split>  # The individual HF datasets
 |   ├── raw/                                                # Cached raw datasets from HuggingFace
 |   ├── tokenized/                                          # Tokenized datasets (intermediate)
 |   └── batched/                                            # Batched dataset

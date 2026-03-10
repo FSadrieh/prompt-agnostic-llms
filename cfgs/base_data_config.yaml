@@ -18,7 +18,7 @@ tokenize_dataset: null
 only_tokenize_data: False
 
 launch_sbatch: True # Whether to use a slurm array for the construction. Much faster!
-preprocessing_workers: 128
+preprocessing_workers: 64
 seed: 42
 debug: False
 
