@@ -53,7 +53,7 @@ class DataPreparer:
         self.launch_sbatch = cfg.launch_sbatch
         self.preprocessing_workers = cfg.preprocessing_workers
         self.seed = cfg.seed
-        self.limit_batches_per_dataset = cfg.limit_examples_per_dataset
+        self.limit_batches_per_dataset = cfg.limit_batches_per_dataset
 
         # Specify only_get_status to only get a overview of the individual dataset status
         self.only_get_status = cfg.get("only_get_status", False)

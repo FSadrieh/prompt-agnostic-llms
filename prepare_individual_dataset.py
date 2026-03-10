@@ -33,6 +33,10 @@ def prepare(
         hf_split,
         is_old_dataset,
     )
+    if dataset is None or templates is None:
+        raise ValueError(
+            f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}."
+        )
     if already_batched:
         logger.info(f"Loaded batched {hf_dataset_id} dataset from disk.")
         log_done(individual_dataset_paths["batched"])

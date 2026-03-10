@@ -38,6 +38,9 @@ def get_dataset(
         batched_dataset = try_to_load_dataset(
             individual_dataset_paths["batched"], hf_split, f"Batched {hf_dataset_id}"
         )
+        assert batched_dataset, (
+            f"Corrupted batched dataset at {individual_dataset_paths['batched']}. It has a DONE-marker but failed to load."
+        )
         return batched_dataset, None, True, True
 
     # Step 2: Try to load tokenized dataset from disk
@@ -46,6 +49,9 @@ def get_dataset(
             individual_dataset_paths["tokenized"],
             hf_split,
             f"Tokenized {hf_dataset_id}",
+        )
+        assert tokenized_dataset, (
+            f"Corrupted tokenized dataset at {individual_dataset_paths['tokenized']}. It has a DONE-marker but failed to load."
         )
         return tokenized_dataset, None, False, True
 
@@ -57,6 +63,9 @@ def get_dataset(
     if check_done(raw_dataset_path):
         raw_dataset = try_to_load_dataset(
             raw_dataset_path, hf_split, f"Raw {hf_dataset_id}"
+        )
+        assert raw_dataset, (
+            f"Corrupted raw dataset at {individual_dataset_paths['raw']}. It has a DONE-marker but failed to load."
         )
         try:
             with open(templates_path, "rb") as f:

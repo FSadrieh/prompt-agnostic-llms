@@ -12,7 +12,7 @@ project_dir: /sc/projects/sci-aisc/prompt-agnostic-llms
 
 # Only process parts of the datasets
 firstn_datasets: 0
-limit_examples_per_dataset: 0 # Set to a positive integer to limit the number of examples per dataset. Only applied after shuffling.
+limit_batches_per_dataset: 0 # Set to a positive integer to limit the number of examples per dataset. Only applied after shuffling.
 # To enable slurm dataset-parallelism for tokenization use the sbatch_tok.slurm. Not tested in combination with firstn_datasets
 tokenize_dataset: null
 only_tokenize_data: False
