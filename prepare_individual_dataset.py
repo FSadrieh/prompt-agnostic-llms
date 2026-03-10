@@ -4,7 +4,7 @@ from omegaconf import DictConfig
 from datasets import Dataset
 
 from src.data.download_data import get_dataset
-from src.data.utils import get_individual_dataset_paths, log_done
+from src.data.utils import get_individual_dataset_paths, log_done, write_properties
 from src.data.tokenize_data import Tokenizer
 from src.data.batch_data import Batcher
 from src.train.models import merge_model_config
@@ -45,20 +45,33 @@ def prepare(
     if already_tokenized:
         logger.info(f"Loaded tokenized {hf_dataset_id} dataset from disk.")
     else:
-        dataset = tokenizer_helper.tokenize_data(
+        write_properties("raw", dataset, individual_dataset_paths["dataset_properties"])
+        tokenized_dataset = tokenizer_helper.tokenize_data(
             dataset,
             templates,
             hf_dataset_id,
             subset,
             individual_dataset_paths["tokenized"],
         )
+        write_properties(
+            "tokenized",
+            tokenized_dataset,
+            individual_dataset_paths["dataset_properties"],
+        )
 
-    return batcher.batch_data(
-        dataset,
+    batched_dataset = batcher.batch_data(
+        tokenized_dataset,
         individual_dataset_paths["batched"],
         batch_size,
         is_training,
     )
+    write_properties(
+        "batched",
+        batched_dataset,
+        individual_dataset_paths["dataset_properties"],
+        batch_size,
+    )
+    return batched_dataset
 
 
 @config.parse

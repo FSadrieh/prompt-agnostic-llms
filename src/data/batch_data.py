@@ -184,6 +184,7 @@ def make_preprocess_function(
             )
             template_batches.append(_flush_batch(single_template_batch))
 
-        return {"batches": template_batches}
+        # The brackets are important to tell the map function that the template_batches belong together in one bigger batch
+        return {"batches": [template_batches]}
 
     return preprocess_function

@@ -28,6 +28,7 @@ def get_individual_dataset_paths(
         "batched": os.path.join(
             dataset_folder, "batched", tokenizer_name, str(batch_size)
         ),
+        "dataset_properties": os.path.join(dataset_folder, "dataset_properties.json"),
     }
 
 
@@ -109,3 +110,43 @@ def check_error(dataset_path: str) -> str | None:
             error_data = json.load(f)
         return error_data
     return None
+
+
+def write_properties(
+    processing_step: str,
+    dataset: Dataset,
+    properties_path: str,
+    batch_size: int | None = None,
+):
+    """Write properties of the dataset to a json file for debugging and analysis purposes."""
+    if processing_step == "raw":
+        raw_properties = {
+            "raw": {
+                "num_samples": len(dataset),
+            }
+        }
+        with open(properties_path, "w") as f:
+            json.dump(raw_properties, f, indent=2)
+    else:
+        with open(properties_path, "r") as f:
+            properties = json.load(f)
+        if processing_step == "tokenized":
+            properties["tokenized"] = {
+                "num_samples": len(dataset),
+                "num_templates": len(dataset[0]["templates"]),
+                "num_examples": len(dataset) * len(dataset[0]["templates"]),
+            }
+        else:
+            properties.setdefault("batched", {})
+            properties["batched"][batch_size] = {
+                "num_batches": len(dataset),
+            }
+        with open(properties_path, "w") as f:
+            json.dump(properties, f, indent=2)
+
+
+def read_properties(properties_path: str) -> dict:
+    """Read properties of the dataset from a json file."""
+    with open(properties_path, "r") as f:
+        properties = json.load(f)
+    return properties
