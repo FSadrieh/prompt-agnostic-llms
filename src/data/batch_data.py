@@ -2,6 +2,8 @@ import torch
 from datasets import Dataset
 from transformers import PreTrainedTokenizerFast
 
+from src.data.utils import log_done
+
 
 class Batcher:
     """Batches the tokenized dataset according to the specified data mode."""
@@ -21,6 +23,7 @@ class Batcher:
     def batch_data(
         self,
         tokenized_dataset: Dataset,
+        batched_dataset_path: str,
         batch_size: int,
         is_training: bool,
     ) -> Dataset:
@@ -33,6 +36,8 @@ class Batcher:
             desc="Batching dataset",
         )
         dataset = dataset.shuffle(seed=self.seed)
+        dataset.save_to_disk(batched_dataset_path, num_proc=self.preprocessing_workers)
+        log_done(batched_dataset_path)
         return dataset
 
 

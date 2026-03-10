@@ -12,3 +12,6 @@ __pycache__
 wandb
 
 .env
+*debug*
+gradient_checker.ipynb
+layer_grads.pkl

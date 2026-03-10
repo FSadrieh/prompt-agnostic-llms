@@ -6,60 +6,75 @@ from datasets import Dataset, load_dataset
 from print_on_steroids import logger
 from promptsource.templates import DatasetTemplates, TemplateCollection
 
-from src.data.utils import log_done, try_to_load_dataset, get_path_with_subset
+from src.data.utils import log_done, try_to_load_dataset, check_done
 
 
 def get_dataset(
-    tokenized_dataset_path: str,
-    data_location: str,
+    individual_dataset_paths: dict[str, str],
     hf_dataset_id: str,
     subset: str | None,
     hf_split: str,
     is_old_dataset: bool,
-) -> tuple[Dataset, TemplateCollection, bool | None]:
+) -> tuple[Dataset | None, TemplateCollection | None, bool, bool]:
     """
-    Try to load a dataset first from tokenized cache, then from raw dataset cache,
+    Try to load a dataset first from batched then tokenized cache, then from raw dataset cache,
     and finally download from the hub. For old datasets, loading from the hub may
     not work correctly, so we need to load it first with the old dataset version.
     Args:
-        tokenized_dataset_path (str): The path where the tokenized dataset should be located.
-        data_location (str): The base location of the data.
+        individual_dataset_paths (dict[str, str]): The paths for the individual dataset. It contains the paths for the raw, tokenized and batched dataset.
         hf_dataset_id (str): The HuggingFace dataset ID.
         subset (str | None): The subset of the dataset, if applicable.
         hf_split (str): The split of the dataset on HuggingFace.
         is_old_dataset (bool): Whether to load the dataset with the old version of datasets.
     Returns:
-        dataset (Dataset): The loaded dataset. Can be already tokenized or raw, depending on what is available.
-        templates (TemplateCollection): The templates for the dataset. Only returned if the dataset was not already tokenized, otherwise None.
-        already_tokenized (bool | None): Whether the loaded dataset was already tokenized.
+        dataset (Dataset | None): The loaded dataset. Can be already tokenized or raw, depending on what is available.
+        templates (TemplateCollection | None): The templates for the dataset. Only returned if the dataset was not already tokenized, otherwise None.
+        already_batched (bool): Whether the loaded dataset was already batched.
+        already_tokenized (bool): Whether the loaded dataset was already tokenized.
     """
 
-    # Step 1: Try to load tokenized dataset from disk
-    tokenized_dataset = try_to_load_dataset(
-        tokenized_dataset_path, hf_split, f"Tokenized {hf_dataset_id}"
-    )
-    if tokenized_dataset is not None:
-        return tokenized_dataset, None, True
+    # Step 1: Try to load batched dataset from disk
+    if check_done(individual_dataset_paths["batched"]):
+        batched_dataset = try_to_load_dataset(
+            individual_dataset_paths["batched"], hf_split, f"Batched {hf_dataset_id}"
+        )
+        assert batched_dataset, (
+            f"Corrupted batched dataset at {individual_dataset_paths['batched']}. It has a DONE-marker but failed to load."
+        )
+        return batched_dataset, None, True, True
+
+    # Step 2: Try to load tokenized dataset from disk
+    if check_done(individual_dataset_paths["tokenized"]):
+        tokenized_dataset = try_to_load_dataset(
+            individual_dataset_paths["tokenized"],
+            hf_split,
+            f"Tokenized {hf_dataset_id}",
+        )
+        assert tokenized_dataset, (
+            f"Corrupted tokenized dataset at {individual_dataset_paths['tokenized']}. It has a DONE-marker but failed to load."
+        )
+        return tokenized_dataset, None, False, True
 
     # Step 2: Try to load raw dataset from centralized cache
-    # The raw dataset path is constructed as: <data_location>/raw/<hf_dataset_id>/<subset>/<hf_split>
-    raw_dataset_path = get_path_with_subset(
-        os.path.join(data_location, "raw"), hf_dataset_id, subset, hf_split
-    )
-    raw_dataset = try_to_load_dataset(
-        raw_dataset_path, hf_split, f"Raw {hf_dataset_id}"
-    )
+    raw_dataset_path = individual_dataset_paths["raw"]
 
     # We also try to load the templates from the centralized cache
     templates_path = os.path.join(raw_dataset_path, "templates.pkl")
-    if raw_dataset is not None:
+    if check_done(raw_dataset_path):
+        raw_dataset = try_to_load_dataset(
+            raw_dataset_path, hf_split, f"Raw {hf_dataset_id}"
+        )
+        assert raw_dataset, (
+            f"Corrupted raw dataset at {individual_dataset_paths['raw']}. It has a DONE-marker but failed to load."
+        )
         try:
             with open(templates_path, "rb") as f:
-                templates = pickle.load(f)
+                majority_templates = pickle.load(f)
             logger.info(f"Loaded raw {hf_dataset_id} and templates from cache.")
-            return raw_dataset, templates, False
+            return raw_dataset, majority_templates, False, False
         except Exception as e:
             logger.info(f"Failed to load templates from cache: {e}")
+
     logger.info(f"Raw dataset for {hf_dataset_id} not found in cache. Downloading...")
 
     # Step 3: Download from the hub
@@ -94,13 +109,13 @@ def get_dataset(
         logger.warning(
             f"Only {len(majority_templates)} templates found for dataset {hf_dataset_id}. Skipping dataset."
         )
-        return None, None, False
+        return None, None, False, False
 
     with open(templates_path, "wb") as f:
         pickle.dump(majority_templates, f)
     logger.info(f"Saved templates for {hf_dataset_id} to {templates_path}.")
 
-    return dataset, templates, False
+    return dataset, majority_templates, False, False
 
 
 def _load_old_dataset(hf_dataset_id: str, subset: str | None, hf_split: str) -> Dataset:

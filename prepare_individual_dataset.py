@@ -1,0 +1,96 @@
+from print_on_steroids import logger
+from torchtune import config
+from omegaconf import DictConfig
+from datasets import Dataset
+
+from src.data.download_data import get_dataset
+from src.data.utils import get_individual_dataset_paths, log_done
+from src.data.tokenize_data import Tokenizer
+from src.data.batch_data import Batcher
+from src.train.models import merge_model_config
+
+
+def prepare(
+    tokenizer_helper: Tokenizer,
+    batcher: Batcher,
+    data_location: str,
+    hf_dataset_id: str,
+    tokenizer_name: str,
+    is_training: bool,
+    subset: str | None,
+    hf_split: str,
+    is_old_dataset: bool,
+    batch_size: int,
+) -> Dataset:
+    individual_dataset_paths = get_individual_dataset_paths(
+        data_location, hf_dataset_id, subset, hf_split, tokenizer_name, batch_size
+    )
+
+    dataset, templates, already_batched, already_tokenized = get_dataset(
+        individual_dataset_paths,
+        hf_dataset_id,
+        subset,
+        hf_split,
+        is_old_dataset,
+    )
+    if dataset is None or templates is None:
+        raise ValueError(
+            f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}."
+        )
+    if already_batched:
+        logger.info(f"Loaded batched {hf_dataset_id} dataset from disk.")
+        log_done(individual_dataset_paths["batched"])
+        return dataset
+
+    if already_tokenized:
+        logger.info(f"Loaded tokenized {hf_dataset_id} dataset from disk.")
+    else:
+        dataset = tokenizer_helper.tokenize_data(
+            dataset,
+            templates,
+            hf_dataset_id,
+            subset,
+            individual_dataset_paths["tokenized"],
+        )
+
+    return batcher.batch_data(
+        dataset,
+        individual_dataset_paths["batched"],
+        batch_size,
+        is_training,
+    )
+
+
+@config.parse
+def run(cfg: DictConfig) -> None:
+    cfg = merge_model_config(cfg)
+    config.log_config(recipe_name="DataPreparation", cfg=cfg)
+    tokenizer = config.instantiate(cfg.tokenizer)
+    tokenizer_helper = Tokenizer(
+        tokenizer,
+        cfg.preprocessing_workers,
+    )
+    batcher = Batcher(
+        tokenizer,
+        cfg.preprocessing_workers,
+        cfg.seed,
+    )
+    subset = cfg.subset
+    if isinstance(subset, str) and subset.lower() in {"none", "null"}:
+        subset = None
+    return prepare(
+        tokenizer_helper,
+        batcher,
+        cfg.data_location,
+        cfg.hf_dataset_id,
+        cfg.tokenizer_name,
+        cfg.is_training,
+        subset,
+        cfg.hf_split,
+        cfg.is_old_dataset,
+        cfg.batch_size,
+    )
+
+
+if __name__ == "__main__":
+    run()

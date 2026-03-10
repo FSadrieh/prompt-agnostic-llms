@@ -7,75 +7,28 @@ from datasets import Dataset
 from print_on_steroids import logger
 
 
-def get_datapaths(
-    dataset_name: str,
-    split: str,
-    batch_sizes: dict[str, int],
+def get_individual_dataset_paths(
     data_location: str,
+    hf_dataset_id: str,
+    subset: str | None,
+    split: str,
     tokenizer_name: str,
-    firstn_datasets: int,
-    limit_examples_per_dataset: int,
-) -> tuple[str, str, int]:
-    """
-    Generates the datapaths for the dataset. Note we are looking at our merge of multiple hf datasets here
-
-    Input:
-        - dataset_name: The name of the dataset
-        - split: The split for which to get the datapaths (train, validation, test)
-        - batch_sizes: A dictionary containing the batch sizes for each split
-        - data_location: The base location for data
-        - tokenizer_name: The name of the tokenizer used
-        - firstn_datasets: The number of datasets to use
-        - limit_examples_per_dataset: The maximum number of examples to use per dataset. Set to 0 to use all examples.
-
-    Output:
-        - processed_data_path: The path to the final processed dataset for the given split
-        - tokenized_data_dir: The directory where the individual tokenized datasets are stored after tokenization
-        - batch_size: The batch size for the given split
-    """
-    batch_size = get_batch_size(split, batch_sizes)
-    processed_data_path = get_processed_dataset_path(
+    batch_size: int,
+) -> dict[str, str]:
+    dataset_folder = os.path.join(
         data_location,
-        dataset_name,
-        tokenizer_name,
+        "individual_datasets",
+        hf_dataset_id,
+        subset if subset else "default",
         split,
-        batch_size,
-        firstn_datasets,
-        limit_examples_per_dataset,
     )
-    if not os.path.isdir(processed_data_path):
-        os.makedirs(processed_data_path, exist_ok=True)
-
-    tokenized_data_dir = get_tokenized_data_dir(
-        data_location,
-        tokenizer_name,
-    )
-
-    return (
-        processed_data_path,
-        tokenized_data_dir,
-        batch_size,
-    )
-
-
-def get_path_with_subset(
-    base_path: str, dataset_id: str, subset: str | None, split: str
-) -> str:
-    """Returns the path for the dataset, considering subset if provided."""
-    return (
-        os.path.join(base_path, dataset_id, subset, split)
-        if subset
-        else os.path.join(base_path, dataset_id, split)
-    )
-
-
-def get_tokenized_data_dir(
-    tokenized_data_location: str,
-    tokenizer_name: str,
-):
-    """Returns the directory for the individual tokenized datasets.
-    It follows the structure: data/tokenized/<tokenizer_name>"""
-    return os.path.join(tokenized_data_location, tokenizer_name)
+    return {
+        "raw": os.path.join(dataset_folder, "raw"),
+        "tokenized": os.path.join(dataset_folder, "tokenized", tokenizer_name),
+        "batched": os.path.join(
+            dataset_folder, "batched", tokenizer_name, str(batch_size)
+        ),
+    }
 
 
 def get_processed_dataset_path(
@@ -85,51 +38,16 @@ def get_processed_dataset_path(
     split: str,
     batch_size: int,
     firstn_datasets: int,
-    limit_examples_per_dataset: int,
+    limit_batches_per_dataset: int,
 ) -> str:
     """Returns the path for the final processed dataset.
-    It follows the structure: data/<dataset_name>/<tokenizer_name>/<split>_<batch_size>_<firstn_datasets>_<limit_examples_per_dataset>"""
+    It follows the structure: data/<dataset_name>/<tokenizer_name>/<split>_<batch_size>_<firstn_datasets>_<limit_batches_per_dataset>"""
     return os.path.join(
         data_location,
         dataset_name,
         tokenizer_name,
-        f"{split}_{batch_size}_{firstn_datasets}_{limit_examples_per_dataset}",
+        f"{split}_{batch_size}_{firstn_datasets}_{limit_batches_per_dataset}",
     )
-
-
-def get_processed_shard_path(processed_data_path: str, shard_id: int) -> str:
-    """Returns the path for one processed shard.
-    It follows the structure: <processed_data_path>_<shard_id>"""
-    return f"{processed_data_path}_{shard_id}"
-
-
-def write_shard_info(
-    processed_data_path: str,
-    expected_shard_count: int,
-    examples_per_shard: int,
-    total_samples: int,
-) -> None:
-    with open(os.path.join(processed_data_path, "SHARD_INFO.json"), "w") as f:
-        f.write(
-            json.dumps(
-                {
-                    "expected_shard_count": expected_shard_count,
-                    "examples_per_shard": examples_per_shard,
-                    "total_samples": total_samples,
-                    "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-                    "host": socket.gethostname(),
-                },
-                indent=2,
-            )
-        )
-
-
-def read_shard_info(processed_data_path: str) -> dict | None:
-    shard_info_path = os.path.join(processed_data_path, "SHARD_INFO.json")
-    if not os.path.exists(shard_info_path):
-        return None
-    with open(shard_info_path, "r") as f:
-        return json.load(f)
 
 
 def try_to_load_dataset(
@@ -147,14 +65,6 @@ def try_to_load_dataset(
     except OSError:
         logger.info(f"{processing_step} data for {split} does not exist. Preparing...")
         return None
-
-
-def get_batch_size(split: str, batch_sizes: dict[str, int]) -> int:
-    if split == "train":
-        return batch_sizes["train"]
-    elif split == "validation":
-        return batch_sizes["validation"]
-    return batch_sizes["test"]
 
 
 def log_done(dataset_path: str):

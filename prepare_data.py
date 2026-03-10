@@ -1,6 +1,7 @@
 import os
+import subprocess
 import sys
-import math
+import time
 
 from datasets import Dataset, concatenate_datasets
 from dotenv import load_dotenv
@@ -11,17 +12,16 @@ from tqdm import tqdm
 
 from src.data.batch_data import Batcher
 from src.data.dataset_definition import DATASETS
-from src.data.download_data import get_dataset
 from src.data.tokenize_data import Tokenizer
 from src.data.utils import (
-    get_datapaths,
+    check_error,
+    get_processed_dataset_path,
     log_done,
-    read_shard_info,
     try_to_load_dataset,
-    get_path_with_subset,
-    get_processed_shard_path,
-    write_shard_info,
+    check_done,
+    get_individual_dataset_paths,
 )
+from prepare_individual_dataset import prepare
 from src.train.models import merge_model_config
 from src.train.utils import wait_for_debugger
 
@@ -47,25 +47,21 @@ class DataPreparer:
                 "dataset_name cannot be 'raw' or 'tokenized'. Please specify a valid dataset name."
             )
         self.dataset_name = cfg.dataset_name
+        self.model_name = cfg.model_name
         self.data_location = os.path.join(cfg.project_dir, "data")
         self.firstn_datasets = cfg.firstn_datasets
-        self.only_tokenize_data = cfg.only_tokenize_data
+        self.launch_sbatch = cfg.launch_sbatch
         self.preprocessing_workers = cfg.preprocessing_workers
-        self.tokenize_dataset = cfg.tokenize_dataset
         self.seed = cfg.seed
-        self.examples_per_shard = cfg.examples_per_shard
-        self.batch_shard_id = cfg.batch_shard_id
-        self.limit_examples_per_dataset = cfg.limit_examples_per_dataset
+        self.limit_batches_per_dataset = cfg.limit_batches_per_dataset
 
-        if self.examples_per_shard <= 0:
-            raise ValueError(
-                "examples_per_shard must be greater than 0. Please set cfg.examples_per_shard to a positive integer."
-            )
+        # Specify only_get_status to only get a overview of the individual dataset status
+        self.only_get_status = cfg.get("only_get_status", False)
 
         tokenizer = config.instantiate(cfg.tokenizer)
         tokenizer.pad_id = tokenizer.eos_id
         self.tokenizer_name = cfg.tokenizer._component_.split(".")[-1]
-        self.tokenizer = Tokenizer(
+        self.tokenize_helper = Tokenizer(
             tokenizer,
             self.preprocessing_workers,
         )
@@ -76,184 +72,168 @@ class DataPreparer:
             cfg.seed,
         )
 
-    def _get_shard_bounds(
-        self,
-        tokenized_dataset_len: int,
-        shard_id: int,
-    ) -> tuple[int, int]:
-        start_idx = shard_id * self.examples_per_shard
-        end_idx = min(start_idx + self.examples_per_shard, tokenized_dataset_len)
-        if start_idx >= tokenized_dataset_len:
-            raise ValueError(
-                f"Invalid batch_shard_id={shard_id} for tokenized dataset length {tokenized_dataset_len} and examples_per_shard={self.examples_per_shard}."
-            )
-        return start_idx, end_idx
-
-    def prepare_data(self, split: str) -> Dataset:
+    def prepare_data(self, split: str):
         """Prepares the data for the given split by tokenizing and preprocessing it."""
-        (
-            processed_data_path,
-            tokenized_data_dir,
-            batch_size,
-        ) = get_datapaths(
-            self.dataset_name,
-            split,
-            self.batch_sizes,
+
+        processed_data_path = get_processed_dataset_path(
             self.data_location,
+            self.dataset_name,
             self.tokenizer_name,
+            split,
+            self.batch_sizes[split],
             self.firstn_datasets,
-            self.limit_examples_per_dataset,
+            self.limit_batches_per_dataset,
         )
-        # 1. Check if the data is already processed
+
+        # Check if the data is already processed
         if try_to_load_dataset(processed_data_path, split, "Processed") is not None:
             return
 
-        # 2. We need get the tokenized data, therefore we need to go down to the dataset level
-        tokenized_dataset = self.tokenize_individual_datasets(split, tokenized_data_dir)
-        tokenized_len = len(tokenized_dataset)
-        expected_shards = math.ceil(tokenized_len / self.examples_per_shard)
+        # Prepare the individual datasets
+        # TODO: We have not implemented any limit_batches_per_dataset or other filtering
+        prepared_dataset = self.prepare_individual_datasets(split)
 
-        write_shard_info(
-            processed_data_path=processed_data_path,
-            expected_shard_count=expected_shards,
-            examples_per_shard=self.examples_per_shard,
-            total_samples=tokenized_len,
-        )
-
-        if self.only_tokenize_data:
-            logger.warning(
-                "Only tokenizing data is set, but have found tokenized data."
-            )
+        if self.only_get_status:
             return
 
-        logger.info(
-            f"Wrote shard info for split={split}: total_samples={tokenized_len}, examples_per_shard={self.examples_per_shard}, expected_shards={expected_shards}."
+        prepared_dataset = prepared_dataset.shuffle(seed=self.seed)
+        # Save the processed dataset
+        prepared_dataset.save_to_disk(
+            processed_data_path, num_proc=self.preprocessing_workers
         )
-
-        # 4. Batch the tokenized dataset
-        if self.batch_shard_id is not None:
-            shard_id = int(self.batch_shard_id)
-            if shard_id < 0:
-                raise ValueError(
-                    f"batch_shard_id must be >= 0, but got {self.batch_shard_id}."
-                )
-
-            start_idx, end_idx = self._get_shard_bounds(tokenized_len, shard_id)
-            logger.info(
-                f"Batching shard {shard_id} for split={split}, sample range [{start_idx}:{end_idx}) out of {tokenized_len}."
-            )
-            sharded_dataset = tokenized_dataset.select(range(start_idx, end_idx))
-            dataset = self.batcher.batch_data(
-                sharded_dataset, batch_size, split == "train"
-            )
-
-            shard_path = get_processed_shard_path(
-                processed_data_path,
-                shard_id,
-            )
-            dataset.save_to_disk(shard_path, num_proc=self.preprocessing_workers)
-            log_done(shard_path)
-            logger.info(
-                f"Saved shard {shard_id} dataset for split={split} to {shard_path}"
-            )
-            return
-
-        logger.info(
-            "Running non-sharded batching path. "
-            f"With examples_per_shard={self.examples_per_shard}, this split would have {expected_shards} shards in Slurm array mode."
-        )
-        dataset = self.batcher.batch_data(
-            tokenized_dataset, batch_size, split == "train"
-        )
-
-        # 5. Save the processed dataset
-        dataset.save_to_disk(processed_data_path, num_proc=self.preprocessing_workers)
         log_done(processed_data_path)
         logger.info(f"Saved {split} dataset to {processed_data_path}")
 
-    def tokenize_individual_datasets(
-        self, split: str, tokenized_data_dir
-    ) -> Dataset | None:
+    def prepare_individual_datasets(self, split: str) -> Dataset:
         """Handles individual datasets by tokenizing and saving them to disk."""
         dataset_list = []
-        individual_datasets = self.get_individual_datasets(split)
-        for hf_dataset_id, subset, hf_split, is_old_dataset in tqdm(
-            individual_datasets, desc="Iterating over datasets"
-        ):
-            # We need to add <hf_dataset_id>/<subset>/<hf_split>/ to the tokenized_data_dir
-            tokenized_dataset_path = get_path_with_subset(
-                tokenized_data_dir, hf_dataset_id, subset, hf_split
-            )
-            dataset, templates, already_tokenized = get_dataset(
-                tokenized_dataset_path,
-                self.data_location,
-                hf_dataset_id,
-                subset,
-                hf_split,
-                is_old_dataset,
-            )
-            if already_tokenized:
-                logger.info(f"Loaded {hf_dataset_id} dataset from disk.")
-                # For the training and validation data we limit each dataset to only have self.limit_examples_per_dataset examples to keep the diversity high
-                if self.limit_examples_per_dataset > 0 and split != "test":
-                    logger.info(
-                        f"Limiting {hf_dataset_id} dataset from {len(dataset)} to {self.limit_examples_per_dataset} examples after shuffling."
-                    )
-                    dataset = dataset.shuffle(seed=self.seed).select(
-                        range(min(len(dataset), self.limit_examples_per_dataset))
-                    )
-                dataset_list.append(dataset)
-            else:
-                dataset_list.append(
-                    self.tokenizer.tokenize_data(
-                        dataset,
-                        templates,
-                        hf_dataset_id,
-                        subset,
-                        tokenized_dataset_path,
-                    )
+        datasets = DATASETS[split]
+        unfinished_datasets = self._get_unfinished_datasets(datasets, split)
+        if self.only_get_status:
+            return
+
+        if self.launch_sbatch and unfinished_datasets:
+            logger.info("Launching sbatch jobs for individual dataset preparation.")
+            self._submit_dataset_array_jobs(split, unfinished_datasets)
+
+            while unfinished_datasets:
+                unfinished_datasets = self._get_unfinished_datasets(
+                    DATASETS[split], split
                 )
+                time.sleep(60 * 5)  # Check every 5 minutes
 
-        if self.only_tokenize_data:
-            return None
+            logger.info(
+                "All individual datasets are prepared. Proceeding to merge them."
+            )
 
-        # We merge all datasets and shuffle them
+        # If we do not launch sbatch jobs we prepare all datasets sequentially to merge them
+        # This is also used to load all datasets after using sbatch
+        for hf_dataset_id, subset, hf_split, is_old_dataset in tqdm(
+            datasets, desc="Iterating over datasets"
+        ):
+            dataset_list.append(
+                prepare(
+                    self.tokenize_helper,
+                    self.batcher,
+                    self.data_location,
+                    hf_dataset_id,
+                    self.tokenizer_name,
+                    bool(split == "train"),
+                    subset,
+                    hf_split,
+                    is_old_dataset,
+                    self.batch_sizes[split],
+                )
+            )
+
+        # We merge all datasets
         full_dataset = concatenate_datasets(dataset_list)
         del dataset_list
 
         return full_dataset
 
-    def get_individual_datasets(
-        self, split: str
+    def _get_unfinished_datasets(
+        self, datasets: list[tuple[str, str | None, str, bool]], split: str
     ) -> list[tuple[str, str | None, str, bool]]:
-        """Returns a list of datasets to be processed."""
-        if self.tokenize_dataset:
-            # If a specific dataset is given we only tokenize this one
-            dataset_id, subset, hf_split, is_old_dataset = self.tokenize_dataset.split(
-                ";"
-            )
-            individual_datasets: list[tuple[str, str | None, str, bool]] = [
-                (
-                    dataset_id,
-                    subset if subset != "None" else None,
-                    hf_split,
-                    is_old_dataset == "True",
+        unfinished_datasets = []
+        for hf_dataset_id, subset, hf_split, is_old_dataset in tqdm(
+            datasets, desc="Iterating over datasets"
+        ):
+            batched_dataset_path = get_individual_dataset_paths(
+                self.data_location,
+                hf_dataset_id,
+                subset,
+                hf_split,
+                self.tokenizer_name,
+                self.batch_sizes[split],
+            )["batched"]
+            if not check_done(batched_dataset_path):
+                unfinished_datasets.append(
+                    (hf_dataset_id, subset, hf_split, is_old_dataset)
                 )
-            ]
-        else:
-            individual_datasets: list[tuple[str, str | None, str, bool]] = DATASETS[
-                split
-            ]
+                if self.only_get_status:
+                    error = check_error(batched_dataset_path)
+                    error = f"Error: {error}" if error else "No error log found."
+                    logger.warning(
+                        f"Unprepared: {hf_dataset_id} subset: {subset} split: {hf_split}. {error}"
+                    )
+        logger.info(
+            f"Status check for split={split}: {len(unfinished_datasets)}/{len(datasets)} datasets are not prepared."
+        )
+        return unfinished_datasets
 
-        if self.firstn_datasets > 0:
-            if self.tokenize_dataset:
-                logger.warning(
-                    "firstn_datasets is set but tokenize_dataset_id is not -1. Ignoring firstn_datasets."
-                )
-            else:
-                individual_datasets = individual_datasets[: self.firstn_datasets]
+    def _submit_dataset_array_jobs(
+        self, split: str, datasets: list[tuple[str, str | None, str, bool]]
+    ) -> None:
+        os.makedirs("unprepared_datasets", exist_ok=True)
+        todo_file = os.path.join(
+            "unprepared_datasets", f"prepare_{self.dataset_name}_{split}.txt"
+        )
 
-        return individual_datasets
+        with open(todo_file, "w", encoding="utf-8") as f:
+            for hf_dataset_id, subset, hf_split, is_old_dataset in datasets:
+                f.write(f"{hf_dataset_id};{subset};{hf_split};{is_old_dataset}\n")
+
+        batch_size = self.batch_sizes[split]
+        array_size = len(datasets) - 1
+        wrap_cmd = (
+            'ENTRY=$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$TODO_FILE") && '
+            "IFS=';' read -r HF_DATASET_ID SUBSET HF_SPLIT IS_OLD_DATASET <<< \"$ENTRY\" && "
+            "python prepare_individual_dataset.py "
+            "--config cfgs/base_data_config.yaml "
+            f"model_name={self.model_name} "
+            f"data_location={self.data_location} "
+            f"tokenizer_name={self.tokenizer_name} "
+            f"is_training={bool(split == 'train')} "
+            'hf_dataset_id="$HF_DATASET_ID" '
+            "subset=$SUBSET "
+            'hf_split="$HF_SPLIT" '
+            "is_old_dataset=$IS_OLD_DATASET "
+            f"batch_size={batch_size} "
+            f"preprocessing_workers={self.preprocessing_workers} "
+            f"seed={self.seed}"
+        )
+
+        cmd = [
+            "sbatch",
+            f"--array=0-{array_size}%10",
+            f"--export=ALL,TODO_FILE={todo_file}",
+            f"--job-name=PrepDatasets_{split}",
+            f"--output=slurm/output/prepare_datasets/%A_%a.out",
+            f"--error=slurm/error/prepare_datasets/%A_%a.err",
+            "--partition=cpu-batch",
+            "--account=sci-demelo",
+            "--nodes=1",
+            f"--cpus-per-task={self.preprocessing_workers}",
+            "--mem=256G",
+            "--time=24:00:00",
+            "--wrap",
+            wrap_cmd,
+        ]
+        subprocess.run(cmd, check=True)
+        logger.info(
+            f"Submitted sbatch array job for {len(datasets)} datasets in split={split}."
+        )
 
 
 @config.parse

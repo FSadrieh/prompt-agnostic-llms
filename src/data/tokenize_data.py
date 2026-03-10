@@ -41,7 +41,9 @@ class Tokenizer:
                 remove_columns=dataset.column_names,
                 desc="Tokenizing dataset",
             )
-            dataset.save_to_disk(tokenized_dataset_path)
+            dataset.save_to_disk(
+                tokenized_dataset_path, num_proc=self.preprocessing_workers
+            )
             log_done(tokenized_dataset_path)
             logger.info(
                 f"Tokenized and saved {dataset_id} dataset to disk at {tokenized_dataset_path}."

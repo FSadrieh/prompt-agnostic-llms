@@ -14,9 +14,11 @@ Data preparation follows a three-stage pipeline:
 
 ```
 data/
-├── raw/              # Cached raw datasets from HuggingFace
-├── tokenized/        # Tokenized datasets (intermediate)
-└── <dataset_name>/   # Final processed datasets ready for training
+├── individual_datasets/<hf_dataset_name>/<subset>/<split>  # The individual HF datasets
+|   ├── raw/                                                # Cached raw datasets from HuggingFace
+|   ├── tokenized/                                          # Tokenized datasets (intermediate)
+|   └── batched/                                            # Batched dataset
+└── <dataset_name>/                                         # Final processed datasets ready for training
 ```
 
 ## Data Flow
@@ -25,19 +27,17 @@ data/
 - Loads datasets from HuggingFace Hub to local cache
 - Retrieves the majority prompt templates for each dataset
 - Looking at individual HF datasets
-- Saves raw datasets to `data/raw/<hf_dataset_id>/<subset>/<hf_split>`
+- Saves raw datasets to `data/individual_datasets/<hf_dataset_name>/<subset>/<split>/raw`
 
 ### Stage 2: Tokenization (`tokenize_data.py`)
 - Applies prompt templates to create input-output pairs
 - Tokenizes text using the specified tokenizer
 - Looking at individual HF datasets
-- Saves tokenized data to `data/<tokenizer_name>/<hf_dataset_id>/<subset>/<hf_split>/`
+- Saves tokenized data to `data/individual_datasets/<hf_dataset_name>/<subset>/<split>/tokenized/<tokenizer_name>`
 
 ### Stage 3: Batching (`batch_data.py`)
-- Groups tokenized samples into batches
-- Looking at our merged dataset level
-- Saves final processed datasets to `data/<dataset_name>/<tokenizer_name>/<split>_<batch_size>_<firstn_datasets>_<limit_examples_per_dataset>`
-- For Slurm-array batching, each shard is saved independently as `data/<dataset_name>/<tokenizer_name>/<split>_<batch_size>_<firstn_datasets>_<limit_examples_per_dataset>_<shard_id>`
+- Batches each hf dataset individually
+- Saves batched data to `data/individual_datasets/<hf_dataset_name>/<subset>/<split>/batched/<tokenizer_name>/<batch_size>`
 
 ## Modules
 
@@ -56,11 +56,6 @@ The preparation process automatically:
 - Checks for existing processed data
 - Reuses cached tokenized data when available
 - Handles multiple datasets and combines them into unified splits
-
-For array-based batching:
-- Run `scripts/check_dataset_status.py` to generate `unprepared_datasets/<dataset_name>_<model_name>_<split>_<batch_size>_shards.txt`
-- Submit `slurm/sbatch/submit_batching.sh <split> <dataset_name> <model_name> <batch_size>`
-- Training can load either a merged processed dataset or all available processed shards
 
 # Tokenization
 We document in detail how we prepare the data for the model.

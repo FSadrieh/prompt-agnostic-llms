@@ -1,19 +1,12 @@
-import os
-
 import torch
-from datasets import concatenate_datasets, load_from_disk
+from datasets import load_from_disk
 from print_on_steroids import logger
 from torchdata.stateful_dataloader import StatefulDataLoader
 
 from src.data.sanity_check_classes import (
     validate_single_template_batches,
 )
-from src.data.utils import (
-    get_batch_size,
-    get_processed_dataset_path,
-    get_processed_shard_path,
-    read_shard_info,
-)
+from src.data.utils import get_processed_dataset_path
 
 
 def get_dataloaders(
@@ -60,15 +53,14 @@ def get_dataloaders(
     dataloaders = {"train": None, "validation": None, "test": None}
 
     for split in splits:
-        batch_size = get_batch_size(split, batch_sizes)
         dataset = _get_dataset(
             {
                 **dataset_args,
                 "split": split,
-                "batch_size": batch_size,
+                "batch_size": batch_sizes[split],
             }
         )
-        collator = _get_collator(batch_size, sanity_check_dataloading)
+        collator = _get_collator(batch_sizes[split], sanity_check_dataloading)
         dataloaders[split] = StatefulDataLoader(
             dataset=dataset,
             batch_size=1,
@@ -86,40 +78,10 @@ def _get_dataset(dataset_args: dict) -> None:
         dataset = load_from_disk(processed_data_path)
         logger.info("Successfully loaded processed dataset from disk.")
         return dataset
-    except OSError:
-        sharded_dataset = _try_load_sharded_processed_dataset(processed_data_path)
-        if sharded_dataset is not None:
-            return sharded_dataset
+    except OSError as exc:
         raise OSError(
-            "Could not load processed dataset or processed shards! Make sure to prepare it."
-        )
-
-
-def _try_load_sharded_processed_dataset(processed_data_path: str):
-    parent_dir = os.path.dirname(processed_data_path)
-    if not os.path.isdir(parent_dir):
-        raise OSError(
-            f"Expected parent directory for sharded dataset does not exist: {parent_dir}"
-        )
-
-    shard_info = read_shard_info(processed_data_path)
-    if shard_info is None:
-        raise OSError(
-            f"No shard info found for processed dataset at {processed_data_path}. Cannot load sharded dataset. Make sure the dataset is fully tokenized."
-        )
-
-    expected_shard_count = int(shard_info["expected_shard_count"])
-
-    for shard_id in range(expected_shard_count):
-        shard_path = get_processed_shard_path(processed_data_path, shard_id)
-        try:
-            dataset = load_from_disk(shard_path)
-            logger.info(f"Successfully loaded processed shard {shard_id} from disk.")
-        except OSError:
-            raise OSError(
-                f"Could not load processed shard {shard_id} at {shard_path}. Make sure to prepare it."
-            )
-    return concatenate_datasets([dataset for _ in range(expected_shard_count)])
+            "Could not load processed dataset! Make sure to prepare it."
+        ) from exc
 
 
 def _get_collator(
