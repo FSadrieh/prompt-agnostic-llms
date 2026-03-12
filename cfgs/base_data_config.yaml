@@ -7,7 +7,6 @@ model_name: null
 
 ### Shared config
 project_dir: /sc/projects/sci-aisc/prompt-agnostic-llms
-
 preprocessing_workers: 64
 seed: 42
 debug: False

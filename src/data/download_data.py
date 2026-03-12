@@ -188,39 +188,50 @@ def _find_majority_label(
     We return a sorted list of ALL templates where the first k are the majority templates and the rest are the others. We also return k.
     """
     samples = dataset.select(range(min(100, len(dataset))))
-    majority_templates = list(templates.templates.items())
+    template_list = list(templates.templates.items())
+    majority_templates = template_list
+    bad_templates = []
     for sample in samples:
         if not majority_templates:
             return [], 0
         templates_by_label = {}
-        for template_id, template in majority_templates:
+        for template_id, template in template_list:
+            # We can skip bad templates directly
+            if (template_id, template) in bad_templates:
+                continue
             try:
                 _, label = template.apply(sample)
-                # We want to make sure the selected label is not empty
+                # If the label is empty or None the template is bad
                 if label is None or label == "":
+                    bad_templates.append((template_id, template))
                     continue
-                templates_by_label.setdefault(label, []).append((template_id, template))
             except Exception:
-                # If the template fails on the sample we skip it
+                # If the template fails on the sample we consider it a bad template and skip it in the future
+                bad_templates.append((template_id, template))
                 continue
+            # The other templates are not interesting for the majority label, but we need to check that there are not bad
+            if (template_id, template) not in majority_templates:
+                continue
+            # Only for the templates that are still in the majority_templates we check the labels
+            templates_by_label.setdefault(label, []).append((template_id, template))
         if not templates_by_label:
             return [], 0
         majority_label = max(
             templates_by_label, key=lambda k: len(templates_by_label[k])
         )
-        majority_templates = templates_by_label[majority_label]
+        majority_templates = templates_by_label.pop(majority_label)
 
     logger.info(
-        f"Selected {len(majority_templates)} of {len(templates.templates)} templates for dataset {hf_dataset_id}."
+        f"Selected {len(majority_templates)} of {len(templates.templates)} as majority templates for dataset {hf_dataset_id}. {len(bad_templates)} templates dont work"
     )
     # For logging purpose we return the first sample with a majority template applied
     majority_example = majority_templates[0][1].apply(samples[0])
     logger.info(
         f'A majority template gives: "{majority_example[0]}" -> "{majority_example[1]}"'
     )
-    other_templates = [
-        template
-        for template in templates.templates.items()
-        if template not in majority_templates
-    ]
+
+    other_templates = list(
+        set(template_list) - set(majority_templates) - set(bad_templates)
+    )
+
     return majority_templates + other_templates, len(majority_templates)

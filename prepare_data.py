@@ -50,6 +50,10 @@ class DataPreparer:
         self.data_location = os.path.join(cfg.project_dir, "data")
         self.preprocessing_workers = cfg.preprocessing_workers
         self.tokenizer_name = cfg.tokenizer._component_.split(".")[-1]
+        self.hf_home = os.path.join(cfg.project_dir, ".cache", "hf_home")
+        self.hf_datasets_cache = os.path.join(self.hf_home, "datasets")
+        self.hf_hub_cache = os.path.join(self.hf_home, "hub")
+        self.transformers_cache = os.path.join(self.hf_home, "transformers")
 
         ### Individual dataset args
         self.model_name = cfg.model_name
@@ -190,6 +194,11 @@ class DataPreparer:
         self, split: str, datasets: list[tuple[str, str | None, str, bool]]
     ) -> None:
         os.makedirs("unprepared_datasets", exist_ok=True)
+        os.makedirs(self.hf_home, exist_ok=True)
+        os.makedirs(self.hf_datasets_cache, exist_ok=True)
+        os.makedirs(self.hf_hub_cache, exist_ok=True)
+        os.makedirs(self.transformers_cache, exist_ok=True)
+
         todo_file = os.path.join(
             "unprepared_datasets", f"prepare_{self.dataset_name}_{split}.txt"
         )
@@ -221,7 +230,15 @@ class DataPreparer:
         cmd = [
             "sbatch",
             f"--array=0-{array_size}%16",
-            f"--export=ALL,TODO_FILE={todo_file}",
+            (
+                "--export="
+                f"ALL,TODO_FILE={todo_file},"
+                f"HF_HOME={self.hf_home},"
+                f"HF_DATASETS_CACHE={self.hf_datasets_cache},"
+                f"HF_HUB_CACHE={self.hf_hub_cache},"
+                f"HUGGINGFACE_HUB_CACHE={self.hf_hub_cache},"
+                f"TRANSFORMERS_CACHE={self.transformers_cache}"
+            ),
             f"--job-name=PrepDatasets_{split}",
             f"--output=slurm/output/prepare_datasets/%A_%a.out",
             f"--error=slurm/error/prepare_datasets/%A_%a.err",
@@ -235,6 +252,13 @@ class DataPreparer:
             wrap_cmd,
         ]
         subprocess.run(cmd, check=True)
+        logger.info(
+            "Hugging Face cache paths for sbatch jobs: "
+            f"HF_HOME={self.hf_home}, "
+            f"HF_DATASETS_CACHE={self.hf_datasets_cache}, "
+            f"HF_HUB_CACHE={self.hf_hub_cache}, "
+            f"TRANSFORMERS_CACHE={self.transformers_cache}"
+        )
         logger.info(
             f"Submitted sbatch array job for {len(datasets)} datasets in split={split}."
         )
@@ -252,7 +276,7 @@ class DataPreparer:
                 subset,
                 hf_split,
                 self.tokenizer_name,
-                self.batch_sizes["train"],
+                self.batch_sizes[hf_split],  # Or should this be split?
             )
             try:
                 properties = read_properties(individual_dataset_paths["properties"])

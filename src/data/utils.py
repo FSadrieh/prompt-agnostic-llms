@@ -56,12 +56,12 @@ def try_to_load_dataset(
     The split is only used for logging purposes!"""
     try:
         dataset = Dataset.load_from_disk(data_path)
-        logger.info(
-            f"{processing_step} data for {split} already exists at {data_path}."
-        )
+        logger.info(f"{processing_step} data for {split} exists at {data_path}.")
         return dataset
     except OSError:
-        logger.info(f"{processing_step} data for {split} does not exist. Preparing...")
+        logger.info(
+            f"{processing_step} data for {split} does not exist at {data_path}."
+        )
         return None
 
 

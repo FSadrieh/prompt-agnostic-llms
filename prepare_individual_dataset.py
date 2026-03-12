@@ -1,3 +1,4 @@
+import time
 from print_on_steroids import logger
 from torchtune import config
 from omegaconf import DictConfig
@@ -64,6 +65,7 @@ def prepare(
             individual_dataset_paths["properties"],
             {
                 "raw": {
+                    "time": time.strftime("%Y-%m-%d %H:%M:%S"),
                     "num_samples": len(raw_dataset),
                     "num_templates": len(templates),
                     "num_majority_templates": majority_template_count,
@@ -80,7 +82,12 @@ def prepare(
         )
         write_properties(
             individual_dataset_paths["properties"],
-            {"tokenized": {"num_samples": len(tokenized_dataset)}},
+            {
+                "tokenized": {
+                    "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "num_samples": len(tokenized_dataset),
+                }
+            },
         )
 
     batched_dataset = batcher.batch_data(
@@ -94,6 +101,7 @@ def prepare(
         {
             "batched": {
                 str(batch_size): {
+                    "time": time.strftime("%Y-%m-%d %H:%M:%S"),
                     "num_batches": len(batched_dataset),
                 }
             }
