@@ -515,15 +515,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             tokenizer_name,
             cfg.run_test,
             batch_sizes,
-            cfg.get("sanity_check_dataloading", False),
             self.test_on_val_data,
         ).values()
-
-        if cfg.dataset.get("only_tokenize_data", False):
-            self._logger.info(
-                "only_tokenize_data is set to True. Exiting after data tokenization."
-            )
-            sys.exit(0)
 
         # ==================== TRAINING FINALIZATION ====================
         # Finally update the recipe state which can only be correctly set after all of the

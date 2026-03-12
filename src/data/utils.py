@@ -14,7 +14,6 @@ def get_individual_dataset_paths(
     split: str,
     tokenizer_name: str,
     batch_size: int,
-    template_mode: str,
 ) -> dict[str, str]:
     dataset_folder = os.path.join(
         data_location,
@@ -27,9 +26,9 @@ def get_individual_dataset_paths(
         "raw": os.path.join(dataset_folder, "raw"),
         "tokenized": os.path.join(dataset_folder, "tokenized", tokenizer_name),
         "batched": os.path.join(
-            dataset_folder, "batched", tokenizer_name, str(batch_size), template_mode
+            dataset_folder, "batched", tokenizer_name, str(batch_size)
         ),
-        "dataset_properties": os.path.join(dataset_folder, "dataset_properties.json"),
+        "properties": os.path.join(dataset_folder, "dataset_properties.json"),
     }
 
 
@@ -111,36 +110,25 @@ def check_error(dataset_path: str) -> str | None:
 
 
 def write_properties(
-    processing_step: str,
-    dataset: Dataset,
     properties_path: str,
-    batch_size: int | None = None,
+    payload: dict,
+    override: bool = False,
 ):
     """Write properties of the dataset to a json file for debugging and analysis purposes."""
-    if processing_step == "raw":
-        raw_properties = {
-            "raw": {
-                "num_samples": len(dataset),
-            }
-        }
-        with open(properties_path, "w") as f:
-            json.dump(raw_properties, f, indent=2)
-    else:
+    if not override:
+        if not os.path.exists(properties_path):
+            raise FileNotFoundError(
+                f"Properties file not found at {properties_path}. Should be created during the 'raw' processing step."
+            )
         with open(properties_path, "r") as f:
             properties = json.load(f)
-        if processing_step == "tokenized":
-            properties["tokenized"] = {
-                "num_samples": len(dataset),
-                "num_templates": len(dataset[0]["templates"]),
-                "num_examples": len(dataset) * len(dataset[0]["templates"]),
-            }
-        else:
-            properties.setdefault("batched", {})
-            properties["batched"][batch_size] = {
-                "num_batches": len(dataset),
-            }
-        with open(properties_path, "w") as f:
-            json.dump(properties, f, indent=2)
+        properties.setdefault("batched", {})
+    else:
+        properties = {}
+
+    properties.update(payload)
+    with open(properties_path, "w") as f:
+        json.dump(properties, f, indent=2)
 
 
 def read_properties(properties_path: str) -> dict:

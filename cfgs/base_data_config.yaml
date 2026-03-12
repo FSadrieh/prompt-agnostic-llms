@@ -1,46 +1,43 @@
 # Config for data preperation
 
-
 # REQUIRED: You must specify model_name
 # Example: tune run --config cfgs/base_config.yaml model_name=Llama-1B
 # Available models: Llama-1B, Llama-3B, Qwen-1B
 model_name: null
 
-dataset_name: full
-
+### Shared config
 project_dir: /sc/projects/sci-aisc/prompt-agnostic-llms
 
-# Only process parts of the datasets
-firstn_datasets: 0
-limit_batches_per_dataset: 0 # Set to a positive integer to limit the number of examples per dataset. Only applied after shuffling.
-
-# Template mode for data preprocessing
-#   1. majority_template_mode: We only use the majority templates.
-#   2. other_template_mode: We only use the other templates.
-#   3. all_template_mode: We use all templates.
-template_mode: majority_template_mode
-
-# To enable slurm dataset-parallelism for tokenization use the sbatch_tok.slurm. Not tested in combination with firstn_datasets
-tokenize_dataset: null
-only_tokenize_data: False
-
-launch_sbatch: True # Whether to use a slurm array for the construction. Much faster!
 preprocessing_workers: 64
 seed: 42
 debug: False
 
-# Number of tokenized samples processed per independent batching shard.
-# Must be > 0 and bigger than the batch size.
-examples_per_shard: 1_048_576
-# Optional shard id for array execution. Leave null for local/full preprocessing.
-batch_shard_id: null
+splits:
+  - train
+  - validation
+  - test
 
 train_batch_size: 16
 batch_size_val: 32
 batch_size_test: 128
 
-# Which data splits to prepare
-splits:
-  - train
-  - validation
-  - test
+### Individual datasets config
+should_prepare_individual_datasets: False # Whether to prepare the individual datasets.
+launch_sbatch: True # Whether to use a slurm array for the preprocessing. Much faster!
+only_get_status: False # Gives the status of the preprocessing without launching new jobs.
+
+
+### Merged dataset config
+dataset_name: paws_majority
+
+individual_dataset_list: paws # Name of a dictonary in src/data/dataset_definition.py that specifies which dataset to merge
+
+
+# Only merge parts of the datasets
+limit_batches_per_dataset: 0 # Set to a positive integer to limit the number of examples per dataset. Only applied after shuffling.
+
+# Template mode for data preprocessing
+#   1. majority: We only use the majority templates.
+#   2. other: We only use the other templates.
+#   3. all: We use all templates.
+template_mode: majority

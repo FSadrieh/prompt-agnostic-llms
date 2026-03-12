@@ -26,16 +26,12 @@ class Batcher:
         batched_dataset_path: str,
         batch_size: int,
         is_training: bool,
-        majority_template_count: int,
-        template_mode: str,
     ) -> Dataset:
         dataset = tokenized_dataset.map(
             make_preprocess_function(
                 self.tokenizer,
                 is_training,
                 self.pad_token_id,
-                majority_template_count,
-                template_mode,
             ),
             batched=True,
             batch_size=batch_size,  # Keep it this way to only need to flush once
@@ -53,8 +49,6 @@ def make_preprocess_function(
     tokenizer: PreTrainedTokenizerFast,
     is_training: bool,
     pad_token_id: int,
-    majority_template_count: int,
-    template_mode: str,
 ):
     """
     Return the preprocessing function for the dataset.
@@ -64,12 +58,6 @@ def make_preprocess_function(
     For training we need the input_ids containing the prompt, the label, the eos token and maybe right padding; the labels (same size as the input_ids), but containing a -100 everywhere except for the label part;
     the attention mask is 1 everywhere for padding; and the sample count (how many examples for each sample are in the batch).
     For generation we need left padded input_ids, the raw labels and the attention mask.
-
-    We get from tokenization a list of examples for each sample. The first majority_template_count examples are the majority templates, the rest are the other templates.
-    we can now decide between three template modes:
-    1. majority_template_mode: We only use the majority templates.
-    2. other_template_mode: We only use the other templates.
-    3. all_template_mode: We use all templates.
     """
 
     def _padding_helper(
@@ -169,22 +157,9 @@ def make_preprocess_function(
             examples["templates"],
         ):
             # We put each template in its own batch
-            for example_id, example in enumerate(
-                zip(sample_tokens, sample_prompt, sample_templates)
+            for example_tokens, example_prompt, example_template in zip(
+                sample_tokens, sample_prompt, sample_templates
             ):
-                # We skip examples according to the template mode. The first majority_template_count examples are the majority templates, the rest are the other templates.
-                if (
-                    template_mode == "majority_template_mode"
-                    and example_id >= majority_template_count
-                ):
-                    continue
-                if (
-                    template_mode == "other_template_mode"
-                    and example_id < majority_template_count
-                ):
-                    continue
-
-                example_tokens, example_prompt, example_template = example
                 try:
                     single_template_batches[example_template]["tokens"].append(
                         torch.tensor(example_tokens)

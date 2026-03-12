@@ -21,7 +21,6 @@ def prepare(
     hf_split: str,
     is_old_dataset: bool,
     batch_size: int,
-    template_mode: str,
 ) -> Dataset:
     individual_dataset_paths = get_individual_dataset_paths(
         data_location,
@@ -30,7 +29,6 @@ def prepare(
         hf_split,
         tokenizer_name,
         batch_size,
-        template_mode,
     )
 
     dataset, templates, majority_template_count, already_batched, already_tokenized = (
@@ -42,7 +40,7 @@ def prepare(
             is_old_dataset,
         )
     )
-    if not (dataset and templates and majority_template_count):
+    if not dataset:
         raise ValueError(
             f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}."
         )
@@ -53,19 +51,36 @@ def prepare(
 
     if already_tokenized:
         logger.info(f"Loaded tokenized {hf_dataset_id} dataset from disk.")
+        tokenized_dataset = dataset
+        del dataset
     else:
-        write_properties("raw", dataset, individual_dataset_paths["dataset_properties"])
+        raw_dataset = dataset
+        del dataset
+        if not (templates and majority_template_count):
+            raise ValueError(
+                f"Templates and majority template count must be provided if the dataset is not already tokenized. Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}."
+            )
+        write_properties(
+            individual_dataset_paths["properties"],
+            {
+                "raw": {
+                    "num_samples": len(raw_dataset),
+                    "num_templates": len(templates),
+                    "num_majority_templates": majority_template_count,
+                }
+            },
+            override=True,
+        )
         tokenized_dataset = tokenizer_helper.tokenize_data(
-            dataset,
+            raw_dataset,
             templates,
             hf_dataset_id,
             subset,
             individual_dataset_paths["tokenized"],
         )
         write_properties(
-            "tokenized",
-            tokenized_dataset,
-            individual_dataset_paths["dataset_properties"],
+            individual_dataset_paths["properties"],
+            {"tokenized": {"num_samples": len(tokenized_dataset)}},
         )
 
     batched_dataset = batcher.batch_data(
@@ -73,14 +88,16 @@ def prepare(
         individual_dataset_paths["batched"],
         batch_size,
         is_training,
-        majority_template_count,
-        template_mode,
     )
     write_properties(
-        "batched",
-        batched_dataset,
-        individual_dataset_paths["dataset_properties"],
-        batch_size,
+        individual_dataset_paths["properties"],
+        {
+            "batched": {
+                str(batch_size): {
+                    "num_batches": len(batched_dataset),
+                }
+            }
+        },
     )
     return batched_dataset
 
@@ -113,7 +130,6 @@ def run(cfg: DictConfig) -> None:
         cfg.hf_split,
         cfg.is_old_dataset,
         cfg.batch_size,
-        cfg.template_mode,
     )
 
 

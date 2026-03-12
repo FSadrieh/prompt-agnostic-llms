@@ -30,8 +30,9 @@ def collect_dataset_stats(cfg: DictConfig, split: str) -> list[dict[str, Any]]:
 
     records: list[dict[str, Any]] = []
 
+    # We want to get the statistics over all datasets
     for hf_dataset_id, subset, hf_split, _is_old_dataset in tqdm(
-        DATASETS[split], desc=f"Collecting stats for {split}"
+        DATASETS["all"][split], desc=f"Collecting stats for {split}"
     ):
         properties_path = get_individual_dataset_paths(
             data_location,
@@ -43,7 +44,7 @@ def collect_dataset_stats(cfg: DictConfig, split: str) -> list[dict[str, Any]]:
         )
 
         try:
-            properties = read_properties(properties_path["dataset_properties"])
+            properties = read_properties(properties_path["properties"])
         except FileNotFoundError:
             logger.warning(
                 f"No properties file found for dataset {hf_dataset_id} with subset {subset} and split {hf_split}. Skipping."
@@ -51,8 +52,9 @@ def collect_dataset_stats(cfg: DictConfig, split: str) -> list[dict[str, Any]]:
             continue
 
         try:
-            num_templates = properties["tokenized"]["num_templates"]
-            num_samples = properties["tokenized"]["num_samples"]
+            num_templates = int(properties["raw"]["num_templates"])
+            num_samples = int(properties["raw"]["num_samples"])
+            num_majority_templates = int(properties["raw"]["num_majority_templates"])
         except KeyError:
             logger.warning(
                 f"No properties found for dataset {hf_dataset_id} with subset {subset} and split {hf_split}. Skipping."
@@ -67,6 +69,7 @@ def collect_dataset_stats(cfg: DictConfig, split: str) -> list[dict[str, Any]]:
                 "configured_split": split,
                 "num_templates": num_templates,
                 "num_samples": num_samples,
+                "num_majority_templates": num_majority_templates,
             }
         )
 
@@ -172,12 +175,18 @@ def find_notable_datasets(cfg: DictConfig) -> None:
         all_records.extend(collect_dataset_stats(cfg, split))
 
     num_templates_all = [int(record["num_templates"]) for record in all_records]
+    num_majority_templates_all = [
+        int(record["num_majority_templates"]) for record in all_records
+    ]
     num_samples_all = [int(record["num_samples"]) for record in all_records]
 
     output_dir = os.path.join(cfg.project_dir, "data", "analysis")
     os.makedirs(output_dir, exist_ok=True)
 
     num_templates_hist_path = os.path.join(output_dir, "hist_num_templates.png")
+    num_majority_templates_hist_path = os.path.join(
+        output_dir, "hist_num_majority_templates.png"
+    )
     num_samples_hist_path = os.path.join(output_dir, "hist_num_samples.png")
     summary_path = os.path.join(output_dir, "histogram_summary.json")
 
@@ -186,6 +195,12 @@ def find_notable_datasets(cfg: DictConfig) -> None:
         "Histogram of num_templates over all datasets",
         "num_templates",
         num_templates_hist_path,
+    )
+    plot_histogram(
+        num_majority_templates_all,
+        "Histogram of num_majority_templates over all datasets",
+        "num_majority_templates",
+        num_majority_templates_hist_path,
     )
     plot_histogram_exponential_bins(
         num_samples_all,
@@ -202,6 +217,15 @@ def find_notable_datasets(cfg: DictConfig) -> None:
             "max": max(num_templates_all) if num_templates_all else None,
             **get_top_bottom_datasets(all_records, "num_templates", k=3),
         },
+        "num_majority_templates": {
+            "min": min(num_majority_templates_all)
+            if num_majority_templates_all
+            else None,
+            "max": max(num_majority_templates_all)
+            if num_majority_templates_all
+            else None,
+            **get_top_bottom_datasets(all_records, "num_majority_templates", k=3),
+        },
         "num_samples": {
             "min": min(num_samples_all) if num_samples_all else None,
             "max": max(num_samples_all) if num_samples_all else None,
@@ -213,6 +237,9 @@ def find_notable_datasets(cfg: DictConfig) -> None:
         json.dump(summary, f, indent=2)
 
     logger.info(f"Saved num_templates histogram to {num_templates_hist_path}")
+    logger.info(
+        f"Saved num_majority_templates histogram to {num_majority_templates_hist_path}"
+    )
     logger.info(f"Saved num_samples histogram to {num_samples_hist_path}")
     logger.info(f"Saved histogram summary to {summary_path}")
 

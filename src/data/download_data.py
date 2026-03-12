@@ -191,7 +191,7 @@ def _find_majority_label(
     majority_templates = list(templates.templates.items())
     for sample in samples:
         if not majority_templates:
-            return []
+            return [], 0
         templates_by_label = {}
         for template_id, template in majority_templates:
             try:
@@ -204,7 +204,7 @@ def _find_majority_label(
                 # If the template fails on the sample we skip it
                 continue
         if not templates_by_label:
-            return []
+            return [], 0
         majority_label = max(
             templates_by_label, key=lambda k: len(templates_by_label[k])
         )
