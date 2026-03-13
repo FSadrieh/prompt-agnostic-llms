@@ -29,7 +29,7 @@ only_get_status: False # Gives the status of the preprocessing without launching
 ### Merged dataset config
 dataset_name: paws_majority
 
-individual_dataset_list: paws # Name of a dictonary in src/data/dataset_definition.py that specifies which dataset to merge
+individual_dataset_list: paws # Name of a dictionary in src/data/dataset_definition.py that specifies which dataset to merge
 
 
 # Only merge parts of the datasets

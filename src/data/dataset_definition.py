@@ -1,5 +1,5 @@
-# Dictonary over the datasets per split. Each dataset has the dataset_id, the subset (or None), the hf_split so the split of the dataset on HuggingFace, and a boolean flag indicating whether to load the dataset with hf_datasets 3.6.0
-# The "all" dataset has all available individual datasets. You can create new datsets with different combination by adding a new dict entry (all used datasets need to be in all!)
+# Dictionary over the datasets per split. Each dataset has the dataset_id, the subset (or None), the hf_split so the split of the dataset on HuggingFace, and a boolean flag indicating whether to load the dataset with hf_datasets 3.6.0
+# The "all" dataset has all available individual datasets. You can create new datasets with different combination by adding a new dict entry (all used datasets need to be in all!)
 DATASETS = {
     "all": {
         "train": [
@@ -358,7 +358,12 @@ DATASETS = {
             ("paws-x", "en", "validation", False),
         ],
         "test": [
-            ("paws-x", "en", "validation", False),
+            (
+                "paws-x",
+                "en",
+                "validation",
+                False,
+            ),  # We dont have a real test split here
         ],
     },
 }

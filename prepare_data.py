@@ -74,9 +74,9 @@ class DataPreparer:
 
         ### Merged dataset args
         self.dataset_name = cfg.dataset_name
-        if cfg.dataset_name in ["raw", "tokenized"]:
+        if cfg.dataset_name in ["raw", "tokenized", "batched"]:
             raise ValueError(
-                "dataset_name cannot be 'raw' or 'tokenized'. Please specify a valid dataset name."
+                "dataset_name cannot be 'raw', 'tokenized', or 'batched'. Please specify a valid dataset name."
             )
         self.individual_dataset_list = cfg.individual_dataset_list
         self.template_mode = cfg.template_mode
@@ -110,7 +110,9 @@ class DataPreparer:
 
         # Here we can insert more filtering for now we only concatenate
         prepared_dataset = concatenate_datasets(
-            self._get_individual_datasets(DATASETS[self.individual_dataset_list][split])
+            self._get_individual_datasets(
+                DATASETS[self.individual_dataset_list][split], self.batch_sizes[split]
+            )
         )
 
         prepared_dataset = prepared_dataset.shuffle(seed=self.seed)
@@ -124,7 +126,7 @@ class DataPreparer:
     def prepare_individual_datasets(self, split: str):
         """Handles individual datasets by tokenizing and saving them to disk."""
         # We always prepare all datasets (DATASET["all"]) all other dataset in dataset_definitions.py are subset of this one
-        unfinished_datasets = self._get_indiviudal_unfinished_datasets(
+        unfinished_datasets = self._get_individual_unfinished_dataset_names(
             DATASETS["all"][split], split
         )
         if self.only_get_status:
@@ -136,7 +138,7 @@ class DataPreparer:
 
             while unfinished_datasets:
                 time.sleep(60 * 5)  # Check every 5 minutes
-                unfinished_datasets = self._get_indiviudal_unfinished_datasets(
+                unfinished_datasets = self._get_individual_unfinished_dataset_names(
                     DATASETS["all"][split], split
                 )
 
@@ -160,7 +162,7 @@ class DataPreparer:
 
         logger.info("All individual datasets are prepared.")
 
-    def _get_indiviudal_unfinished_datasets(
+    def _get_individual_unfinished_dataset_names(
         self, datasets: list[tuple[str, str | None, str, bool]], split: str
     ) -> list[tuple[str, str | None, str, bool]]:
         unfinished_datasets = []
@@ -224,7 +226,7 @@ class DataPreparer:
             "is_old_dataset=$IS_OLD_DATASET "
             f"batch_size={batch_size} "
             f"preprocessing_workers={self.preprocessing_workers} "
-            f"seed={self.seed} "
+            f"seed={self.seed}"
         )
 
         cmd = [
@@ -264,7 +266,7 @@ class DataPreparer:
         )
 
     def _get_individual_datasets(
-        self, datasets: list[tuple[str, str | None, str, bool]]
+        self, datasets: list[tuple[str, str | None, str, bool]], batch_size: int
     ) -> list[Dataset]:
         dataset_list = []
         for hf_dataset_id, subset, hf_split, __ in tqdm(
@@ -276,7 +278,7 @@ class DataPreparer:
                 subset,
                 hf_split,
                 self.tokenizer_name,
-                self.batch_sizes[hf_split],  # Or should this be split?
+                batch_size,
             )
             try:
                 properties = read_properties(individual_dataset_paths["properties"])

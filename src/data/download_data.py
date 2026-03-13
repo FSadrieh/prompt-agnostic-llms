@@ -209,7 +209,7 @@ def _find_majority_label(
                 # If the template fails on the sample we consider it a bad template and skip it in the future
                 bad_templates.append((template_id, template))
                 continue
-            # The other templates are not interesting for the majority label, but we need to check that there are not bad
+            # The other templates are not interesting for the majority label, but we need to check that they are not bad
             if (template_id, template) not in majority_templates:
                 continue
             # Only for the templates that are still in the majority_templates we check the labels

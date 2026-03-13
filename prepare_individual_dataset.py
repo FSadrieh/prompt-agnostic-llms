@@ -24,12 +24,7 @@ def prepare(
     batch_size: int,
 ) -> Dataset:
     individual_dataset_paths = get_individual_dataset_paths(
-        data_location,
-        hf_dataset_id,
-        subset,
-        hf_split,
-        tokenizer_name,
-        batch_size,
+        data_location, hf_dataset_id, subset, hf_split, tokenizer_name, batch_size
     )
 
     dataset, templates, majority_template_count, already_batched, already_tokenized = (
