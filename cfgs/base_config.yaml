@@ -12,10 +12,7 @@ run_name: null
 project_dir: /sc/projects/sci-aisc/prompt-agnostic-llms
 
 # Dataset and Sampler
-dataset:
-  firstn_datasets: 0
-  limit_examples_per_dataset: 8_000 # Set to a positive integer to limit the number of examples per dataset. Only applied after shuffling.
-  name: full
+dataset_name: full
 seed: 42
 batch_size: 16
 

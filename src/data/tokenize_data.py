@@ -54,11 +54,12 @@ class Tokenizer:
             os.makedirs(tokenized_dataset_path, exist_ok=True)
             logger.error(f"Error processing dataset {dataset_id}: {e}")
             log_error(tokenized_dataset_path, e)
+            raise e
 
 
 def make_tokenize_function(
     tokenizer: PreTrainedTokenizerFast,
-    good_templates: list[tuple[str, TemplateCollection]],
+    templates: list[tuple[str, TemplateCollection]],
     dataset_id: str,
     subset: str | None,
 ):
@@ -69,7 +70,7 @@ def make_tokenize_function(
         # As we use batched mapping we get a list of samples with one element
         sample = {k: v[0] if isinstance(v, list) else v for k, v in sample.items()}
         example_tokens, example_prompt, template_ids = [], [], []
-        for template_id, template in good_templates:
+        for template_id, template in templates:
             tokens, label = template.apply(sample)
             messages = [
                 Message(role="user", content=tokens, masked=True),

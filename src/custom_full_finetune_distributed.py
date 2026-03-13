@@ -200,7 +200,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         # ==================== DATA ARGUMENTS ====================
         self._data_location = os.path.join(cfg.project_dir, "data")
-        self._dataset_name = cfg.dataset.name
+        self._dataset_name = cfg.dataset_name
 
         # ==================== LOGGING CONFIGURATION ====================
         self._log_every_n_steps = cfg.get("log_every_n_steps", 1)
@@ -513,19 +513,10 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self._data_location,
             self._dataset_name,
             tokenizer_name,
-            cfg.dataset.get("firstn_datasets", None),
-            cfg.dataset.get("limit_examples_per_dataset", None),
             cfg.run_test,
             batch_sizes,
-            cfg.get("sanity_check_dataloading", False),
             self.test_on_val_data,
         ).values()
-
-        if cfg.dataset.get("only_tokenize_data", False):
-            self._logger.info(
-                "only_tokenize_data is set to True. Exiting after data tokenization."
-            )
-            sys.exit(0)
 
         # ==================== TRAINING FINALIZATION ====================
         # Finally update the recipe state which can only be correctly set after all of the

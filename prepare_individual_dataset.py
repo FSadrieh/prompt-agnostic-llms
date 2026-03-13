@@ -1,10 +1,11 @@
+import time
 from print_on_steroids import logger
 from torchtune import config
 from omegaconf import DictConfig
 from datasets import Dataset
 
 from src.data.download_data import get_dataset
-from src.data.utils import get_individual_dataset_paths, log_done
+from src.data.utils import get_individual_dataset_paths, log_done, write_properties
 from src.data.tokenize_data import Tokenizer
 from src.data.batch_data import Batcher
 from src.train.models import merge_model_config
@@ -26,14 +27,16 @@ def prepare(
         data_location, hf_dataset_id, subset, hf_split, tokenizer_name, batch_size
     )
 
-    dataset, templates, already_batched, already_tokenized = get_dataset(
-        individual_dataset_paths,
-        hf_dataset_id,
-        subset,
-        hf_split,
-        is_old_dataset,
+    dataset, templates, majority_template_count, already_batched, already_tokenized = (
+        get_dataset(
+            individual_dataset_paths,
+            hf_dataset_id,
+            subset,
+            hf_split,
+            is_old_dataset,
+        )
     )
-    if dataset is None or templates is None:
+    if not dataset:
         raise ValueError(
             f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}."
         )
@@ -44,21 +47,62 @@ def prepare(
 
     if already_tokenized:
         logger.info(f"Loaded tokenized {hf_dataset_id} dataset from disk.")
+        tokenized_dataset = dataset
+        del dataset
     else:
-        dataset = tokenizer_helper.tokenize_data(
-            dataset,
+        raw_dataset = dataset
+        del dataset
+        if not (templates and majority_template_count):
+            raise ValueError(
+                f"Templates and majority template count must be provided if the dataset is not already tokenized. Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}."
+            )
+        write_properties(
+            individual_dataset_paths["properties"],
+            {
+                "raw": {
+                    "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "num_samples": len(raw_dataset),
+                    "num_templates": len(templates),
+                    "num_majority_templates": majority_template_count,
+                }
+            },
+            override=True,
+        )
+        tokenized_dataset = tokenizer_helper.tokenize_data(
+            raw_dataset,
             templates,
             hf_dataset_id,
             subset,
             individual_dataset_paths["tokenized"],
         )
+        write_properties(
+            individual_dataset_paths["properties"],
+            {
+                "tokenized": {
+                    "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "num_samples": len(tokenized_dataset),
+                }
+            },
+        )
 
-    return batcher.batch_data(
-        dataset,
+    batched_dataset = batcher.batch_data(
+        tokenized_dataset,
         individual_dataset_paths["batched"],
         batch_size,
         is_training,
     )
+    write_properties(
+        individual_dataset_paths["properties"],
+        {
+            "batched": {
+                str(batch_size): {
+                    "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "num_batches": len(batched_dataset),
+                }
+            }
+        },
+    )
+    return batched_dataset
 
 
 @config.parse

@@ -28,6 +28,7 @@ def get_individual_dataset_paths(
         "batched": os.path.join(
             dataset_folder, "batched", tokenizer_name, str(batch_size)
         ),
+        "properties": os.path.join(dataset_folder, "dataset_properties.json"),
     }
 
 
@@ -37,16 +38,13 @@ def get_processed_dataset_path(
     tokenizer_name: str,
     split: str,
     batch_size: int,
-    firstn_datasets: int,
-    limit_batches_per_dataset: int,
 ) -> str:
     """Returns the path for the final processed dataset.
-    It follows the structure: data/<dataset_name>/<tokenizer_name>/<split>_<batch_size>_<firstn_datasets>_<limit_batches_per_dataset>"""
+    It follows the structure: data/<dataset_name>/<tokenizer_name>_<split>_<batch_size>"""
     return os.path.join(
         data_location,
         dataset_name,
-        tokenizer_name,
-        f"{split}_{batch_size}_{firstn_datasets}_{limit_batches_per_dataset}",
+        f"{tokenizer_name}_{split}_{batch_size}",
     )
 
 
@@ -58,12 +56,12 @@ def try_to_load_dataset(
     The split is only used for logging purposes!"""
     try:
         dataset = Dataset.load_from_disk(data_path)
-        logger.info(
-            f"{processing_step} data for {split} already exists at {data_path}."
-        )
+        logger.info(f"{processing_step} data for {split} exists at {data_path}.")
         return dataset
     except OSError:
-        logger.info(f"{processing_step} data for {split} does not exist. Preparing...")
+        logger.info(
+            f"{processing_step} data for {split} does not exist at {data_path}."
+        )
         return None
 
 
@@ -109,3 +107,32 @@ def check_error(dataset_path: str) -> str | None:
             error_data = json.load(f)
         return error_data
     return None
+
+
+def write_properties(
+    properties_path: str,
+    payload: dict,
+    override: bool = False,
+):
+    """Write properties of the dataset to a json file for debugging and analysis purposes."""
+    if not override:
+        if not os.path.exists(properties_path):
+            raise FileNotFoundError(
+                f"Properties file not found at {properties_path}. Should be created during the 'raw' processing step."
+            )
+        with open(properties_path, "r") as f:
+            properties = json.load(f)
+        properties.setdefault("batched", {})
+    else:
+        properties = {}
+
+    properties.update(payload)
+    with open(properties_path, "w") as f:
+        json.dump(properties, f, indent=2)
+
+
+def read_properties(properties_path: str) -> dict:
+    """Read properties of the dataset from a json file."""
+    with open(properties_path, "r") as f:
+        properties = json.load(f)
+    return properties

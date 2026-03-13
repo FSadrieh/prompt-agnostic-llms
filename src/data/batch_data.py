@@ -28,7 +28,11 @@ class Batcher:
         is_training: bool,
     ) -> Dataset:
         dataset = tokenized_dataset.map(
-            make_preprocess_function(self.tokenizer, is_training, self.pad_token_id),
+            make_preprocess_function(
+                self.tokenizer,
+                is_training,
+                self.pad_token_id,
+            ),
             batched=True,
             batch_size=batch_size,  # Keep it this way to only need to flush once
             remove_columns=tokenized_dataset.column_names,
@@ -184,6 +188,7 @@ def make_preprocess_function(
             )
             template_batches.append(_flush_batch(single_template_batch))
 
-        return {"batches": template_batches}
+        # The brackets are important to tell the map function that the template_batches belong together in one bigger batch
+        return {"batches": [template_batches]}
 
     return preprocess_function

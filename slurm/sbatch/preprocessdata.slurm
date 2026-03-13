@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=Preprocess
-#SBATCH --output=slurm/output/preprocess_${SLURM_JOB_NAME}.txt
-#SBATCH --error=slurm/error/preprocess_${SLURM_JOB_NAME}.txt
+#SBATCH --output=slurm/output/preprocess.txt
+#SBATCH --error=slurm/error/preprocess.txt
 #SBATCH --partition=cpu-batch
 #SBATCH --account=sci-demelo
 #SBATCH --exclude=ga03
@@ -21,4 +21,4 @@ source ~/.bash_profile
 
 conda activate tune
 
-python prepare_data.py --config cfgs/base_data_config.yaml model_name="${MODEL_NAME}"
+python prepare_data.py --config cfgs/base_data_config.yaml model_name="${MODEL_NAME}" should_prepare_individual_datasets=true
