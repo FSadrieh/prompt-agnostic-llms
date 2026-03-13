@@ -71,7 +71,7 @@ def make_tokenize_function(
         sample = {k: v[0] if isinstance(v, list) else v for k, v in sample.items()}
         example_tokens, example_prompt, template_ids = [], [], []
         for template_id, template in templates:
-                tokens, label = template.apply(sample)
+            tokens, label = template.apply(sample)
             messages = [
                 Message(role="user", content=tokens, masked=True),
                 Message(role="assistant", content="", masked=True),

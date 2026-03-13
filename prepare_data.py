@@ -135,10 +135,10 @@ class DataPreparer:
             self._submit_dataset_array_jobs(split, unfinished_datasets)
 
             while unfinished_datasets:
+                time.sleep(60 * 5)  # Check every 5 minutes
                 unfinished_datasets = self._get_indiviudal_unfinished_datasets(
                     DATASETS["all"][split], split
                 )
-                time.sleep(60 * 5)  # Check every 5 minutes
 
         # If we do not launch sbatch jobs we prepare all datasets sequentially to merge them
         else:
