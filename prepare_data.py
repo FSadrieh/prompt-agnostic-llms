@@ -2,10 +2,11 @@ import os
 import subprocess
 import sys
 import time
+import json
 
 from datasets import Dataset, concatenate_datasets
 from dotenv import load_dotenv
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 from print_on_steroids import logger
 from torchtune import config
 from tqdm import tqdm
@@ -32,13 +33,14 @@ load_dotenv()
 class DataPreparer:
     """Prepares the dataset by tokenizing and preprocessing it.
 
-    Note: This class works on the our dataset level, thus combining multiple datasets into one."""
+    Note: This class works on the our dataset level, thus combining multiple datasets into one.
+    """
 
     def __init__(self, cfg: DictConfig):
         if cfg.debug:
             wait_for_debugger(True)
 
-        self.should_prepare_individual_datasets = cfg.should_prepare_individual_datasets
+        self.cfg = cfg
 
         ### Shared data args
         self.batch_sizes = {
@@ -46,9 +48,7 @@ class DataPreparer:
             "validation": cfg.batch_size_val,
             "test": cfg.batch_size_test,
         }
-        self.seed = cfg.seed
         self.data_location = os.path.join(cfg.project_dir, "data")
-        self.preprocessing_workers = cfg.preprocessing_workers
         self.tokenizer_name = cfg.tokenizer._component_.split(".")[-1]
         self.hf_home = os.path.join(cfg.project_dir, ".cache", "hf_home")
         self.hf_datasets_cache = os.path.join(self.hf_home, "datasets")
@@ -56,38 +56,30 @@ class DataPreparer:
         self.transformers_cache = os.path.join(self.hf_home, "transformers")
 
         ### Individual dataset args
-        self.model_name = cfg.model_name
         tokenizer = config.instantiate(cfg.tokenizer)
         tokenizer.pad_id = tokenizer.eos_id
         self.tokenize_helper = Tokenizer(
             tokenizer,
-            self.preprocessing_workers,
+            cfg.preprocessing_workers,
         )
         self.batcher = Batcher(
             tokenizer,
-            self.preprocessing_workers,
-            self.seed,
+            cfg.preprocessing_workers,
+            cfg.seed,
         )
         # TODO: Maybe we could also have this for the other mode?
         self.only_get_status = cfg.get("only_get_status", False)
-        self.launch_sbatch = cfg.launch_sbatch
 
         ### Merged dataset args
-        self.dataset_name = cfg.dataset_name
         if cfg.dataset_name in ["raw", "tokenized", "batched"]:
             raise ValueError(
                 "dataset_name cannot be 'raw', 'tokenized', or 'batched'. Please specify a valid dataset name."
             )
-        self.individual_dataset_list = cfg.individual_dataset_list
-        self.template_mode = cfg.template_mode
-
-        # TODO: Filter options like limit_batches_per_dataset are currently not implemented.
-        self.limit_batches_per_dataset = cfg.limit_batches_per_dataset
 
     def prepare_data(self, split: str):
         """Prepares the data for the given split by tokenizing and preprocessing it."""
 
-        if self.should_prepare_individual_datasets or self.only_get_status:
+        if self.cfg.should_prepare_individual_datasets or self.only_get_status:
             # We prepare the underlying individual datasets
             self.prepare_individual_datasets(split)
             return
@@ -95,7 +87,7 @@ class DataPreparer:
         # Merge the datasets in some new way (e.g. concatenate and shuffle) and save the merged dataset to disk
         processed_data_path = get_processed_dataset_path(
             self.data_location,
-            self.dataset_name,
+            self.cfg.dataset_name,
             self.tokenizer_name,
             split,
             self.batch_sizes[split],
@@ -111,16 +103,23 @@ class DataPreparer:
         # Here we can insert more filtering for now we only concatenate
         prepared_dataset = concatenate_datasets(
             self._get_individual_datasets(
-                DATASETS[self.individual_dataset_list][split], self.batch_sizes[split]
+                DATASETS[self.cfg.individual_dataset_list][split],
+                self.batch_sizes[split],
             )
         )
 
-        prepared_dataset = prepared_dataset.shuffle(seed=self.seed)
+        prepared_dataset = prepared_dataset.shuffle(seed=self.cfg.seed)
         # Save the processed dataset
         prepared_dataset.save_to_disk(
-            processed_data_path, num_proc=self.preprocessing_workers
+            processed_data_path, num_proc=self.cfg.preprocessing_workers
         )
         log_done(processed_data_path)
+        cfg_dict = OmegaConf.to_container(self.cfg, resolve=True)
+        with open(
+            os.path.join(processed_data_path, "config.json"), "w", encoding="utf-8"
+        ) as f:
+            json.dump(cfg_dict, f, indent=2, ensure_ascii=True)
+
         logger.info(f"Saved {split} dataset to {processed_data_path}")
 
     def prepare_individual_datasets(self, split: str):
@@ -129,10 +128,10 @@ class DataPreparer:
         unfinished_datasets = self._get_individual_unfinished_dataset_names(
             DATASETS["all"][split], split
         )
-        if self.only_get_status:
+        if self.cfg.get("only_get_status", False):
             return
 
-        if self.launch_sbatch and unfinished_datasets:
+        if self.cfg.launch_sbatch and unfinished_datasets:
             logger.info("Launching sbatch jobs for individual dataset preparation.")
             self._submit_dataset_array_jobs(split, unfinished_datasets)
 
@@ -181,7 +180,7 @@ class DataPreparer:
                 unfinished_datasets.append(
                     (hf_dataset_id, subset, hf_split, is_old_dataset)
                 )
-                if self.only_get_status:
+                if self.cfg.get("only_get_status", False):
                     error = check_error(batched_dataset_path)
                     error = f"Error: {error}" if error else "No error log found."
                     logger.warning(
@@ -202,7 +201,7 @@ class DataPreparer:
         os.makedirs(self.transformers_cache, exist_ok=True)
 
         todo_file = os.path.join(
-            "unprepared_datasets", f"prepare_{self.dataset_name}_{split}.txt"
+            "unprepared_datasets", f"prepare_{self.cfg.dataset_name}_{split}.txt"
         )
 
         with open(todo_file, "w", encoding="utf-8") as f:
@@ -216,7 +215,7 @@ class DataPreparer:
             "IFS=';' read -r HF_DATASET_ID SUBSET HF_SPLIT IS_OLD_DATASET <<< \"$ENTRY\" && "
             "python prepare_individual_dataset.py "
             "--config cfgs/base_data_config.yaml "
-            f"model_name={self.model_name} "
+            f"model_name={self.cfg.model_name} "
             f"data_location={self.data_location} "
             f"tokenizer_name={self.tokenizer_name} "
             f"is_training={bool(split == 'train')} "
@@ -225,8 +224,8 @@ class DataPreparer:
             'hf_split="$HF_SPLIT" '
             "is_old_dataset=$IS_OLD_DATASET "
             f"batch_size={batch_size} "
-            f"preprocessing_workers={self.preprocessing_workers} "
-            f"seed={self.seed}"
+            f"preprocessing_workers={self.cfg.preprocessing_workers} "
+            f"seed={self.cfg.seed}"
         )
 
         cmd = [
@@ -247,7 +246,7 @@ class DataPreparer:
             "--partition=cpu-batch",
             "--account=sci-demelo",
             "--nodes=1",
-            f"--cpus-per-task={self.preprocessing_workers}",
+            f"--cpus-per-task={self.cfg.preprocessing_workers}",
             "--mem=256G",
             "--time=24:00:00",
             "--wrap",
@@ -286,12 +285,16 @@ class DataPreparer:
                     properties["raw"]["num_majority_templates"]
                 )
                 num_templates = int(properties["raw"]["num_templates"])
+                if num_majority_templates < 2:
+                    raise ValueError(
+                        f"The dataset ({hf_dataset_id};{subset};{hf_split}) has only {num_majority_templates} majority templates it should not have been prepared."
+                    )
                 if (
-                    num_majority_templates < 2
-                    or num_templates - num_majority_templates < 1
+                    num_templates - num_majority_templates < 1
+                    and self.cfg.template_mode in "other"
                 ):
                     raise ValueError(
-                        f"The templates of this dataset are wrong. It has {num_majority_templates} majority templates and {num_templates - num_majority_templates} other templates."
+                        f"The dataset ({hf_dataset_id};{subset};{hf_split}) has only {num_templates - num_majority_templates} other templates. You cannot use template_mode 'other' for this dataset."
                     )
                 dataset = try_to_load_dataset(
                     individual_dataset_paths["batched"],
@@ -312,22 +315,22 @@ class DataPreparer:
     def _apply_template_mode(
         self, dataset: Dataset, num_majority_templates: int
     ) -> Dataset:
-        if self.template_mode == "majority":
+        if self.cfg.template_mode == "majority":
             filter_func = lambda x: {"batches": x["batches"][:num_majority_templates]}
-        elif self.template_mode == "other":
+        elif self.cfg.template_mode == "other":
             filter_func = lambda x: {"batches": x["batches"][num_majority_templates:]}
-        elif self.template_mode == "all":
+        elif self.cfg.template_mode == "all":
             filter_func = lambda x: {"batches": x["batches"]}
         else:
             raise ValueError(
-                f"Invalid template_mode: {self.template_mode}. Must be one of 'majority', 'other' or 'all'."
+                f"Invalid template_mode: {self.cfg.template_mode}. Must be one of 'majority', 'other' or 'all'."
             )
 
         return dataset.map(
             filter_func,
             batched=False,
-            num_proc=self.preprocessing_workers,
-            desc=f"Applying template mode {self.template_mode}",
+            num_proc=self.cfg.preprocessing_workers,
+            desc=f"Applying template mode {self.cfg.template_mode}",
         )
 
 
