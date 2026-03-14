@@ -1271,27 +1271,28 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
     def calculate_gradient_metrics(
         self, grads_per_template: torch.Tensor
     ) -> dict[str, float]:
+        if isinstance(grads_per_template, DTensor):
+            grads_per_template = grads_per_template.to_local()
+        # Metrics over all gradients
         mean_grad = grads_per_template.mean(dim=0, keepdim=True)
         grad_norms = grads_per_template.norm(dim=1)
-        # Manual cosine similarity to avoid DTensor incompatibility with clamp_min_
-        dot_product = (grads_per_template * mean_grad).sum(dim=1)
-        grads_norm = grads_per_template.norm(dim=1)
-        mean_norm = mean_grad.norm(dim=1).squeeze()
-        cos_sims = dot_product / (grads_norm * mean_norm + 1e-8)
-        l2_dists = torch.norm(grads_per_template - mean_grad, dim=1)
-
-        # Manual std/var computation to avoid DTensor incompatibility
         grad_norms_mean = grad_norms.mean()
-        grad_norms_std = ((grad_norms - grad_norms_mean).pow(2).mean()).sqrt()
+        grad_norms_std = grad_norms.std()
+        cos_sims = torch.nn.functional.cosine_similarity(
+            grads_per_template, mean_grad.expand_as(grads_per_template), dim=1
+        )
         cos_sims_mean = cos_sims.mean()
-        cos_sims_std = ((cos_sims - cos_sims_mean).pow(2).mean()).sqrt()
+        cos_sims_std = cos_sims.std()
+        l2_dists = torch.norm(
+            grads_per_template - mean_grad.expand_as(grads_per_template), dim=1
+        )
         l2_dists_mean = l2_dists.mean()
-        l2_dists_std = ((l2_dists - l2_dists_mean).pow(2).mean()).sqrt()
-        grad_variance = (
-            (grads_per_template - grads_per_template.mean(dim=0, keepdim=True))
-            .pow(2)
-            .mean(dim=0)
-        ).mean()
+        l2_dists_std = l2_dists.std()
+        grad_variance = grads_per_template.var(dim=0).mean()
+
+        # Metrics over gradients per parameter
+        zero_gradients_count = (grads_per_template == 0).sum()
+        zero_gradient_pct = zero_gradients_count / grads_per_template.numel()
 
         gradient_metrics = {
             "grad/norms_mean": grad_norms_mean.item(),
@@ -1301,6 +1302,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             "grad/l2_dists_mean": l2_dists_mean.item(),
             "grad/l2_dists_std": l2_dists_std.item(),
             "grad/variance": grad_variance.item(),
+            "grad/zero_gradient_pct": zero_gradient_pct.item(),
         }
         del grads_per_template
         del mean_grad
