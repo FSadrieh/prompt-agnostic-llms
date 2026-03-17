@@ -144,7 +144,7 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
                     for key, value in new_shard_metrics.items():
                         shard_metrics[key] = shard_metrics.get(
                             key, torch.tensor(0.0, device=grads_per_template.device)
-                        ) + value * (shard_size / grads_per_template.shape[1])
+                        ) + value * (shard.shape[1] / grads_per_template.shape[1])
                 return aggregated_grads, shard_metrics
 
             return sharded_aggregation_fn
@@ -267,7 +267,7 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
         if gradient_aggregation_type == "single":
             _aggregate = wrap_aggregation_fn(single_template_aggregation)
         elif gradient_aggregation_type == "mean":
-            _aggregate = mean_aggregation
+            _aggregate = mean_aggregation # Handles DTensor internally, no need to wrap
         elif gradient_aggregation_type == "mean_non_zero":
             _aggregate = wrap_aggregation_fn(
                 shard_aggregation_fn(mean_non_zero_aggregation)
@@ -282,7 +282,8 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
             _aggregate = wrap_aggregation_fn(shard_aggregation_fn(variance_aggregation))
         else:
             raise ValueError(
-                f"Unknown gradient aggregation method: {gradient_aggregation_type}. Supported methods are 'mean', 'mean_non_zero', 'median', 'single', 'sign_agreement'."
+                f"Unknown gradient aggregation method: {gradient_aggregation_type}. "
+                f"Supported methods are 'single', 'mean', 'mean_non_zero', 'median', 'sign_agreement', 'variance'."
             )
 
         self.aggregate = _aggregate

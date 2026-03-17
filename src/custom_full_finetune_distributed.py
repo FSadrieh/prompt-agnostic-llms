@@ -1278,21 +1278,23 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         grad_norms = grads_per_template.norm(dim=1)
         grad_norms_mean = grad_norms.mean()
         grad_norms_std = grad_norms.std()
+        del grad_norms
         cos_sims = torch.nn.functional.cosine_similarity(
-            grads_per_template, mean_grad.expand_as(grads_per_template), dim=1
+            grads_per_template, mean_grad, dim=1
         )
         cos_sims_mean = cos_sims.mean()
         cos_sims_std = cos_sims.std()
+        del cos_sims
         l2_dists = torch.norm(
-            grads_per_template - mean_grad.expand_as(grads_per_template), dim=1
+            grads_per_template - mean_grad, dim=1
         )
         l2_dists_mean = l2_dists.mean()
         l2_dists_std = l2_dists.std()
+        del l2_dists
         grad_variance = grads_per_template.var(dim=0).mean()
 
         # Metrics over gradients per parameter
-        zero_gradients_count = (grads_per_template == 0).sum()
-        zero_gradient_pct = zero_gradients_count / grads_per_template.numel()
+        zero_gradient_pct = 1.0 - grads_per_template.count_nonzero() / grads_per_template.numel()
 
         gradient_metrics = {
             "grad/norms_mean": grad_norms_mean.item(),
@@ -1302,7 +1304,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             "grad/l2_dists_mean": l2_dists_mean.item(),
             "grad/l2_dists_std": l2_dists_std.item(),
             "grad/variance": grad_variance.item(),
-            "grad/zero_gradient_pct": zero_gradient_pct.item(),
+            "grad/zero_gradient_pct": zero_gradient_pct,
         }
         del grads_per_template
         del mean_grad

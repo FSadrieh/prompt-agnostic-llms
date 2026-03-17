@@ -291,7 +291,7 @@ class DataPreparer:
                     )
                 if (
                     num_templates - num_majority_templates < 1
-                    and self.cfg.template_mode in "other"
+                    and self.cfg.template_mode == "other"
                 ):
                     raise ValueError(
                         f"The dataset ({hf_dataset_id};{subset};{hf_split}) has only {num_templates - num_majority_templates} other templates. You cannot use template_mode 'other' for this dataset."
