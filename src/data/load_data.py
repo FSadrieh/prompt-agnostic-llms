@@ -2,6 +2,7 @@ import torch
 from datasets import load_from_disk
 from print_on_steroids import logger
 from torchdata.stateful_dataloader import StatefulDataLoader
+from torchdata.stateful_dataloader.sampler import StatefulDistributedSampler
 
 from src.data.utils import get_processed_dataset_path
 
@@ -13,6 +14,9 @@ def get_dataloaders(
     run_test: bool,
     batch_sizes: dict[str, int],
     test_on_val_data: bool,
+    seed: int,
+    dp_degree: int,
+    dp_rank: int,
 ) -> dict[str, StatefulDataLoader | None]:
     """Function to get the dataloaders for training, validation and testing.
 
@@ -28,8 +32,6 @@ def get_dataloaders(
 
     Hint: You must first prepare the data using the prepare_data.py script before using this function.
     """
-
-    # TODO: Shard dataset
 
     dataset_args = {
         "data_location": data_location,
@@ -52,9 +54,13 @@ def get_dataloaders(
                 "batch_size": batch_sizes[split],
             }
         )
+        sampler = StatefulDistributedSampler(
+            dataset, num_replicas=dp_degree, rank=dp_rank, shuffle=split=="train", seed=seed
+        )
         dataloaders[split] = StatefulDataLoader(
             dataset=dataset,
             batch_size=1,
+            sampler=sampler,
             collate_fn=_get_collator(),
             drop_last=False,
         )

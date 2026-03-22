@@ -7,23 +7,20 @@
 import os
 import sys
 import time
-from functools import partial
 from typing import Any, Optional, Union
 from warnings import warn
 
 import torch
 from omegaconf import DictConfig
 from torch import nn
+from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.distributed import destroy_process_group, init_process_group
 from torch.distributed.tensor import DTensor
-from torch.distributed.tensor.parallel import parallelize_module
 from torch.optim import Optimizer
-from torchao.float8 import precompute_float8_dynamic_scale_for_fsdp
 from torchmetrics.text import BLEUScore, Perplexity, ROUGEScore, SQuAD
 from torchtune import config, modules, training, utils
 from torchtune.modules.embedding_utils import resize_token_embeddings
 from torchtune.modules.loss import SFTLoss
-from torchtune.modules.moe import utils as moe_utils
 from torchtune.recipe_interfaces import FTRecipeInterface
 from torchtune.training import (
     PROFILER_KEY,
@@ -36,10 +33,7 @@ from torchtune.training.checkpointing._checkpoint_client import (
     TrainingProgress,
 )
 from torchtune.training.lr_schedulers import get_lr
-from torchtune.training.quantization import (
-    convert_to_float8_training,
-    is_fp8_tensorwise_scaling,
-)
+from torchtune.training.quantization import convert_to_float8_training
 from tqdm import tqdm
 from glob import glob
 
@@ -66,12 +60,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
     distributed training and can be run on a single node (1 to 8 GPUs).
 
     Features:
-        - FSDP. Supported using PyTorch's FSDP APIs. CPU offload of parameters, gradients, and optimizer states
-            is supported via ``fsdp_cpu_offload``. Resharding of parameters after the forward pass is
-            done by default (corresponding to FULL_SHARD sharding strategy), but can be disabled by setting the config
-            ``fsdp_reshard_after_forward`` to False (this corresponds to SHARD_GRAD_OP sharding strategy).
-            DDP is currently not supported. Training on CPU is not supported.
-
         - Activation Checkpointing. This can be controlled using the ``enable_activation_checkpointing``
             flag. Activation checkpointing helps reduce the memory footprint since we no longer keep
             activations in memory and instead recompute them during the backward pass. This is especially
@@ -153,50 +141,13 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         # ==================== DISTRIBUTED TRAINING SETUP ====================
         # Set up the backend for distributed training (NCCL, GLOO, etc.)
-        self._enable_async_checkpointing = cfg.get("enable_async_checkpointing", False)
-        self.fsdp_cpu_offload = cfg.get("fsdp_cpu_offload", False)
-        self.distributed_backend = training.get_distributed_backend(
-            device_type,
-            offload_ops_to_cpu=self.fsdp_cpu_offload
-            or self._enable_async_checkpointing,
-        )
+        self.distributed_backend = "nccl" if device_type == "cuda" else "gloo"
         init_process_group(self.distributed_backend)
         self.world_size, self.rank = utils.get_world_size_and_rank()
+
         self._is_rank_zero = self.rank == 0
         if cfg.debug:
             wait_for_debugger(self._is_rank_zero)
-
-        # Initialize distributed variables
-        self.tp_plan = cfg.get("tensor_parallel_plan", None)
-        self.tp_degree = cfg.get("tensor_parallel_dim", 1)
-        if self.tp_degree > 1 and self.tp_plan is None:
-            raise ValueError(
-                "Tensor Parallel plan needs to be provided when tensor parallel is enabled."
-            )
-        if self.tp_degree > 1:
-            # DTensor does not support grouped_mm yet
-            moe_utils.use_grouped_mm = False
-        self.cp_degree = cfg.get("context_parallel_dim", 1)
-        data_shard = cfg.get("data_parallel_shard_dim", -1)  # -1 means to infer
-        data_replicate = cfg.get("data_parallel_replicate_dim", 1)
-
-        # Set up n-d device mesh
-        self.parallel_dims = training.ParallelDims(
-            dp_replicate=data_replicate,
-            dp_shard=data_shard,
-            tp=self.tp_degree,
-            cp=self.cp_degree,
-            world_size=self.world_size,
-        )
-        self.world_mesh = self.parallel_dims.build_mesh(device_type=device_type)
-        if self.parallel_dims.dp_enabled:
-            dp_mesh = self.world_mesh["dp"]
-            self.dp_degree, self.dp_rank = (
-                dp_mesh.size(),
-                dp_mesh.get_local_rank(),
-            )
-        else:
-            self.dp_degree, self.dp_rank = 1, 0
 
         # ==================== DATA ARGUMENTS ====================
         self._data_location = os.path.join(cfg.project_dir, "data")
@@ -235,17 +186,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._activation_offloading_use_streams = cfg.get(
             "activation_offloading_use_streams", True
         )
-        if (
-            self._enable_activation_offloading
-            and self._activation_offloading_use_streams
-            and self.parallel_dims.tp_enabled
-        ):
-            warn(
-                message=(
-                    "Using activation offloading with streams is not advised in tensor parallel, and may "
-                    "cause unstable training. It is advised to set activation_offloading_use_streams: False"
-                )
-            )
         if self._enable_activation_offloading:
             if device_type != "cuda":
                 raise RuntimeError(
@@ -356,6 +296,11 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._evaluate_gradients_in_val = cfg.get("evaluate_gradients_in_val", False)
         self.test_on_val_data = cfg.test_on_val_data
 
+    @property
+    def _model_module(self) -> nn.Module:
+        """Return the underlying model, regardless of whether DDP wrapping is active."""
+        return self._model.module if isinstance(self._model, DDP) else self._model
+
     def _update_recipe_state(self, ckpt_dict: dict[str, Any]) -> None:
         """
         Updates the recipe state from checkpoint.
@@ -402,11 +347,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         model, tokenizer, loss, optimizer, lr scheduler, sampler, and dataloader.
         """
         # ==================== INITIAL SETUP & COMPILATION ====================
-        if self.fsdp_cpu_offload:
-            # Utilize all available CPU cores for intra-op parallelism. This provides ~2x
-            # speed up when benchmarking fused AdamW on CPU
-            training.set_torch_num_threads()
-
         if self._is_rank_zero:
             self._metric_logger = config.instantiate(self._metric_logger)
             # log config with parameter override
@@ -444,9 +384,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             enable_activation_checkpointing=self._enable_activation_checkpointing,
             enable_activation_offloading=self._enable_activation_offloading,
             activation_offloading_use_streams=self._activation_offloading_use_streams,
-            custom_sharded_layers=cfg.get("custom_sharded_layers", None),
-            fsdp_cpu_offload=self.fsdp_cpu_offload,
-            reshard_after_forward=cfg.get("fsdp_reshard_after_forward", True),
             model_state_dict=checkpoint_dict[training.MODEL_KEY],
             ac_mode=cfg.get("ac_mode", None),
             ac_option=cfg.get("ac_option", None),
@@ -489,7 +426,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # ==================== LOSS FUNCTION SETUP ====================
         self._loss_fn = config.instantiate(cfg.loss)
         if isinstance(self._loss_fn, SFTLoss):
-            self._loss_fn.set_model_output(self._model)
+            self._loss_fn.set_model_output(self._model_module)
 
         if self._compile_loss:
             training.compile_loss(self._loss_fn, verbose=self._is_rank_zero)
@@ -516,6 +453,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             cfg.run_test,
             batch_sizes,
             self.test_on_val_data,
+            self.seed,
+            self.world_size,
+            self.rank,
         ).values()
 
         # ==================== TRAINING FINALIZATION ====================
@@ -552,7 +492,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         ### OWN CODE ###
         self.acc = initialize_acc(
-            self._model.tok_embeddings.weight.shape[0],
+            self._model_module.tok_embeddings.weight.shape[0],
             self._device,
         )
 
@@ -660,9 +600,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             assert (
                 cfg_profiler.get("_component_")
                 == "torchtune.training.setup_torch_profiler"
-            ), (
-                "Only torch profiler supported currently: component must be `torchtune.training.setup_torch_profiler`"
-            )
+            ), "Only torch profiler supported currently: component must be `torchtune.training.setup_torch_profiler`"
 
         profiler, profiler_cfg = config.instantiate(cfg_profiler)
 
@@ -684,28 +622,25 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         enable_activation_checkpointing: bool,
         enable_activation_offloading: bool,
         activation_offloading_use_streams: bool,
-        fsdp_cpu_offload: bool,
-        reshard_after_forward: bool,
         model_state_dict: dict[str, Any],
-        custom_sharded_layers: Optional[list[str]] = None,
         ac_mode: Optional[str] = None,
         ac_option: Optional[int] = None,
     ) -> nn.Module:
         """
         Model initialization has some important considerations:
-           a. To minimize GPU peak memory, we initialize the model on meta device with
-              the right dtype
-           b. All ranks calls ``load_state_dict`` without peaking CPU RAMs since
-              full state dicts are loaded with ``torch.load(mmap=True)``
+              a. Keep setup simple for DDP by instantiating the full model directly on each
+                  rank/device.
+              b. Every rank loads the full checkpoint so all replicas are identical before DDP
+                  verification.
         """
 
         utils.log_rank_zero(
             self._logger,
-            "Distributed training is enabled. Instantiating model and loading checkpoint on Rank 0 ...",
+            "Distributed training is enabled. Instantiating model and loading checkpoint on all ranks ...",
         )
         init_start = time.perf_counter()
 
-        with training.set_default_dtype(self._dtype), torch.device("meta"):
+        with training.set_default_dtype(self._dtype), self._device:
             model = config.instantiate(cfg_model)
 
         if self._compile_model:
@@ -717,35 +652,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 raise RuntimeError(
                     "Float8 fine-tuning requires PyTorch 2.8.0.dev20250318 or later."
                 )
-            if self.tp_plan is not None:
-                raise ValueError(
-                    "FP8 training does not support tensor parallelism yet. "
-                    "This will be enabled in the near future."
-                )
-            if self.cp_degree > 1:
-                raise ValueError(
-                    "Context Parallel for fp8 training is not currently supported"
-                )
             model = convert_to_float8_training(model, self._fp8_recipe_name)
-
-        # Apply tensor parallelism to the model
-        if self.parallel_dims.tp_enabled:
-            if not self.parallel_dims.dp_enabled and self.fsdp_cpu_offload:
-                raise ValueError(
-                    "Tensor parallelism is not supported with FSDP CPU offloading when data parallelism is disabled."
-                )
-            # Use the local number (num_heads, num_kv_heads, embed_dim) to account for tensor parallel
-            model = training.prepare_mha_for_tp(model, self.world_mesh["tp"])
-            if self.tp_plan is not None:
-                self.tp_plan = config.instantiate(
-                    self.tp_plan,
-                    model=model,
-                )
-            parallelize_module(
-                model,
-                self.world_mesh["tp"],
-                parallelize_plan=self.tp_plan,
-            )
 
         # We currently have two versions of activation checkpointing in this recipe
         # for testing and BC purposes. ``enable_activation_checkpointing`` controls
@@ -766,50 +673,14 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 model, auto_wrap_policy={modules.TransformerSelfAttentionLayer}
             )
 
-        # Apply Fully Sharded Data Parallelism to the model
-        if self.parallel_dims.dp_shard_enabled:
-            fsdp_shard_conditions = [
-                partial(
-                    training.get_shard_conditions,
-                    names_to_match=custom_sharded_layers,
-                )
-            ]
-
-            if self.parallel_dims.dp_replicate_enabled:
-                dp_mesh_dim_names = ("dp_replicate", "dp_shard")
-            else:
-                dp_mesh_dim_names = ("dp_shard",)
-
-            training.shard_model(
-                model=model,
-                shard_conditions=fsdp_shard_conditions,
-                cpu_offload=fsdp_cpu_offload,
-                reshard_after_forward=reshard_after_forward,
-                dp_mesh=self.world_mesh[dp_mesh_dim_names],
-            )
-
-        # Define context manager for context parallelism
-        self.context_parallel_manager = training.get_context_parallel_manager(
-            enabled=self.cp_degree > 1,
-            world_mesh=self.world_mesh,
-            model=model,
-        )
-
         with training.set_default_dtype(self._dtype), self._device:
             for m in model.modules():
                 # RoPE is not covered in state dict
                 if hasattr(m, "rope_init"):
                     m.rope_init()
 
-        # This method will convert the full model state dict into a sharded state
-        # dict and load into the model
-        training.load_from_full_model_state_dict(
-            model,
-            model_state_dict,
-            self._device,
-            strict=True,
-            cpu_offload=fsdp_cpu_offload,
-        )
+        # Load the full checkpoint directly on every rank for a simple DDP setup.
+        model.load_state_dict(model_state_dict, strict=True)
 
         # activation offloading
         self.activations_handling_ctx = training.get_act_offloading_ctx_manager(
@@ -828,9 +699,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             memory_stats = training.get_memory_stats(device=self._device)
             training.log_memory_stats(memory_stats)
 
-        # synchronize before training begins
-        if self._device.type != "cpu":
-            torch.distributed.barrier(device_ids=[self._device.index])
+        if self.world_size > 1:
+            model = DDP(model, device_ids=[self._device])
+            utils.log_rank_zero(self._logger, "Model successfully wrapped with DDP.")
 
         return model
 
@@ -842,7 +713,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         optimizer = config.instantiate(cfg_optimizer, self._model.parameters())
         if opt_state_dict:
             training.load_from_full_optimizer_state_dict(
-                self._model,
+                self._model_module,
                 optimizer,
                 opt_state_dict,
                 self._device,
@@ -874,7 +745,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # Compute loss
         loss: torch.Tensor = self._loss_fn(outputs, batch["labels"])
 
-        logits: torch.Tensor = self._model.output(outputs)
+        logits: torch.Tensor = self._model_module.output(outputs)
 
         del outputs
         return loss, logits
@@ -956,6 +827,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # self.epochs_run should be non-zero when we're resuming from a checkpoint
         for curr_epoch in range(self.epochs_run, self.total_epochs):
             pbar = tqdm(total=self._steps_per_epoch, disable=not self._is_rank_zero)
+            self._dataloader.sampler.set_epoch(curr_epoch)
             for idx, batch in enumerate(self._dataloader):
                 # Start tracking CUDA memory for active steps for just the first epoch
                 if (
@@ -998,16 +870,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                     if self._lr_scheduler is not None:
                         self._lr_scheduler.step()
 
-                    # If float8 training is enabled, perform a single all-reduce to compute the
-                    # scale for all float8 parameters efficiently instead of doing many small
-                    # all-reduces for each parameter
-                    if (
-                        self._enable_fp8_training
-                        and is_fp8_tensorwise_scaling(self._fp8_recipe_name)
-                        and self.dp_degree > 1
-                    ):
-                        precompute_float8_dynamic_scale_for_fsdp(self._model)
-
                     pbar.update(1)
                     pbar.set_description(f"{curr_epoch + 1}|{self.global_step}")
 
@@ -1023,7 +885,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                                 "lr": get_lr(self._optimizer),
                                 "tokens_per_second_per_gpu": (
                                     total_metrics["num_tokens"]
-                                    / self.parallel_dims.non_data_parallel_size
                                 )
                                 / (time_per_step * self.world_size),
                             }
@@ -1247,14 +1108,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             _add_to_metric("loss", metrics_per_template["loss"][template])
             _add_to_metric("num_tokens", num_tokens)
 
-        # Analyze the gradients (only on rank 0 to avoid redundant computation)
-        if self._is_rank_zero and self._evaluate_gradients_in_val:
-            gradient_metrics = self.calculate_gradient_metrics(
-                metrics_per_template["grads"]
-            )
-            for key, value in gradient_metrics.items():
-                running_metrics[key] = running_metrics[key] + value
-
         # Fill and log the sample table
         if self._is_rank_zero and wandb.run is not None and batch_idx == 0:
             for i in range(self.samples_in_sample_table):
@@ -1285,16 +1138,14 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         cos_sims_mean = cos_sims.mean()
         cos_sims_std = cos_sims.std()
         del cos_sims
-        l2_dists = torch.norm(
-            grads_per_template - mean_grad, dim=1
-        )
+        l2_dists = torch.norm(grads_per_template - mean_grad, dim=1)
         l2_dists_mean = l2_dists.mean()
         l2_dists_std = l2_dists.std()
         del l2_dists
         grad_variance = grads_per_template.var(dim=0).mean()
 
         # Metrics over gradients per parameter
-        zero_gradient_pct = 1.0 - grads_per_template.count_nonzero() / grads_per_template.numel()
+        # zero_gradient_pct = 1.0 - grads_per_template.count_nonzero() / grads_per_template.numel()
 
         gradient_metrics = {
             "grad/norms_mean": grad_norms_mean.item(),
@@ -1304,7 +1155,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             "grad/l2_dists_mean": l2_dists_mean.item(),
             "grad/l2_dists_std": l2_dists_std.item(),
             "grad/variance": grad_variance.item(),
-            "grad/zero_gradient_pct": zero_gradient_pct,
+            # "grad/zero_gradient_pct": zero_gradient_pct,
         }
         del grads_per_template
         del mean_grad
@@ -1339,15 +1190,45 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         log_dict.update(normalized_metrics_per_template)
         log_dict.update(metrics_per_dataset)
         # The accuracy per template is calculated differently as we use the torchmetrics accumulators directly
+        # self.acc_per_template has all templates over all datasets. Therefore we also save the acc_per_dataset by looking at only the templates of one dataset
         acc_per_dataset = {}
         for template, accuracy_metric in self.acc_per_template.items():
             acc = accuracy_metric.compute().item()
             log_dict[f"per_template/{prefix}_acc_{template}"] = acc
-            dataset_name = template.split(";")[0]
-            acc_per_dataset.setdefault(dataset_name, []).append(acc)
+            dataset_name, template_name = template.split(";")
+            acc_per_dataset.setdefault(dataset_name, {})[template_name] = acc
 
+        # Main metrics:
+        # - Average accuracy over all templates in one dataset: This doesnt need to be the same as accuracy computed from the overall acc metric as that one is token weighted and this one is template weighted
+        # - Variance of that accuracy
+        # - Max accuracy difference between templates in the same dataset to get a sense of worst case performance drop across templates in the same dataset
+        dataset_accs = []
+        dataset_acc_variances = []
+        max_acc_diffs = []
         for dataset_name, accs in acc_per_dataset.items():
-            log_dict[f"per_dataset/{prefix}_acc_{dataset_name}"] = sum(accs) / len(accs)
+            dataset_acc = sum(accs.values()) / len(accs)
+            dataset_acc_variance = sum(
+                (acc - dataset_acc) ** 2 for acc in accs.values()
+            ) / len(accs)
+            max_acc_diff = max(accs.values()) - min(accs.values())
+            log_dict[f"per_dataset/{prefix}_acc_{dataset_name}"] = dataset_acc
+            log_dict[f"per_dataset/{prefix}_acc_variance_{dataset_name}"] = (
+                dataset_acc_variance
+            )
+            log_dict[f"per_dataset/{prefix}_acc_max_diff_{dataset_name}"] = max_acc_diff
+            dataset_accs.append(dataset_acc)
+            dataset_acc_variances.append(dataset_acc_variance)
+            max_acc_diffs.append(max_acc_diff)
+
+        log_dict[f"{prefix}/acc_mean_across_datasets"] = sum(dataset_accs) / len(
+            dataset_accs
+        )
+        log_dict[f"{prefix}/acc_variance_mean_across_datasets"] = sum(
+            dataset_acc_variances
+        ) / len(dataset_acc_variances)
+        log_dict[f"{prefix}/acc_max_diff_mean_across_datasets"] = sum(
+            max_acc_diffs
+        ) / len(max_acc_diffs)
 
         self._logger.info(f"Validation loss: {metrics['loss']:.4f}")
         if self._is_rank_zero:
@@ -1384,7 +1265,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         should_evaluate_gradients: bool: Whether to calculate gradients (can be turned off for faster validation if not needed)
 
         Returns:
-        template_metrics: list[dict[str, torch.Tensor]]: The metrics per template
+        running_metrics: dict[str, torch.Tensor]: Metrics accumulated so far
         metrics_per_template: dict[str, dict[str, torch.Tensor | list[torch.Tensor] | torch.Tensor]]: The metrics per template, including gradients if should_evaluate_gradients is True
         """
         metrics_per_template: dict[
@@ -1395,52 +1276,48 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             templates = single_template_batch.pop("templates", None)
             utils.batch_to_device(single_template_batch, self._device)
             labels = single_template_batch["labels"]
+            # Calculate the number of unmasked tokens in the current batch
+            current_num_tokens = (labels != self._loss_fn.ignore_index).sum()
+            loss, logits = self._loss_step(single_template_batch)
 
-            with self.context_parallel_manager(list(single_template_batch.values())):
-                # Calculate the number of unmasked tokens in the current batch
-                current_num_tokens = (labels != self._loss_fn.ignore_index).sum()
-                loss, logits = self._loss_step(single_template_batch)
+            # Loss is normalized by default so we multiply by the number of tokens
+            # We want to achieve a token weighted mean accross templates and batches
+            # We divide later by the total number of tokens
+            current_loss = loss * current_num_tokens
+            current_loss.backward()
 
-                # Loss is normalized by default so we multiply by the number of tokens
-                # We want to achieve a token weighted mean accross templates and batches
-                # We divide later by the total number of tokens
-                current_loss = loss * current_num_tokens
-                current_loss.backward()
+            # Should only be used for metric calculation as we detached
+            metrics_per_template["loss"][templates[0]] = current_loss.detach().clone()
+            metrics_per_template["num_tokens"][templates[0]] = current_num_tokens
 
-                # Should only be used for metric calculation as we detached
-                metrics_per_template["loss"][templates[0]] = (
-                    current_loss.detach().clone()
+            if should_calculate_val_metrics:
+                self.ppl.update(
+                    logits,
+                    labels,
                 )
-                metrics_per_template["num_tokens"][templates[0]] = current_num_tokens
+                predictions = torch.argmax(logits, axis=-1).view(-1)
+                mask = labels.view(-1).ne(-100)
+                # We keep track of the overall acc and the one per dataset
+                self.acc.update(
+                    preds=predictions[mask],
+                    target=labels.view(-1)[mask],
+                )
+                self.acc_per_template.setdefault(
+                    templates[
+                        0
+                    ],  # we can take the first one as all templates in the batch are the same
+                    initialize_acc(
+                        self._model_module.tok_embeddings.weight.shape[0],
+                        self._device,
+                    ),
+                ).update(
+                    preds=predictions[mask],
+                    target=labels.view(-1)[mask],
+                )
 
-                if should_calculate_val_metrics:
-                    self.ppl.update(
-                        logits,
-                        labels,
-                    )
-                    predictions = torch.argmax(logits, axis=-1).view(-1)
-                    mask = labels.view(-1).ne(-100)
-                    # We keep track of the overall acc and the one per dataset
-                    self.acc.update(
-                        preds=predictions[mask],
-                        target=labels.view(-1)[mask],
-                    )
-                    self.acc_per_template.setdefault(
-                        templates[
-                            0
-                        ],  # we can take the first one as all templates in the batch are the same
-                        initialize_acc(
-                            self._model.tok_embeddings.weight.shape[0],
-                            self._device,
-                        ),
-                    ).update(
-                        preds=predictions[mask],
-                        target=labels.view(-1)[mask],
-                    )
-
-                    metrics_per_template["em"][templates[0]] = self.generate(
-                        single_template_batch, batch_idx, templates[0]
-                    )
+                metrics_per_template["em"][templates[0]] = self.generate(
+                    single_template_batch, batch_idx, templates[0]
+                )
 
                 if should_evaluate_gradients:
                     metrics_per_template["grads"].append(self._get_gradients())
@@ -1460,6 +1337,12 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         if should_evaluate_gradients:
             metrics_per_template["grads"] = torch.stack(metrics_per_template["grads"])
+            gradient_metrics = self.calculate_gradient_metrics(
+                metrics_per_template["grads"]
+            )
+            for key, value in gradient_metrics.items():
+                running_metrics[key] = running_metrics[key] + value
+
         return running_metrics, metrics_per_template
 
     def _get_gradients(self) -> torch.Tensor:
@@ -1469,7 +1352,10 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         grads_per_parameter: list[torch.Tensor] = []
         for p in self._model.parameters():
             if p.grad is not None:
-                grads_per_parameter.append(p.grad.detach().clone())
+                grad = p.grad
+                if isinstance(grad, DTensor):
+                    grad = grad.to_local()
+                grads_per_parameter.append(grad.detach().clone())
         return torch.cat([g.view(-1) for g in grads_per_parameter])
 
     # ==================== HELPERS ====================
@@ -1479,7 +1365,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         Saves the current model and optimizer state to a checkpoint. Saves it based on the global step.
         """
         self._checkpoint_client.save_checkpoint(
-            model=self._model,
+            model=self._model_module,
             optimizer=self._optimizer,
             training_progress=TrainingProgress(
                 seed=self.seed,
