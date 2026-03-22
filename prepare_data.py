@@ -115,6 +115,7 @@ class DataPreparer:
         )
         log_done(processed_data_path)
         cfg_dict = OmegaConf.to_container(self.cfg, resolve=True)
+        cfg_dict["TIME_PREPARED"] = time.strftime("%Y-%m-%d %H:%M:%S")
         with open(
             os.path.join(processed_data_path, "config.json"), "w", encoding="utf-8"
         ) as f:
@@ -308,7 +309,7 @@ class DataPreparer:
                     f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}. Make sure to prepare all individual datasets first. Error: {e}"
                 ) from e
             # Filter the dataset based on the template_mode
-            dataset = self._apply_template_mode(dataset, num_majority_templates)
+            # dataset = self._apply_template_mode(dataset, num_majority_templates)
             dataset_list.append(dataset)
         return dataset_list
 

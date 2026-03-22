@@ -15,3 +15,4 @@ wandb
 *debug*
 gradient_checker.ipynb
 layer_grads.pkl
+paper*

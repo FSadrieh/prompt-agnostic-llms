@@ -122,6 +122,8 @@ def run(cfg: DictConfig) -> None:
     subset = cfg.subset
     if isinstance(subset, str) and subset.lower() in {"none", "null"}:
         subset = None
+    if isinstance(subset, int):
+        subset = str(subset)
     return prepare(
         tokenizer_helper,
         batcher,

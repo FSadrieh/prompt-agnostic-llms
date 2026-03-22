@@ -20,11 +20,13 @@
 # Arguments:
 #   <model_name>  - One of the models defined in models.py (e.g., Llama-1B, Llama-3B, Qwen-1B)
 #   <run_name>    - Specified via --job-name, used for wandb run name and checkpoint saving
+#   <gradient_aggregation_type> - Second argument to specify the gradient approach (e.g., "single", "mean", "sign_agreement").
 #
 # Example:
-#   sbatch --job-name=baseline_experiment slurm/sbatch/train.slurm Llama-1B
+#   sbatch --job-name=baseline_experiment slurm/sbatch/train.slurm Llama-1B single
 
 MODEL_NAME=$1
+GRADIENT_AGG=$2
 RUN_NAME=$SLURM_JOB_NAME
 
 if [ -z "$MODEL_NAME" ]; then
@@ -37,4 +39,4 @@ source ~/.bash_profile
 
 conda activate tune
 
-tune run --nnodes 1 --nproc-per-node 4 gradient_approach.py --config cfgs/base_config.yaml model_name="${MODEL_NAME}" run_name="${RUN_NAME}"
+tune run --nnodes 1 --nproc-per-node 4 gradient_approach.py --config cfgs/base_config.yaml model_name="${MODEL_NAME}" gradient_aggregation_type="${GRADIENT_AGG}" run_name="${RUN_NAME}"

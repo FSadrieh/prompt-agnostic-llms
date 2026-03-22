@@ -115,11 +115,14 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
                     aggregated_grads, metrics = aggregation_fn(
                         grads_per_template._local_tensor
                     )
-                    return _local_to_dtensor(
-                        aggregated_grads,
-                        grads_per_template.device_mesh,
-                        grads_per_template.placements,
-                    ), metrics
+                    return (
+                        _local_to_dtensor(
+                            aggregated_grads,
+                            grads_per_template.device_mesh,
+                            grads_per_template.placements,
+                        ),
+                        metrics,
+                    )
                 return aggregation_fn(grads_per_template)
 
             return wrapped_aggregation_fn
@@ -267,7 +270,7 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
         if gradient_aggregation_type == "single":
             _aggregate = wrap_aggregation_fn(single_template_aggregation)
         elif gradient_aggregation_type == "mean":
-            _aggregate = mean_aggregation # Handles DTensor internally, no need to wrap
+            _aggregate = mean_aggregation  # Handles DTensor internally, no need to wrap
         elif gradient_aggregation_type == "mean_non_zero":
             _aggregate = wrap_aggregation_fn(
                 shard_aggregation_fn(mean_non_zero_aggregation)
@@ -299,9 +302,9 @@ def recipe_main(cfg: DictConfig) -> None:
         - Overwritten by arguments from the command-line
         - Model-specific overrides are applied from models.py based on model_name
     """
-    assert cfg.get("model_name") is not None, (
-        "model_name must be specified in the config to merge model-specific configurations."
-    )
+    assert (
+        cfg.get("model_name") is not None
+    ), "model_name must be specified in the config to merge model-specific configurations."
     cfg = merge_model_config(cfg)
 
     config.log_config(recipe_name="GradientBasedFullFinetune", cfg=cfg)
