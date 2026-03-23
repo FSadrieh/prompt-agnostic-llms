@@ -309,7 +309,7 @@ class DataPreparer:
                     f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}. Make sure to prepare all individual datasets first. Error: {e}"
                 ) from e
             # Filter the dataset based on the template_mode
-            # dataset = self._apply_template_mode(dataset, num_majority_templates)
+            dataset = self._apply_template_mode(dataset, num_majority_templates)
             dataset_list.append(dataset)
         return dataset_list
 

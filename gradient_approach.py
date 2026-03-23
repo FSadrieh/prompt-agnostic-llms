@@ -66,13 +66,25 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
             if (batch_idx + 1) % self._gradient_accumulation_steps == 0:
                 # Reattach gradients to model to prepare for optimizer step
                 with torch.no_grad():
-                    rank_start_idx, rank_end_idx = self.gradient_split[self.rank]
-                    grad_pointer = 0
-                    for idx, parameter in enumerate(self._model.parameters()):
-                        if (
-                            parameter.requires_grad
-                            and rank_start_idx <= idx < rank_end_idx
-                        ):
+                    if self.world_size <= 1:
+                        # If the local gradients already contain the full gradient, we can skip the all_reduce step
+                        global_grads = self.local_grads
+                    else:
+                        global_grads = torch.zeros(
+                            self.total_params,
+                            dtype=self.local_grads.dtype,
+                            device=self.local_grads.device,
+                        )
+                        rank_start_param, rank_stop_param = self.gradient_split[
+                            self.rank
+                        ]
+                        global_grads[rank_start_param:rank_stop_param] = (
+                            self.local_grads
+                        )
+                        torch.distributed.all_reduce(global_grads)
+
+                    for parameter in self._model.parameters():
+                        if parameter.requires_grad:
                             parameter_length = parameter.numel()
                             parameter.grad = self.local_grads[
                                 grad_pointer : grad_pointer + parameter_length

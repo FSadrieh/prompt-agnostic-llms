@@ -45,6 +45,9 @@ def get_dataloaders(
     dataloaders = {"train": None, "validation": None, "test": None}
 
     for split in splits:
+        assert (
+            batch_sizes[split] % world_size == 0 and batch_sizes[split] >= world_size
+        ), f"Batch size for {split} must be divisible by world size and greater/equal than world_size."
         batch_size_per_gpu = batch_sizes[split] // world_size
         dataset = _get_dataset(
             {

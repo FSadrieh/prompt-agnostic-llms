@@ -825,7 +825,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         # Initialize grads storage
         self.local_grads: torch.Tensor = torch.tensor([])
-        self.gradient_split = self._define_gradient_split()
+        self.gradient_split, self.total_params = self._define_gradient_split()
 
         self._profiler.start()
 
@@ -1179,6 +1179,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self, running_metrics, running_metrics_per_template, is_test=False
     ) -> dict[str, float]:
         # Aggregate validation metrics across all ranks
+        torch.distributed.all_reduce(running_metrics["num_tokens"])
         metrics = calculate_total_metrics(running_metrics)
         squad_metrics = self.squad.compute()
         # Validation metrics
@@ -1366,38 +1367,43 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         If world_size > 1, we split the gradients across ranks.
         """
         grads_per_parameter: list[torch.Tensor] = []
-        rank_start_idx, rank_end_idx = self.gradient_split[self.rank]
-        for idx, p in enumerate(self._model_module.parameters()):
-            if p.grad is not None and rank_start_idx <= idx < rank_end_idx:
-                grads_per_parameter.append(p.grad.detach().clone())
+        rank_start_param, rank_stop_param = self.gradient_split[self.rank]
+        param_count = 0
+        for p in self._model_module.parameters():
+            if p.grad is not None:
+                if rank_start_param <= param_count < rank_stop_param:
+                    grads_per_parameter.append(p.grad.detach().clone())
+
+                param_count += p.numel()
         return torch.cat([g.view(-1) for g in grads_per_parameter])
 
-    def _define_gradient_split(self) -> list[tuple[int, int]]:
+    def _define_gradient_split(self) -> tuple[list[tuple[int, int]], int]:
         """Define how to split the gradients across ranks for distributed training.
         We try to put roughly equal number of parameter values on each rank, while keeping the parameters together"""
         # We first determine the number of individual parameter values
-        # TODO: We could have a problem with the splits if we do not train all parameters could refactor to look at param_sizes instead of idx
-        param_sizes = [p.numel() for p in self._model_module.parameters()]
+        param_sizes = [
+            p.numel() for p in self._model_module.parameters() if p.requires_grad
+        ]
         total_params = sum(param_sizes)
         params_per_rank = total_params // self.world_size
         # Then we assign parameters to ranks, with two objectives: 1. Keep parameters together, 2. Have roughly equal number of parameter values on each rank
         gradient_split = []
         current_rank = 0
-        current_rank_param_count = 0
-        current_rank_start_idx = 0
-        for idx, size in enumerate(param_sizes):
+        param_count = 0
+        start_param_count = 0
+        for size in param_sizes:
             if (
-                current_rank_param_count + size > params_per_rank
+                param_count + size > params_per_rank * (current_rank + 1)
                 and current_rank < self.world_size - 1
             ):
-                gradient_split.append((current_rank_start_idx, idx))
+                gradient_split.append((start_param_count, param_count))
                 current_rank += 1
-                current_rank_param_count = 0
-                current_rank_start_idx = idx
+                start_param_count += param_count
+                param_count = 0
 
-            current_rank_param_count += size
-        gradient_split.append((current_rank_start_idx, idx))
-        return gradient_split
+            param_count += size
+        gradient_split.append((start_param_count, total_params + 1))
+        return gradient_split, total_params
 
     # ==================== HELPERS ====================
 
