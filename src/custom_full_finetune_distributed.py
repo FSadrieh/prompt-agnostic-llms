@@ -1408,7 +1408,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             ):
                 gradient_split.append((start_param_count, param_count))
                 current_rank += 1
-                start_param_count += param_count
+                start_param_count = param_count
 
             param_count += size
         gradient_split.append((start_param_count, total_params))

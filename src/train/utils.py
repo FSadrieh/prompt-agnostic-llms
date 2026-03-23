@@ -48,7 +48,7 @@ def calculate_total_metrics(
 
     total_metrics = {}
     if "grad_metrics_count" in running_metrics:
-        torch.distributed.reduce(running_metrics["grad_metrics_count"], dst=0)
+        torch.distributed.all_reduce(running_metrics["grad_metrics_count"])
     for key, value in running_metrics.items():
         if key == "num_tokens":
             # No need to normalize the token count and we already reduced it
@@ -59,7 +59,7 @@ def calculate_total_metrics(
             total_metrics[key] = value
             continue
 
-        torch.distributed.reduce(value, dst=0)
+        torch.distributed.all_reduce(value)
         if key.startswith("grad/"):
             grad_metrics_count = running_metrics.get(
                 "grad_metrics_count", torch.tensor(0.0, device=value.device)
