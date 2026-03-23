@@ -2,7 +2,6 @@ import torch
 from datasets import load_from_disk
 from print_on_steroids import logger
 from torchdata.stateful_dataloader import StatefulDataLoader
-from torchdata.stateful_dataloader.sampler import StatefulDistributedSampler
 
 from src.data.utils import get_processed_dataset_path
 

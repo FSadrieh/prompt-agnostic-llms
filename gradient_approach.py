@@ -1,7 +1,6 @@
 import sys
 from collections.abc import Callable
 import torch
-from torch.distributed._tensor import DTensor, Replicate, DeviceMesh
 from omegaconf import DictConfig
 from torchtune import config
 

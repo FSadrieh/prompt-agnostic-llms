@@ -242,8 +242,8 @@ class DataPreparer:
                 f"TRANSFORMERS_CACHE={self.transformers_cache}"
             ),
             f"--job-name=PrepDatasets_{split}",
-            f"--output=slurm/output/prepare_datasets/%A_%a.out",
-            f"--error=slurm/error/prepare_datasets/%A_%a.err",
+            "--output=slurm/output/prepare_datasets/%A_%a.out",
+            "--error=slurm/error/prepare_datasets/%A_%a.err",
             "--partition=cpu-batch",
             "--account=sci-demelo",
             "--nodes=1",
@@ -317,11 +317,17 @@ class DataPreparer:
         self, dataset: Dataset, num_majority_templates: int
     ) -> Dataset:
         if self.cfg.template_mode == "majority":
-            filter_func = lambda x: {"batches": x["batches"][:num_majority_templates]}
+
+            def filter_func(x):
+                return {"batches": x["batches"][:num_majority_templates]}
         elif self.cfg.template_mode == "other":
-            filter_func = lambda x: {"batches": x["batches"][num_majority_templates:]}
+
+            def filter_func(x):
+                return {"batches": x["batches"][num_majority_templates:]}
         elif self.cfg.template_mode == "all":
-            filter_func = lambda x: {"batches": x["batches"]}
+
+            def filter_func(x):
+                return {"batches": x["batches"]}
         else:
             raise ValueError(
                 f"Invalid template_mode: {self.cfg.template_mode}. Must be one of 'majority', 'other' or 'all'."
