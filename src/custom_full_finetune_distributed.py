@@ -453,7 +453,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             cfg.run_test,
             batch_sizes,
             self.test_on_val_data,
-            self.seed,
             self.world_size,
             self.rank,
         ).values()
@@ -850,7 +849,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                     self._grad_scaler(
                         list(self._model.parameters()),
                         self.world_size / running_metrics["num_tokens"],
-                        False if self.parallel_dims.tp_enabled else None,
                     )
 
                     if self._clip_grad_norm is not None:
