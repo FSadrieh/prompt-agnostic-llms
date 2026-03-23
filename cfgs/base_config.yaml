@@ -12,12 +12,12 @@ run_name: null
 project_dir: /sc/projects/sci-aisc/prompt-agnostic-llms
 
 # Dataset and Sampler
-dataset_name: full
+dataset_name: paws_majority
 seed: 42
 batch_size: 16
 
 # Validation
-run_val_every_n_steps: 10_000  # Change to an integer to enable validation every N steps
+run_val_every_n_steps: 1_000  # Change to an integer to enable validation every N steps
 eval_batches: 512
 batch_size_val: 32
 
@@ -44,10 +44,20 @@ loss:
   _component_: torchtune.modules.loss.LinearCrossEntropyLoss
 
 # Training
+# Supported gradient aggregation types:
+#   1. single: Only uses gradients from the first template
+#   2. mean: Averages the gradients across templates.
+#   3. mean_non_zero: mean excluding zero grads
+#   4. median: Takes the median of the gradients across templates.
+#   5. sign_agreement: Average of majority sign gradient
+#   6. variance: removes top 2 gradients
+
+gradient_aggregation_type: sign_agreement # mean or sign_agreement. mean averages the gradients across templates, sign_agreement only keeps the signs where all templates agree.
+shard_size: 308_953_600 # Used if the gradient_aggregatiomn needs to much memory
+
 epochs: 10
 max_steps_per_epoch: null
 gradient_accumulation_steps: 4  # Use to increase effective batch size
-gradient_aggregation_type: mean
 evaluate_gradients_in_val: True  # If True, computes gradients in validation and logs them.
 # Environment
 device: cuda

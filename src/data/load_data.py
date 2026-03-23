@@ -13,6 +13,8 @@ def get_dataloaders(
     run_test: bool,
     batch_sizes: dict[str, int],
     test_on_val_data: bool,
+    world_size: int,
+    rank: int,
 ) -> dict[str, StatefulDataLoader | None]:
     """Function to get the dataloaders for training, validation and testing.
 
@@ -43,6 +45,12 @@ def get_dataloaders(
     dataloaders = {"train": None, "validation": None, "test": None}
 
     for split in splits:
+        assert (
+            batch_sizes[split] % world_size == 0 and batch_sizes[split] >= world_size
+        ), (
+            f"Batch size for {split} must be divisible by world size and greater/equal than world_size."
+        )
+        batch_size_per_gpu = batch_sizes[split] // world_size
         dataset = _get_dataset(
             {
                 **dataset_args,
@@ -53,7 +61,7 @@ def get_dataloaders(
         dataloaders[split] = StatefulDataLoader(
             dataset=dataset,
             batch_size=1,
-            collate_fn=_get_collator(),
+            collate_fn=_get_collator(batch_size_per_gpu, rank),
             drop_last=False,
         )
 
@@ -73,16 +81,18 @@ def _get_dataset(dataset_args: dict) -> None:
         ) from exc
 
 
-def _get_collator():
+def _get_collator(batch_size_per_gpu: int, rank: int):
     def _collate_single_template_batch(
         batch: dict[str, list[list[int | str]]],
     ) -> dict[str, torch.Tensor | list[str]]:
-        """Helper function to collate a batch of examples into tensors."""
+        """Helper function to collate a batch of examples into tensors. To support DDP we split the batch into sub-batches based on the rank of the GPU."""
         templates: list[str] = batch.pop("templates")
+        batch_start = rank * batch_size_per_gpu
+        batch_end = min((rank + 1) * batch_size_per_gpu, len(templates))
         collated_batch: dict[str, torch.Tensor | list[str]] = {
-            k: torch.tensor(v) for k, v in batch.items()
+            k: torch.tensor(v[batch_start:batch_end]) for k, v in batch.items()
         }
-        collated_batch["templates"] = templates
+        collated_batch["templates"] = templates[batch_start:batch_end]
         return collated_batch
 
     def collate(

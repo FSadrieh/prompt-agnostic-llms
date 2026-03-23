@@ -33,7 +33,11 @@ def calculate_total_metrics(
     running_metrics: dict[str, torch.Tensor],
 ) -> dict[str, torch.Tensor]:
     """
-    Reduce running metrics to rank 0. Then normalize by total number of tokens.
+    Reduce running metrics to rank 0.
+
+    Loss-like metrics are normalized by total number of tokens.
+    Gradient geometry metrics (keys prefixed with "grad/") are normalized by
+    the number of gradient metric evaluations.
 
     Args:
         running_metrics: dict[str, torch.Tensor]: Running metrics collected during training or evaluation.
@@ -43,18 +47,32 @@ def calculate_total_metrics(
     """
 
     total_metrics = {}
+    if "grad_metrics_count" in running_metrics:
+        torch.distributed.all_reduce(running_metrics["grad_metrics_count"])
     for key, value in running_metrics.items():
         if key == "num_tokens":
             # No need to normalize the token count and we already reduced it
             total_metrics[key] = value
             continue
+        if key == "grad_metrics_count":
+            # Counter used for normalization of grad/* metrics
+            total_metrics[key] = value
+            continue
 
-        torch.distributed.reduce(value, dst=0)
-        total_metrics[key] = (
-            value / running_metrics["num_tokens"]
-            if running_metrics["num_tokens"] > 0
-            else float("inf")
-        )
+        torch.distributed.all_reduce(value)
+        if key.startswith("grad/"):
+            grad_metrics_count = running_metrics.get(
+                "grad_metrics_count", torch.tensor(0.0, device=value.device)
+            )
+            total_metrics[key] = (
+                value / grad_metrics_count if grad_metrics_count > 0 else float("inf")
+            )
+        else:
+            total_metrics[key] = (
+                value / running_metrics["num_tokens"]
+                if running_metrics["num_tokens"] > 0
+                else float("inf")
+            )
     return total_metrics
 
 

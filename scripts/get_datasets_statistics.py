@@ -55,6 +55,9 @@ def collect_dataset_stats(cfg: DictConfig, split: str) -> list[dict[str, Any]]:
             num_templates = int(properties["raw"]["num_templates"])
             num_samples = int(properties["raw"]["num_samples"])
             num_majority_templates = int(properties["raw"]["num_majority_templates"])
+            num_batches = int(
+                properties["batched"][str(batch_sizes[split])]["num_batches"]
+            )
         except KeyError:
             logger.warning(
                 f"No properties found for dataset {hf_dataset_id} with subset {subset} and split {hf_split}. Skipping."
@@ -70,6 +73,7 @@ def collect_dataset_stats(cfg: DictConfig, split: str) -> list[dict[str, Any]]:
                 "num_templates": num_templates,
                 "num_samples": num_samples,
                 "num_majority_templates": num_majority_templates,
+                "num_batches": num_batches,
             }
         )
 
