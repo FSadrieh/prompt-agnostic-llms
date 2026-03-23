@@ -1,22 +1,25 @@
-import sys
 from collections.abc import Callable
 import torch
-from omegaconf import DictConfig
-from torchtune import config
-
-from src.custom_full_finetune_distributed import FullFinetuneRecipeDistributed
-from src.train.models import merge_model_config
 
 
-class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
+class GradientHelper:
     """
-    Specialized recipe for gradient-based fine-tuning approach.
+    Specialized helper for gradient-based fine-tuning.
     """
 
-    def __init__(self, cfg: DictConfig) -> None:
+    def __init__(self, gradient_aggregation_type: str, shard_size: int) -> None:
         """Initialize base recipe with TorchTune functionality."""
-        super().__init__(cfg)
-        self.set_gradient_aggregation(cfg.gradient_aggregation_type, cfg.shard_size)
+        super().__init__()
+        self.set_gradient_aggregation(gradient_aggregation_type, shard_size)
+        self.local_grads: torch.Tensor = torch.tensor([])
+        self.gradient_split, self.total_params = self._define_gradient_split()
+
+        # This indirection is needed to apply torch.compile to scale_grads step.
+        self._grad_scaler = training.scale_grads_
+        if self._compile_scale_grads:
+            self._grad_scaler = torch.compile(
+                self._grad_scaler, backend=self._compile_backend
+            )
 
     def _get_inner_training_loop(self):
         def _inner_train_gradient_approach(
@@ -99,7 +102,64 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
 
         return _inner_train_gradient_approach
 
-    # ==================== CLASS HELPERS ====================
+    def get_gradients(self) -> torch.Tensor:
+        """Get the gradients of all trainable parameters, flatten and concatenate into a single vector.
+        If world_size > 1, we split the gradients across ranks.
+        """
+        grads_per_parameter: list[torch.Tensor] = []
+        rank_start_param, rank_stop_param = self.gradient_split[self.rank]
+        param_count = 0
+        for p in self._model_module.parameters():
+            if p.requires_grad:
+                if rank_start_param <= param_count < rank_stop_param:
+                    if p.grad is None:
+                        # If the parameter has no gradients we append zeros to keep the alignment
+                        grads_per_parameter.append(torch.zeros_like(p).view(-1))
+                    else:
+                        grads_per_parameter.append(p.grad.detach().clone())
+
+                param_count += p.numel()
+        return torch.cat([g.view(-1) for g in grads_per_parameter])
+    
+    def reattach_grads(self):
+        self._grad_scaler(
+            list(self._model.parameters()),
+            self.world_size / running_metrics["num_tokens"],
+        )
+        if self._clip_grad_norm is not None:
+            grad_norm = torch.nn.utils.clip_grad_norm_(
+                self._model.parameters(),
+                max_norm=float(self._clip_grad_norm),
+            )
+
+    def _define_gradient_split(self) -> tuple[list[tuple[int, int]], int]:
+        """Define how to split the gradients across ranks for distributed training.
+        We try to put roughly equal number of parameter values on each rank, while keeping the parameters together"""
+        # We first determine the number of individual parameter values
+        param_sizes = [
+            p.numel() for p in self._model_module.parameters() if p.requires_grad
+        ]
+        total_params = sum(param_sizes)
+        params_per_rank = total_params // self.world_size
+        # Then we assign parameters to ranks, with two objectives: 1. Keep parameters together, 2. Have roughly equal number of parameter values on each rank
+        gradient_split = []
+        current_rank = 0
+        param_count = 0
+        start_param_count = 0
+        for size in param_sizes:
+            if (
+                param_count + size > params_per_rank * (current_rank + 1)
+                and current_rank < self.world_size - 1
+            ):
+                gradient_split.append((start_param_count, param_count))
+                current_rank += 1
+                start_param_count = param_count
+
+            param_count += size
+        gradient_split.append((start_param_count, total_params))
+        return gradient_split, total_params
+
+        # ==================== CLASS HELPERS ====================
 
     def set_gradient_aggregation(
         self,
@@ -271,29 +331,3 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
             )
 
         self.aggregate = _aggregate
-
-
-@config.parse
-def recipe_main(cfg: DictConfig) -> None:
-    """
-    Entry point for the recipe.
-
-    Configurable parameters are read in the following order:
-        - Parameters specified in config (see available configs through ``tune ls``)
-        - Overwritten by arguments from the command-line
-        - Model-specific overrides are applied from models.py based on model_name
-    """
-    assert cfg.get("model_name") is not None, (
-        "model_name must be specified in the config to merge model-specific configurations."
-    )
-    cfg = merge_model_config(cfg)
-
-    config.log_config(recipe_name="GradientBasedFullFinetune", cfg=cfg)
-    recipe = GradientBasedFullFinetune(cfg=cfg)
-    recipe.setup(cfg=cfg)
-    recipe.train()
-    recipe.cleanup()
-
-
-if __name__ == "__main__":
-    sys.exit(recipe_main())
