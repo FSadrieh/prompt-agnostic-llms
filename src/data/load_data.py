@@ -86,9 +86,9 @@ def _get_collator(batch_size_per_gpu: int, rank: int):
         batch_start = rank * batch_size_per_gpu
         batch_end = min((rank + 1) * batch_size_per_gpu, len(templates))
         collated_batch: dict[str, torch.Tensor | list[str]] = {
-            k: torch.tensor(v[batch_start: batch_end]) for k, v in batch.items()
+            k: torch.tensor(v[batch_start:batch_end]) for k, v in batch.items()
         }
-        collated_batch["templates"] = templates[batch_start: batch_end]
+        collated_batch["templates"] = templates[batch_start:batch_end]
         return collated_batch
 
     def collate(

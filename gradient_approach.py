@@ -302,9 +302,9 @@ def recipe_main(cfg: DictConfig) -> None:
         - Overwritten by arguments from the command-line
         - Model-specific overrides are applied from models.py based on model_name
     """
-    assert (
-        cfg.get("model_name") is not None
-    ), "model_name must be specified in the config to merge model-specific configurations."
+    assert cfg.get("model_name") is not None, (
+        "model_name must be specified in the config to merge model-specific configurations."
+    )
     cfg = merge_model_config(cfg)
 
     config.log_config(recipe_name="GradientBasedFullFinetune", cfg=cfg)
