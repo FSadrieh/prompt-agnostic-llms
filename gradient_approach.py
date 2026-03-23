@@ -83,10 +83,11 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
                         )
                         torch.distributed.all_reduce(global_grads)
 
+                    grad_pointer = 0
                     for parameter in self._model.parameters():
                         if parameter.requires_grad:
                             parameter_length = parameter.numel()
-                            parameter.grad = self.local_grads[
+                            parameter.grad = global_grads[
                                 grad_pointer : grad_pointer + parameter_length
                             ].view_as(parameter)
                             grad_pointer += parameter_length

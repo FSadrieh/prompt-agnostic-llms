@@ -47,7 +47,8 @@ def calculate_total_metrics(
     """
 
     total_metrics = {}
-    torch.distributed.reduce(running_metrics["grad_metrics_count"], dst=0)
+    if "grad_metrics_count" in running_metrics:
+        torch.distributed.reduce(running_metrics["grad_metrics_count"], dst=0)
     for key, value in running_metrics.items():
         if key == "num_tokens":
             # No need to normalize the token count and we already reduced it

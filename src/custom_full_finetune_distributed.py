@@ -809,19 +809,16 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         # Initialize tokens count and running loss (for grad accumulation)
         t0 = time.perf_counter()
-        if self._evaluate_gradients_in_val:
-            running_metrics = {
-                "grad/norms_mean": torch.tensor(0.0, device=self._device),
-                "grad/norms_std": torch.tensor(0.0, device=self._device),
-                "grad/cos_sims_mean": torch.tensor(0.0, device=self._device),
-                "grad/cos_sims_std": torch.tensor(0.0, device=self._device),
-                "grad/l2_dists_mean": torch.tensor(0.0, device=self._device),
-                "grad/l2_dists_std": torch.tensor(0.0, device=self._device),
-                "grad/variance": torch.tensor(0.0, device=self._device),
-                "grad_metrics_count": torch.tensor(0.0, device=self._device),
-            }
-        else:
-            running_metrics = {}
+        running_metrics = {
+            "grad/norms_mean": torch.tensor(0.0, device=self._device),
+            "grad/norms_std": torch.tensor(0.0, device=self._device),
+            "grad/cos_sims_mean": torch.tensor(0.0, device=self._device),
+            "grad/cos_sims_std": torch.tensor(0.0, device=self._device),
+            "grad/l2_dists_mean": torch.tensor(0.0, device=self._device),
+            "grad/l2_dists_std": torch.tensor(0.0, device=self._device),
+            "grad/variance": torch.tensor(0.0, device=self._device),
+            "grad_metrics_count": torch.tensor(0.0, device=self._device),
+        }
 
         # Initialize grads storage
         self.local_grads: torch.Tensor = torch.tensor([])
@@ -915,7 +912,16 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                             )
 
                     # Reset running stats for the next step
-                    running_metrics = {}
+                    running_metrics = {
+                        "grad/norms_mean": torch.tensor(0.0, device=self._device),
+                        "grad/norms_std": torch.tensor(0.0, device=self._device),
+                        "grad/cos_sims_mean": torch.tensor(0.0, device=self._device),
+                        "grad/cos_sims_std": torch.tensor(0.0, device=self._device),
+                        "grad/l2_dists_mean": torch.tensor(0.0, device=self._device),
+                        "grad/l2_dists_std": torch.tensor(0.0, device=self._device),
+                        "grad/variance": torch.tensor(0.0, device=self._device),
+                        "grad_metrics_count": torch.tensor(0.0, device=self._device),
+                    }
                     t0 = time.perf_counter()
 
                     # Stop tracking CUDA memory now that active steps are complete
@@ -1370,9 +1376,13 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         rank_start_param, rank_stop_param = self.gradient_split[self.rank]
         param_count = 0
         for p in self._model_module.parameters():
-            if p.grad is not None:
+            if p.requires_grad:
                 if rank_start_param <= param_count < rank_stop_param:
-                    grads_per_parameter.append(p.grad.detach().clone())
+                    if p.grad is None:
+                        # If the parameter has no gradients we append zeros to keep the alignment
+                        grads_per_parameter.append(torch.zeros_like(p).view(-1))
+                    else:
+                        grads_per_parameter.append(p.grad.detach().clone())
 
                 param_count += p.numel()
         return torch.cat([g.view(-1) for g in grads_per_parameter])
@@ -1399,10 +1409,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 gradient_split.append((start_param_count, param_count))
                 current_rank += 1
                 start_param_count += param_count
-                param_count = 0
 
             param_count += size
-        gradient_split.append((start_param_count, total_params + 1))
+        gradient_split.append((start_param_count, total_params))
         return gradient_split, total_params
 
     # ==================== HELPERS ====================
