@@ -15,7 +15,6 @@ from omegaconf import DictConfig
 from torch import nn
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.distributed import destroy_process_group, init_process_group
-from torch.distributed.tensor import DTensor
 from torch.optim import Optimizer
 from torchmetrics.text import BLEUScore, Perplexity, ROUGEScore, SQuAD
 from torchtune import config, modules, training, utils
@@ -867,9 +866,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                             self._model.parameters(),
                             max_norm=float(self._clip_grad_norm),
                         )
-                        # If sharded, collect the DTensor here
-                        if isinstance(grad_norm, DTensor):
-                            grad_norm = grad_norm.full_tensor()
                     self._optimizer.step()
                     self._optimizer.zero_grad(set_to_none=True)
                     # Update the number of steps when the weights are updated
@@ -1143,8 +1139,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
     def calculate_gradient_metrics(
         self, grads_per_template: torch.Tensor
     ) -> dict[str, float]:
-        if isinstance(grads_per_template, DTensor):
-            grads_per_template = grads_per_template.to_local()
         # Metrics over all gradients
         mean_grad = grads_per_template.mean(dim=0, keepdim=True)
         grad_norms = grads_per_template.norm(dim=1)
