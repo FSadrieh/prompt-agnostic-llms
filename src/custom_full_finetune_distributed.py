@@ -809,10 +809,23 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         # Initialize tokens count and running loss (for grad accumulation)
         t0 = time.perf_counter()
-        running_metrics = {}
+        if self._evaluate_gradients_in_val:
+            running_metrics = {
+                "grad/norms_mean": torch.tensor(0.0, device=self._device),
+                "grad/norms_std": torch.tensor(0.0, device=self._device),
+                "grad/cos_sims_mean": torch.tensor(0.0, device=self._device),
+                "grad/cos_sims_std": torch.tensor(0.0, device=self._device),
+                "grad/l2_dists_mean": torch.tensor(0.0, device=self._device),
+                "grad/l2_dists_std": torch.tensor(0.0, device=self._device),
+                "grad/variance": torch.tensor(0.0, device=self._device),
+                "grad_metrics_count": torch.tensor(0.0, device=self._device),
+            }
+        else:
+            running_metrics = {}
 
         # Initialize grads storage
-        self.grads: torch.Tensor = torch.tensor([])
+        self.local_grads: torch.Tensor = torch.tensor([])
+        self.gradient_split = self._define_gradient_split()
 
         self._profiler.start()
 
@@ -828,7 +841,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # self.epochs_run should be non-zero when we're resuming from a checkpoint
         for curr_epoch in range(self.epochs_run, self.total_epochs):
             pbar = tqdm(total=self._steps_per_epoch, disable=not self._is_rank_zero)
-            self._dataloader.sampler.set_epoch(curr_epoch)
             for idx, batch in enumerate(self._dataloader):
                 # Start tracking CUDA memory for active steps for just the first epoch
                 if (
@@ -1067,6 +1079,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 "grad/l2_dists_mean": torch.tensor(0.0, device=self._device),
                 "grad/l2_dists_std": torch.tensor(0.0, device=self._device),
                 "grad/variance": torch.tensor(0.0, device=self._device),
+                "grad_metrics_count": torch.tensor(0.0, device=self._device),
             }
         else:
             running_metrics = {}
@@ -1319,12 +1332,12 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                     single_template_batch, batch_idx, templates[0]
                 )
 
-                if should_evaluate_gradients:
-                    metrics_per_template["grads"].append(self._get_gradients())
+            if should_evaluate_gradients:
+                metrics_per_template["grads"].append(self._get_gradients())
 
-                # We remove the gradients from the model to avoid accumulation across templates
-                # We will reapply them later
-                self._optimizer.zero_grad(set_to_none=True)
+            # We remove the gradients from the model to avoid accumulation across templates
+            # We will reapply them later
+            self._optimizer.zero_grad(set_to_none=True)
 
         current_metrics = calculate_single_template_batches_losses(
             metrics_per_template["loss"], metrics_per_template["num_tokens"]
@@ -1342,21 +1355,49 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             )
             for key, value in gradient_metrics.items():
                 running_metrics[key] = running_metrics[key] + value
+            running_metrics["grad_metrics_count"] = (
+                running_metrics["grad_metrics_count"] + 1
+            )
 
         return running_metrics, metrics_per_template
 
     def _get_gradients(self) -> torch.Tensor:
-        """We keep the gradients on GPU as the we need this for model training.
-        Moving it for validation does not decrease the GPU memory, as we would still need it for training.
+        """Get the gradients of all trainable parameters, flatten and concatenate into a single vector.
+        If world_size > 1, we split the gradients across ranks.
         """
         grads_per_parameter: list[torch.Tensor] = []
-        for p in self._model.parameters():
-            if p.grad is not None:
-                grad = p.grad
-                if isinstance(grad, DTensor):
-                    grad = grad.to_local()
-                grads_per_parameter.append(grad.detach().clone())
+        rank_start_idx, rank_end_idx = self.gradient_split[self.rank]
+        for idx, p in enumerate(self._model_module.parameters()):
+            if p.grad is not None and rank_start_idx <= idx < rank_end_idx:
+                grads_per_parameter.append(p.grad.detach().clone())
         return torch.cat([g.view(-1) for g in grads_per_parameter])
+
+    def _define_gradient_split(self) -> list[tuple[int, int]]:
+        """Define how to split the gradients across ranks for distributed training.
+        We try to put roughly equal number of parameter values on each rank, while keeping the parameters together"""
+        # We first determine the number of individual parameter values
+        # TODO: We could have a problem with the splits if we do not train all parameters could refactor to look at param_sizes instead of idx
+        param_sizes = [p.numel() for p in self._model_module.parameters()]
+        total_params = sum(param_sizes)
+        params_per_rank = total_params // self.world_size
+        # Then we assign parameters to ranks, with two objectives: 1. Keep parameters together, 2. Have roughly equal number of parameter values on each rank
+        gradient_split = []
+        current_rank = 0
+        current_rank_param_count = 0
+        current_rank_start_idx = 0
+        for idx, size in enumerate(param_sizes):
+            if (
+                current_rank_param_count + size > params_per_rank
+                and current_rank < self.world_size - 1
+            ):
+                gradient_split.append((current_rank_start_idx, idx))
+                current_rank += 1
+                current_rank_param_count = 0
+                current_rank_start_idx = idx
+
+            current_rank_param_count += size
+        gradient_split.append((current_rank_start_idx, idx))
+        return gradient_split
 
     # ==================== HELPERS ====================
 

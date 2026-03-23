@@ -49,10 +49,10 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
             aggregated_grads, grad_metrics = self.aggregate(
                 metrics_per_template["grads"]
             )
-            if self.grads.numel() == 0:
-                self.grads = aggregated_grads
+            if self.local_grads.numel() == 0:
+                self.local_grads = aggregated_grads
             else:
-                self.grads += aggregated_grads
+                self.local_grads += aggregated_grads
             del metrics_per_template  # Free up memory
             del aggregated_grads
 
@@ -67,17 +67,21 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
             if (batch_idx + 1) % self._gradient_accumulation_steps == 0:
                 # Reattach gradients to model to prepare for optimizer step
                 with torch.no_grad():
+                    rank_start_idx, rank_end_idx = self.gradient_split[self.rank]
                     grad_pointer = 0
-                    for parameter in self._model.parameters():
-                        if parameter.requires_grad:
+                    for idx, parameter in enumerate(self._model.parameters()):
+                        if (
+                            parameter.requires_grad
+                            and rank_start_idx <= idx < rank_end_idx
+                        ):
                             parameter_length = parameter.numel()
-                            parameter.grad = self.grads[
+                            parameter.grad = self.local_grads[
                                 grad_pointer : grad_pointer + parameter_length
                             ].view_as(parameter)
                             grad_pointer += parameter_length
 
                 # Reset grads storage
-                self.grads = torch.tensor([])
+                self.local_grads = torch.tensor([])
 
             return running_metrics
 
@@ -95,37 +99,6 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
         """
 
         # HELPER FUNCTIONS
-        def _local_to_dtensor(
-            local_tensor: torch.Tensor,
-            device_mesh: DeviceMesh,
-            placements: tuple[Replicate, ...],
-        ) -> torch.Tensor:
-            return DTensor.from_local(
-                local_tensor,
-                device_mesh,
-                tuple(Replicate() for _ in placements),
-                run_check=False,
-            )
-
-        def wrap_aggregation_fn(aggregation_fn: torch.nn.Module) -> Callable:
-            def wrapped_aggregation_fn(
-                grads_per_template: torch.Tensor,
-            ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-                if isinstance(grads_per_template, DTensor):
-                    aggregated_grads, metrics = aggregation_fn(
-                        grads_per_template._local_tensor
-                    )
-                    return (
-                        _local_to_dtensor(
-                            aggregated_grads,
-                            grads_per_template.device_mesh,
-                            grads_per_template.placements,
-                        ),
-                        metrics,
-                    )
-                return aggregation_fn(grads_per_template)
-
-            return wrapped_aggregation_fn
 
         def shard_aggregation_fn(
             aggregation_fn: Callable,
@@ -268,21 +241,17 @@ class GradientBasedFullFinetune(FullFinetuneRecipeDistributed):
             }
 
         if gradient_aggregation_type == "single":
-            _aggregate = wrap_aggregation_fn(single_template_aggregation)
+            _aggregate = single_template_aggregation
         elif gradient_aggregation_type == "mean":
-            _aggregate = mean_aggregation  # Handles DTensor internally, no need to wrap
+            _aggregate = mean_aggregation
         elif gradient_aggregation_type == "mean_non_zero":
-            _aggregate = wrap_aggregation_fn(
-                shard_aggregation_fn(mean_non_zero_aggregation)
-            )
+            _aggregate = shard_aggregation_fn(mean_non_zero_aggregation)
         elif gradient_aggregation_type == "median":
-            _aggregate = wrap_aggregation_fn(shard_aggregation_fn(median_aggregation))
+            _aggregate = shard_aggregation_fn(median_aggregation)
         elif gradient_aggregation_type == "sign_agreement":
-            _aggregate = wrap_aggregation_fn(
-                shard_aggregation_fn(sign_agreement_aggregation)
-            )
+            _aggregate = shard_aggregation_fn(sign_agreement_aggregation)
         elif gradient_aggregation_type == "variance":
-            _aggregate = wrap_aggregation_fn(shard_aggregation_fn(variance_aggregation))
+            _aggregate = shard_aggregation_fn(variance_aggregation)
         else:
             raise ValueError(
                 f"Unknown gradient aggregation method: {gradient_aggregation_type}. "
