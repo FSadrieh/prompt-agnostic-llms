@@ -51,6 +51,8 @@ from src.train.utils import (
     normalize_per_template_metrics,
     initialize_acc,
 )
+from src.train.models import merge_model_config
+from src.train.gradients import Gradients
 
 
 class FullFinetuneRecipeDistributed(FTRecipeInterface):
@@ -275,8 +277,12 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         self.sanity_check_generation = cfg.sanity_check_generation
 
+        # ==================== Gradients ========================
+        self._should_shard_aggregation = cfg.get("should_shard_aggregation", False)
+        self._gradient_aggregation_type = cfg.get("gradient_aggregation_type", "mean")
+        self._shard_size = cfg.get("shard_size", 1)
+
         # ==================== Miscellaneous ====================
-        self.inner_train = self._get_inner_training_loop()
 
         self.sample_table = wandb.Table(
             columns=[
@@ -292,7 +298,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self.sample_table_data = {}
         self.samples_in_sample_table = 2
 
-        self._evaluate_gradients_in_val = cfg.get("evaluate_gradients_in_val", False)
         self.test_on_val_data = cfg.test_on_val_data
 
     @property
@@ -455,6 +460,16 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self.world_size,
             self.rank,
         ).values()
+
+        # ==================== CUSTOM GRADIENT TRACKING ====================
+        self.gradients = Gradients(
+            self._model_module,
+            self.world_size,
+            self.rank,
+            self._should_shard_aggregation,
+            self._gradient_aggregation_type,
+            self._shard_size,
+        )
 
         # ==================== TRAINING FINALIZATION ====================
         # Finally update the recipe state which can only be correctly set after all of the
@@ -750,6 +765,104 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         del outputs
         return loss, logits
 
+    def _step(
+        self,
+        template_grouped_batches: list[dict[str, torch.Tensor]],
+        running_metrics: dict[str, torch.Tensor],
+        batch_idx: int,
+        should_calculate_val_metrics: bool = False,
+    ) -> tuple[
+        dict[str, torch.Tensor], dict[str, dict[str, torch.Tensor | list[torch.Tensor]]]
+    ]:
+        """
+        For single template batches we compute gradients and metrics per template,
+        by doing the forward and backward pass for each template sequentially.
+        This funtion is used in gradient training as well as in validation.
+
+        template_grouped_batches: list[dict[str, torch.Tensor]]: List of batches, each which only one template
+        running_metrics: dict[str, torch.Tensor]: Metrics accumulated so far
+        batch_idx: int: Index of the current batch
+        should_calculate_val_metrics: bool: Whether to calculate validation metrics
+        should_evaluate_gradients: bool: Whether to calculate gradients (can be turned off for faster validation if not needed)
+
+        Returns:
+        running_metrics: dict[str, torch.Tensor]: Metrics accumulated so far
+        metrics_per_template: dict[str, dict[str, torch.Tensor | list[torch.Tensor]]]: Metrics calculated for each template in the current batch
+        """
+        metrics_per_template: dict[
+            str, dict[str, torch.Tensor | list[torch.Tensor]]
+        ] = {"em": {}, "loss": {}, "num_tokens": {}}
+
+        for single_template_batch in template_grouped_batches:
+            templates = single_template_batch.pop("templates", None)
+            utils.batch_to_device(single_template_batch, self._device)
+            labels = single_template_batch["labels"]
+            # Calculate the number of unmasked tokens in the current batch
+            current_num_tokens = (labels != self._loss_fn.ignore_index).sum()
+            loss, logits = self._loss_step(single_template_batch)
+
+            # Loss is normalized by default so we multiply by the number of tokens
+            # We want to achieve a token weighted mean accross templates and batches
+            # We divide later by the total number of tokens
+            current_loss = loss * current_num_tokens
+            current_loss.backward()
+
+            # Should only be used for metric calculation as we detached
+            metrics_per_template["loss"][templates[0]] = current_loss.detach().clone()
+            metrics_per_template["num_tokens"][templates[0]] = current_num_tokens
+
+            if should_calculate_val_metrics:
+                self.ppl.update(
+                    logits,
+                    labels,
+                )
+                predictions = torch.argmax(logits, axis=-1).view(-1)
+                mask = labels.view(-1).ne(-100)
+                # We keep track of the overall acc and the one per dataset
+                self.acc.update(
+                    preds=predictions[mask],
+                    target=labels.view(-1)[mask],
+                )
+                self.acc_per_template.setdefault(
+                    templates[
+                        0
+                    ],  # we can take the first one as all templates in the batch are the same
+                    initialize_acc(
+                        self._model_module.tok_embeddings.weight.shape[0],
+                        self._device,
+                    ),
+                ).update(
+                    preds=predictions[mask],
+                    target=labels.view(-1)[mask],
+                )
+
+                metrics_per_template["em"][templates[0]] = self.generate(
+                    single_template_batch, batch_idx, templates[0]
+                )
+
+            self.gradients.get_gradients(self._model_module)
+            # We remove the gradients from the model to avoid accumulation across templates
+            # We will reapply them later
+            self._optimizer.zero_grad(set_to_none=True)
+
+        current_metrics = calculate_single_template_batches_losses(
+            metrics_per_template["loss"], metrics_per_template["num_tokens"]
+        )
+
+        for key, value in current_metrics.items():
+            running_metrics[key] = (
+                running_metrics.get(key, torch.tensor(0.0, device=self._device)) + value
+            )
+
+        gradient_metrics = self.gradients.aggregate_gradients()
+        for key, value in gradient_metrics.items():
+            running_metrics[key] = running_metrics[key] + value
+        running_metrics["grad_metrics_count"] = (
+            running_metrics["grad_metrics_count"] + 1
+        )
+
+        return running_metrics, metrics_per_template
+
     def validate(
         self, is_test: bool = False, test_on_val_data: bool = True
     ) -> dict[str, float]:
@@ -775,14 +888,11 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             if batch_idx >= self._eval_batches and self._eval_batches > 0:
                 break
 
-            running_metrics, metrics_per_template = (
-                self._get_gradients_and_metrics_per_template(
-                    template_grouped_batches,
-                    running_metrics,
-                    batch_idx,
-                    should_calculate_val_metrics=True,
-                    should_evaluate_gradients=self._evaluate_gradients_in_val,
-                )
+            running_metrics, metrics_per_template = self._step(
+                template_grouped_batches,
+                running_metrics,
+                batch_idx,
+                should_calculate_val_metrics=True,
             )
 
             running_metrics, running_metrics_per_template = self._validation_log_batch(
@@ -816,12 +926,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             "grad/l2_dists_mean": torch.tensor(0.0, device=self._device),
             "grad/l2_dists_std": torch.tensor(0.0, device=self._device),
             "grad/variance": torch.tensor(0.0, device=self._device),
+            "grad/dropped_grads": torch.tensor(0.0, device=self._device),
             "grad_metrics_count": torch.tensor(0.0, device=self._device),
         }
-
-        # Initialize grads storage
-        self.local_grads: torch.Tensor = torch.tensor([])
-        self.gradient_split, self.total_params = self._define_gradient_split()
 
         self._profiler.start()
 
@@ -848,9 +955,10 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 ):
                     torch.cuda.memory._record_memory_history()
 
-                running_metrics = self.inner_train(idx, batch, running_metrics)
+                running_metrics = self._step(batch, running_metrics, idx)
 
                 if (idx + 1) % self._gradient_accumulation_steps == 0:
+                    self.gradients.set_gradients(self._model_module)
                     # Get total number of tokens across all ranks to normalize gradients
                     torch.distributed.all_reduce(running_metrics["num_tokens"])
 
@@ -1031,34 +1139,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
     # ==================== TRAIN LOOP HELPERS ====================
 
-    def _get_inner_training_loop(self):
-        """
-        Abstract method that defines how training batches are handled.
-        This provides the extension point for custom gradient approaches.
-
-        Returns:
-            Function that handles individual training steps
-        """
-
-        def _inner_train(
-            batch_idx: int,
-            batch: dict[str, torch.Tensor],
-            running_metrics: dict[str, torch.Tensor],
-        ) -> dict[str, torch.Tensor]:
-            """
-            Inner training loop for a single batch.
-
-            Args:
-                batch_idx (int): Index of the current batch.
-                batch (dict[str, torch.Tensor]): The input batch.
-                running_metrics (dict[str, torch.Tensor]): Accumulated metrics.
-            Returns:
-                Updated running metrics and gradients.
-            """
-            raise NotImplementedError("_inner_train must be implemented in subclass.")
-
-        return _inner_train
-
     def _setup_validation(
         self,
     ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
@@ -1072,19 +1152,18 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         for m in (self.acc, self.bleu, self.squad, self.rouge, self.ppl):
             m.reset()
         # Initialize all grad metric keys upfront to avoid NCCL deadlock in distributed reduce
-        if self._evaluate_gradients_in_val:
-            running_metrics = {
-                "grad/norms_mean": torch.tensor(0.0, device=self._device),
-                "grad/norms_std": torch.tensor(0.0, device=self._device),
-                "grad/cos_sims_mean": torch.tensor(0.0, device=self._device),
-                "grad/cos_sims_std": torch.tensor(0.0, device=self._device),
-                "grad/l2_dists_mean": torch.tensor(0.0, device=self._device),
-                "grad/l2_dists_std": torch.tensor(0.0, device=self._device),
-                "grad/variance": torch.tensor(0.0, device=self._device),
-                "grad_metrics_count": torch.tensor(0.0, device=self._device),
-            }
-        else:
-            running_metrics = {}
+
+        running_metrics = {
+            "grad/norms_mean": torch.tensor(0.0, device=self._device),
+            "grad/norms_std": torch.tensor(0.0, device=self._device),
+            "grad/cos_sims_mean": torch.tensor(0.0, device=self._device),
+            "grad/cos_sims_std": torch.tensor(0.0, device=self._device),
+            "grad/l2_dists_mean": torch.tensor(0.0, device=self._device),
+            "grad/l2_dists_std": torch.tensor(0.0, device=self._device),
+            "grad/variance": torch.tensor(0.0, device=self._device),
+            "grad/dropped_grads": torch.tensor(0.0, device=self._device),
+            "grad_metrics_count": torch.tensor(0.0, device=self._device),
+        }
         running_metrics_per_template: dict[
             str, dict[str, torch.Tensor | list[torch.Tensor] | torch.Tensor]
         ] = {"em": {}, "loss": {}, "num_tokens": {}, "grads": []}
@@ -1135,45 +1214,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             )
 
         return running_metrics, running_metrics_per_template
-
-    def calculate_gradient_metrics(
-        self, grads_per_template: torch.Tensor
-    ) -> dict[str, float]:
-        # Metrics over all gradients
-        mean_grad = grads_per_template.mean(dim=0, keepdim=True)
-        grad_norms = grads_per_template.norm(dim=1)
-        grad_norms_mean = grad_norms.mean()
-        grad_norms_std = grad_norms.std()
-        del grad_norms
-        cos_sims = torch.nn.functional.cosine_similarity(
-            grads_per_template, mean_grad, dim=1
-        )
-        cos_sims_mean = cos_sims.mean()
-        cos_sims_std = cos_sims.std()
-        del cos_sims
-        l2_dists = torch.norm(grads_per_template - mean_grad, dim=1)
-        l2_dists_mean = l2_dists.mean()
-        l2_dists_std = l2_dists.std()
-        del l2_dists
-        grad_variance = grads_per_template.var(dim=0).mean()
-
-        # Metrics over gradients per parameter
-        # zero_gradient_pct = 1.0 - grads_per_template.count_nonzero() / grads_per_template.numel()
-
-        gradient_metrics = {
-            "grad/norms_mean": grad_norms_mean.item(),
-            "grad/norms_std": grad_norms_std.item(),
-            "grad/cos_sims_mean": cos_sims_mean.item(),
-            "grad/cos_sims_std": cos_sims_std.item(),
-            "grad/l2_dists_mean": l2_dists_mean.item(),
-            "grad/l2_dists_std": l2_dists_std.item(),
-            "grad/variance": grad_variance.item(),
-            # "grad/zero_gradient_pct": zero_gradient_pct,
-        }
-        del grads_per_template
-        del mean_grad
-
-        return gradient_metrics
 
     def _finalize_validation(
         self, running_metrics, running_metrics_per_template, is_test=False
@@ -1255,159 +1295,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._model.train()
         return log_dict
 
-    # ==================== GRADIENT HELPERS ====================
-    def _get_gradients_and_metrics_per_template(
-        self,
-        template_grouped_batches: list[dict[str, torch.Tensor]],
-        running_metrics: dict[str, torch.Tensor],
-        batch_idx: int,
-        should_calculate_val_metrics: bool = False,
-        should_evaluate_gradients: bool = True,
-    ) -> tuple[
-        dict[str, torch.Tensor],
-        dict[str, dict[str, torch.Tensor | list[torch.Tensor] | torch.Tensor]],
-    ]:
-        """
-        For single template batches we compute gradients and metrics per template,
-        by doing the forward and backward pass for each template sequentially.
-        This funtion is used in gradient training as well as in validation.
-
-        template_grouped_batches: list[dict[str, torch.Tensor]]: List of batches, each which only one template
-        running_metrics: dict[str, torch.Tensor]: Metrics accumulated so far
-        batch_idx: int: Index of the current batch
-        should_calculate_val_metrics: bool: Whether to calculate validation metrics
-        should_evaluate_gradients: bool: Whether to calculate gradients (can be turned off for faster validation if not needed)
-
-        Returns:
-        running_metrics: dict[str, torch.Tensor]: Metrics accumulated so far
-        metrics_per_template: dict[str, dict[str, torch.Tensor | list[torch.Tensor] | torch.Tensor]]: The metrics per template, including gradients if should_evaluate_gradients is True
-        """
-        metrics_per_template: dict[
-            str, dict[str, torch.Tensor | list[torch.Tensor] | torch.Tensor]
-        ] = {"em": {}, "loss": {}, "num_tokens": {}, "grads": []}
-
-        for single_template_batch in template_grouped_batches:
-            templates = single_template_batch.pop("templates", None)
-            utils.batch_to_device(single_template_batch, self._device)
-            labels = single_template_batch["labels"]
-            # Calculate the number of unmasked tokens in the current batch
-            current_num_tokens = (labels != self._loss_fn.ignore_index).sum()
-            loss, logits = self._loss_step(single_template_batch)
-
-            # Loss is normalized by default so we multiply by the number of tokens
-            # We want to achieve a token weighted mean accross templates and batches
-            # We divide later by the total number of tokens
-            current_loss = loss * current_num_tokens
-            current_loss.backward()
-
-            # Should only be used for metric calculation as we detached
-            metrics_per_template["loss"][templates[0]] = current_loss.detach().clone()
-            metrics_per_template["num_tokens"][templates[0]] = current_num_tokens
-
-            if should_calculate_val_metrics:
-                self.ppl.update(
-                    logits,
-                    labels,
-                )
-                predictions = torch.argmax(logits, axis=-1).view(-1)
-                mask = labels.view(-1).ne(-100)
-                # We keep track of the overall acc and the one per dataset
-                self.acc.update(
-                    preds=predictions[mask],
-                    target=labels.view(-1)[mask],
-                )
-                self.acc_per_template.setdefault(
-                    templates[
-                        0
-                    ],  # we can take the first one as all templates in the batch are the same
-                    initialize_acc(
-                        self._model_module.tok_embeddings.weight.shape[0],
-                        self._device,
-                    ),
-                ).update(
-                    preds=predictions[mask],
-                    target=labels.view(-1)[mask],
-                )
-
-                metrics_per_template["em"][templates[0]] = self.generate(
-                    single_template_batch, batch_idx, templates[0]
-                )
-
-            if should_evaluate_gradients:
-                metrics_per_template["grads"].append(self._get_gradients())
-
-            # We remove the gradients from the model to avoid accumulation across templates
-            # We will reapply them later
-            self._optimizer.zero_grad(set_to_none=True)
-
-        current_metrics = calculate_single_template_batches_losses(
-            metrics_per_template["loss"], metrics_per_template["num_tokens"]
-        )
-
-        for key, value in current_metrics.items():
-            running_metrics[key] = (
-                running_metrics.get(key, torch.tensor(0.0, device=self._device)) + value
-            )
-
-        if should_evaluate_gradients:
-            metrics_per_template["grads"] = torch.stack(metrics_per_template["grads"])
-            gradient_metrics = self.calculate_gradient_metrics(
-                metrics_per_template["grads"]
-            )
-            for key, value in gradient_metrics.items():
-                running_metrics[key] = running_metrics[key] + value
-            running_metrics["grad_metrics_count"] = (
-                running_metrics["grad_metrics_count"] + 1
-            )
-
-        return running_metrics, metrics_per_template
-
-    def _get_gradients(self) -> torch.Tensor:
-        """Get the gradients of all trainable parameters, flatten and concatenate into a single vector.
-        If world_size > 1, we split the gradients across ranks.
-        """
-        grads_per_parameter: list[torch.Tensor] = []
-        rank_start_param, rank_stop_param = self.gradient_split[self.rank]
-        param_count = 0
-        for p in self._model_module.parameters():
-            if p.requires_grad:
-                if rank_start_param <= param_count < rank_stop_param:
-                    if p.grad is None:
-                        # If the parameter has no gradients we append zeros to keep the alignment
-                        grads_per_parameter.append(torch.zeros_like(p).view(-1))
-                    else:
-                        grads_per_parameter.append(p.grad.detach().clone())
-
-                param_count += p.numel()
-        return torch.cat([g.view(-1) for g in grads_per_parameter])
-
-    def _define_gradient_split(self) -> tuple[list[tuple[int, int]], int]:
-        """Define how to split the gradients across ranks for distributed training.
-        We try to put roughly equal number of parameter values on each rank, while keeping the parameters together"""
-        # We first determine the number of individual parameter values
-        param_sizes = [
-            p.numel() for p in self._model_module.parameters() if p.requires_grad
-        ]
-        total_params = sum(param_sizes)
-        params_per_rank = total_params // self.world_size
-        # Then we assign parameters to ranks, with two objectives: 1. Keep parameters together, 2. Have roughly equal number of parameter values on each rank
-        gradient_split = []
-        current_rank = 0
-        param_count = 0
-        start_param_count = 0
-        for size in param_sizes:
-            if (
-                param_count + size > params_per_rank * (current_rank + 1)
-                and current_rank < self.world_size - 1
-            ):
-                gradient_split.append((start_param_count, param_count))
-                current_rank += 1
-                start_param_count = param_count
-
-            param_count += size
-        gradient_split.append((start_param_count, total_params))
-        return gradient_split, total_params
-
     # ==================== HELPERS ====================
 
     def save_checkpoint(self, epoch: int) -> None:
@@ -1446,6 +1333,27 @@ def get_rank() -> int:
         return torch.distributed.get_rank()
 
 
+@config.parse
+def recipe_main(cfg: DictConfig) -> None:
+    """
+    Entry point for the recipe.
+
+    Configurable parameters are read in the following order:
+        - Parameters specified in config (see available configs through ``tune ls``)
+        - Overwritten by arguments from the command-line
+        - Model-specific overrides are applied from models.py based on model_name
+    """
+    assert cfg.get("model_name") is not None, (
+        "model_name must be specified in the config to merge model-specific configurations."
+    )
+    cfg = merge_model_config(cfg)
+
+    config.log_config(recipe_name="GradientBasedFullFinetune", cfg=cfg)
+    recipe = FullFinetuneRecipeDistributed(cfg=cfg)
+    recipe.setup(cfg=cfg)
+    recipe.train()
+    recipe.cleanup()
+
+
 if __name__ == "__main__":
-    print("Please, launch the recipe from loss_approach.py or gradient_approach.py!")
-    sys.exit(1)
+    sys.exit(recipe_main())
