@@ -20,6 +20,21 @@ def get_model_cfg(model_name: str, project_dir: str) -> dict:
                 "_component_": "torchtune.models.llama3_2.llama3_2_1b",
             },
             "checkpointer": {
+                "checkpoint_dir": f"{model_dir}/Llama-3.2-1B",
+                "checkpoint_files": ["model.safetensors"],
+                "model_type": "LLAMA3_2",
+            },
+        },
+        "Llama-1B-Instruct": {
+            "tokenizer": {
+                "_component_": "torchtune.models.llama3.llama3_tokenizer",
+                "path": f"{model_dir}/Llama-3.2-1B/original/tokenizer.model",
+                "max_seq_len": None,
+            },
+            "model": {
+                "_component_": "torchtune.models.llama3_2.llama3_2_1b",
+            },
+            "checkpointer": {
                 "checkpoint_dir": f"{model_dir}/Llama-3.2-1B-Instruct",
                 "checkpoint_files": ["model.safetensors"],
                 "model_type": "LLAMA3_2",

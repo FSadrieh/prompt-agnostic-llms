@@ -41,12 +41,15 @@ def prepare(
             f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}."
         )
     if already_batched:
-        logger.info(f"Loaded batched {hf_dataset_id} dataset from disk.")
-        log_done(individual_dataset_paths["batched"])
+        logger.info(
+            f"Loaded batched {hf_dataset_id} dataset from disk. It has {len(dataset)} batches."
+        )
         return dataset
 
     if already_tokenized:
-        logger.info(f"Loaded tokenized {hf_dataset_id} dataset from disk.")
+        logger.info(
+            f"Loaded tokenized {hf_dataset_id} dataset from disk. It has {len(dataset)} samples."
+        )
         tokenized_dataset = dataset
         del dataset
     else:

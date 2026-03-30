@@ -41,10 +41,14 @@ def get_dataset(
         batched_dataset = try_to_load_dataset(
             individual_dataset_paths["batched"], hf_split, f"Batched {hf_dataset_id}"
         )
-        assert batched_dataset, (
-            f"Corrupted batched dataset at {individual_dataset_paths['batched']}. It has a DONE-marker but failed to load."
+        if batched_dataset:
+            return batched_dataset, None, None, True, True
+
+        logger.warning(
+            f"Corrupted batched dataset at {individual_dataset_paths['batched']}. It has a DONE-marker but failed to load. Rebatching..."
         )
-        return batched_dataset, None, None, True, True
+        # Delete corrupted done marker
+        os.remove(os.path.join(individual_dataset_paths["batched"], "DONE"))
 
     # Step 2: Try to load tokenized dataset from disk
     if check_done(individual_dataset_paths["tokenized"]):

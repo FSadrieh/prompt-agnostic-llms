@@ -309,7 +309,8 @@ class DataPreparer:
                     f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}. Make sure to prepare all individual datasets first. Error: {e}"
                 ) from e
             # Filter the dataset based on the template_mode
-            dataset = self._apply_template_mode(dataset, num_majority_templates)
+            if self.cfg.template_mode != "all":
+                dataset = self._apply_template_mode(dataset, num_majority_templates)
             dataset_list.append(dataset)
         return dataset_list
 
@@ -324,13 +325,9 @@ class DataPreparer:
 
             def filter_func(x):
                 return {"batches": x["batches"][num_majority_templates:]}
-        elif self.cfg.template_mode == "all":
-
-            def filter_func(x):
-                return {"batches": x["batches"]}
         else:
             raise ValueError(
-                f"Invalid template_mode: {self.cfg.template_mode}. Must be one of 'majority', 'other' or 'all'."
+                f"Invalid template_mode: {self.cfg.template_mode}. Must be one of 'majority' or 'other'."
             )
 
         return dataset.map(
