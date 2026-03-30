@@ -47,6 +47,8 @@ def get_dataset(
         logger.warning(
             f"Corrupted batched dataset at {individual_dataset_paths['batched']}. It has a DONE-marker but failed to load. Rebatching..."
         )
+        # Delete corrupted done marker
+        os.remove(os.path.join(individual_dataset_paths["batched"], "DONE"))
 
     # Step 2: Try to load tokenized dataset from disk
     if check_done(individual_dataset_paths["tokenized"]):
