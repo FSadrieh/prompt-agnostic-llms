@@ -37,4 +37,4 @@ source ~/.bash_profile
 
 conda activate tune
 
-tune run --nnodes 1 --nproc-per-node 4 gradient_approach.py --config cfgs/base_config.yaml model_name="${MODEL_NAME}" run_name="${RUN_NAME}" run_test=1 eval_batches=0
+tune run --nnodes 1 --nproc-per-node 4 custom_full_finetune_distributed.py --config cfgs/base_config.yaml model_name="${MODEL_NAME}" run_name="${RUN_NAME}" run_test=1 eval_batches=0
