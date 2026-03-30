@@ -230,7 +230,7 @@ def single_template_aggregation(
     grads_per_template: torch.Tensor,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     return grads_per_template[0], {
-        "grads/dropped_grads": torch.tensor(
+        "grad/dropped_grads": torch.tensor(
             1 - 1 / grads_per_template.shape[0],
             device=grads_per_template.device,
         )
@@ -241,7 +241,7 @@ def mean_aggregation(
     grads_per_template: torch.Tensor,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     return grads_per_template.mean(dim=0), {
-        "grads/dropped_grads": torch.tensor(0.0, device=grads_per_template.device)
+        "grad/dropped_grads": torch.tensor(0.0, device=grads_per_template.device)
     }
 
 
@@ -249,7 +249,7 @@ def median_aggregation(
     grads_per_template: torch.Tensor,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     return grads_per_template.median(dim=0).values, {
-        "grads/dropped_grads": torch.tensor(
+        "grad/dropped_grads": torch.tensor(
             1 - 1 / grads_per_template.shape[0],
             device=grads_per_template.device,
         )
@@ -262,12 +262,10 @@ def mean_non_zero_aggregation(
     return grads_per_template.sum(dim=0) / grads_per_template.count_nonzero(
         dim=0
     ).clamp_min(1).to(grads_per_template.dtype), {
-        "grads/dropped_grads": torch.tensor(
+        "grad/dropped_grads": (
             1
-            - grads_per_template.count_nonzero(dim=0).sum()
-            / grads_per_template.numel(),
-            device=grads_per_template.device,
-        )
+            - grads_per_template.count_nonzero(dim=0).sum() / grads_per_template.numel()
+        ).to(grads_per_template.device),
     }
 
 
@@ -325,9 +323,9 @@ def sign_agreement_aggregation(
             torch.zeros_like(positive_mean),
         ),
     ), {
-        "grads/dropped_grads": 1
+        "grad/dropped_grads": 1
         - torch.max(positive_count, negative_count).sum()
-        / (positive_count.sum() + negative_count.sum()),
+        / (positive_count.sum() + negative_count.sum()).clamp_min(1),
     }
 
 
@@ -338,7 +336,7 @@ def variance_aggregation(
     # TODO: Could get problems if num_templates < 3, need to add a check for that
     sorted_grads, _ = grads_per_template.sort(dim=0)
     return sorted_grads[1:-1].mean(dim=0), {
-        "grads/dropped_grads": torch.tensor(
+        "grad/dropped_grads": torch.tensor(
             2 / grads_per_template.shape[0], device=grads_per_template.device
         )
     }

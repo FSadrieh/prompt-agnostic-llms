@@ -926,7 +926,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             "grad/l2_dists_mean": torch.tensor(0.0, device=self._device),
             "grad/l2_dists_std": torch.tensor(0.0, device=self._device),
             "grad/variance": torch.tensor(0.0, device=self._device),
-            "grads/dropped_grads": torch.tensor(0.0, device=self._device),
+            "grad/dropped_grads": torch.tensor(0.0, device=self._device),
             "grad_metrics_count": torch.tensor(0.0, device=self._device),
         }
 
@@ -1161,7 +1161,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             "grad/l2_dists_mean": torch.tensor(0.0, device=self._device),
             "grad/l2_dists_std": torch.tensor(0.0, device=self._device),
             "grad/variance": torch.tensor(0.0, device=self._device),
-            "grads/dropped_grads": torch.tensor(0.0, device=self._device),
+            "grad/dropped_grads": torch.tensor(0.0, device=self._device),
             "grad_metrics_count": torch.tensor(0.0, device=self._device),
         }
         running_metrics_per_template: dict[
