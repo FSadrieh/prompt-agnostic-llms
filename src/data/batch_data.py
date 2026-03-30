@@ -1,8 +1,9 @@
 import torch
 from datasets import Dataset
 from transformers import PreTrainedTokenizerFast
+from print_on_steroids import logger
 
-from src.data.utils import log_done
+from src.data.utils import log_done, log_error
 
 
 class Batcher:
@@ -27,28 +28,45 @@ class Batcher:
         batch_size: int,
         is_training: bool,
     ) -> Dataset:
+        # It only makes sense to use many workers if we have a lot of samples
+        batch_preprocessing_workers = min(
+            self.preprocessing_workers,
+            max(1, len(tokenized_dataset) // batch_size // 50),
+        )
         dataset = tokenized_dataset.map(
-            make_preprocess_function(
+            make_batch_function(
                 self.tokenizer,
                 is_training,
                 self.pad_token_id,
+                batch_size,
             ),
             batched=True,
             batch_size=batch_size,  # Keep it this way to only need to flush once
             remove_columns=tokenized_dataset.column_names,
-            num_proc=self.preprocessing_workers,
+            num_proc=batch_preprocessing_workers,
             desc="Batching dataset",
         )
+        logger.info(
+            f"Finished batching dataset. It has {len(dataset)} batches. Theoretically it should have around {len(tokenized_dataset) / batch_size} batches."
+        )
+        if len(dataset) == 0:
+            err = ValueError(
+                f"All samples were dropped during batching because they were too short to form a batch."
+            )
+            log_error(batched_dataset_path, err)
+            raise err
+
         dataset = dataset.shuffle(seed=self.seed)
-        dataset.save_to_disk(batched_dataset_path, num_proc=self.preprocessing_workers)
+        dataset.save_to_disk(batched_dataset_path, num_proc=batch_preprocessing_workers)
         log_done(batched_dataset_path)
         return dataset
 
 
-def make_preprocess_function(
+def make_batch_function(
     tokenizer: PreTrainedTokenizerFast,
     is_training: bool,
     pad_token_id: int,
+    min_batch_size: int,
 ):
     """
     Return the preprocessing function for the dataset.
@@ -125,7 +143,7 @@ def make_preprocess_function(
 
         return batch
 
-    def preprocess_function(examples):
+    def batch_function(examples):
         """
         Goal: Keep all examples of one template together, and organize batches so that all templates of a dataset appear within one optimizer step across multiple gradient-accumulation steps.
 
@@ -176,13 +194,14 @@ def make_preprocess_function(
                             "generation_label"
                         ].append(generation_label)
                 except KeyError:
-                    # We make sure each batch has only one dataset. Thus we throw away the first examples of the next dataset and create a smaller batch
-                    # We could also flush both batches but would be more work and more small batches
-                    pass
+                    # We make sure each batch has only one dataset. As we only want full batches we skip the whole batch
+                    return {"batches": []}
 
         # Flush the batch
         template_batches = []
         for template_name, single_template_batch in single_template_batches.items():
+            if len(single_template_batch["tokens"]) < min_batch_size:
+                return {"batches": []}
             single_template_batch["templates"] = [template_name] * len(
                 single_template_batch["tokens"]
             )
@@ -191,4 +210,4 @@ def make_preprocess_function(
         # The brackets are important to tell the map function that the template_batches belong together in one bigger batch
         return {"batches": [template_batches]}
 
-    return preprocess_function
+    return batch_function

@@ -66,7 +66,15 @@ def try_to_load_dataset(
 
 
 def log_done(dataset_path: str):
-    """Save a done marker to indicate that the dataset has been processed"""
+    """Save a done marker to indicate that the dataset has been processed. Also removes any existing error marker."""
+    # Remove error marker if it exists
+    error_path = os.path.join(dataset_path, "ERROR.json")
+    if os.path.exists(error_path):
+        logger.warning(
+            f"Removing existing error marker at {error_path} since the dataset processing is now done."
+        )
+        os.remove(error_path)
+
     with open(os.path.join(dataset_path, "DONE.json"), "w") as f:
         f.write(
             json.dumps(
