@@ -465,7 +465,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self.gradients = Gradients(
             self._model_module,
             self.world_size,
-            self._device,
+            self.rank,
             self._should_shard_aggregation,
             self._gradient_aggregation_type,
             self._shard_size,
@@ -926,6 +926,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             "grad/l2_dists_mean": torch.tensor(0.0, device=self._device),
             "grad/l2_dists_std": torch.tensor(0.0, device=self._device),
             "grad/variance": torch.tensor(0.0, device=self._device),
+            "grads/dropped_grads": torch.tensor(0.0, device=self._device),
             "grad_metrics_count": torch.tensor(0.0, device=self._device),
         }
 
@@ -1151,19 +1152,18 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         for m in (self.acc, self.bleu, self.squad, self.rouge, self.ppl):
             m.reset()
         # Initialize all grad metric keys upfront to avoid NCCL deadlock in distributed reduce
-        if self._evaluate_gradients_in_val:
-            running_metrics = {
-                "grad/norms_mean": torch.tensor(0.0, device=self._device),
-                "grad/norms_std": torch.tensor(0.0, device=self._device),
-                "grad/cos_sims_mean": torch.tensor(0.0, device=self._device),
-                "grad/cos_sims_std": torch.tensor(0.0, device=self._device),
-                "grad/l2_dists_mean": torch.tensor(0.0, device=self._device),
-                "grad/l2_dists_std": torch.tensor(0.0, device=self._device),
-                "grad/variance": torch.tensor(0.0, device=self._device),
-                "grad_metrics_count": torch.tensor(0.0, device=self._device),
-            }
-        else:
-            running_metrics = {}
+
+        running_metrics = {
+            "grad/norms_mean": torch.tensor(0.0, device=self._device),
+            "grad/norms_std": torch.tensor(0.0, device=self._device),
+            "grad/cos_sims_mean": torch.tensor(0.0, device=self._device),
+            "grad/cos_sims_std": torch.tensor(0.0, device=self._device),
+            "grad/l2_dists_mean": torch.tensor(0.0, device=self._device),
+            "grad/l2_dists_std": torch.tensor(0.0, device=self._device),
+            "grad/variance": torch.tensor(0.0, device=self._device),
+            "grads/dropped_grads": torch.tensor(0.0, device=self._device),
+            "grad_metrics_count": torch.tensor(0.0, device=self._device),
+        }
         running_metrics_per_template: dict[
             str, dict[str, torch.Tensor | list[torch.Tensor] | torch.Tensor]
         ] = {"em": {}, "loss": {}, "num_tokens": {}, "grads": []}

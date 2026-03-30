@@ -230,7 +230,7 @@ def single_template_aggregation(
     grads_per_template: torch.Tensor,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     return grads_per_template[0], {
-        "dropped_grads": torch.tensor(
+        "grads/dropped_grads": torch.tensor(
             1 - 1 / grads_per_template.shape[0],
             device=grads_per_template.device,
         )
@@ -241,7 +241,7 @@ def mean_aggregation(
     grads_per_template: torch.Tensor,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     return grads_per_template.mean(dim=0), {
-        "dropped_grads": torch.tensor(0, device=grads_per_template.device)
+        "grads/dropped_grads": torch.tensor(0.0, device=grads_per_template.device)
     }
 
 
@@ -249,7 +249,7 @@ def median_aggregation(
     grads_per_template: torch.Tensor,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     return grads_per_template.median(dim=0).values, {
-        "dropped_grads": torch.tensor(
+        "grads/dropped_grads": torch.tensor(
             1 - 1 / grads_per_template.shape[0],
             device=grads_per_template.device,
         )
@@ -262,7 +262,7 @@ def mean_non_zero_aggregation(
     return grads_per_template.sum(dim=0) / grads_per_template.count_nonzero(
         dim=0
     ).clamp_min(1).to(grads_per_template.dtype), {
-        "dropped_grads": torch.tensor(
+        "grads/dropped_grads": torch.tensor(
             1
             - grads_per_template.count_nonzero(dim=0).sum()
             / grads_per_template.numel(),
@@ -325,7 +325,7 @@ def sign_agreement_aggregation(
             torch.zeros_like(positive_mean),
         ),
     ), {
-        "dropped_grads": 1
+        "grads/dropped_grads": 1
         - torch.max(positive_count, negative_count).sum()
         / (positive_count.sum() + negative_count.sum()),
     }
@@ -338,7 +338,7 @@ def variance_aggregation(
     # TODO: Could get problems if num_templates < 3, need to add a check for that
     sorted_grads, _ = grads_per_template.sort(dim=0)
     return sorted_grads[1:-1].mean(dim=0), {
-        "dropped_grads": torch.tensor(
+        "grads/dropped_grads": torch.tensor(
             2 / grads_per_template.shape[0], device=grads_per_template.device
         )
     }
