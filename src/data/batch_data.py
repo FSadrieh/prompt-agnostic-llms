@@ -51,7 +51,7 @@ class Batcher:
         )
         if len(dataset) == 0:
             err = ValueError(
-                f"All samples were dropped during batching because they were too short to form a batch."
+                "All samples were dropped during batching because they were too short to form a batch."
             )
             log_error(batched_dataset_path, err)
             raise err
