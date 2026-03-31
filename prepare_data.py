@@ -25,7 +25,7 @@ from src.data.utils import (
 )
 from prepare_individual_dataset import prepare
 from src.train.models import merge_model_config
-from src.train.utils import wait_for_debugger
+from custom_full_finetune_distributed import wait_for_debugger
 
 load_dotenv()
 

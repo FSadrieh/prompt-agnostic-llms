@@ -5,7 +5,7 @@ from omegaconf import DictConfig
 from datasets import Dataset
 
 from src.data.download_data import get_dataset
-from src.data.utils import get_individual_dataset_paths, log_done, write_properties
+from src.data.utils import get_individual_dataset_paths, write_properties
 from src.data.tokenize_data import Tokenizer
 from src.data.batch_data import Batcher
 from src.train.models import merge_model_config
