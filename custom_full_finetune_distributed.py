@@ -143,7 +143,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._dataset_name = cfg.dataset_name
 
         # ==================== LOGGING CONFIGURATION ====================
-        self._log_every_n_steps = cfg.get("log_every_n_steps", 1)
         self._log_peak_memory_stats = cfg.get("log_peak_memory_stats", False)
         self._logger = utils.get_logger(cfg.log_level)
         if (
@@ -237,14 +236,22 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._run_test = cfg.get("run_test", False)
         self.test_on_val_data = cfg.test_on_val_data
 
+        generator_args = {
+            "do_sample": cfg.generation.get("do_sample", False),
+            "temperature": cfg.generation.get("temperature", 1.0),
+            "top_k": cfg.generation.get("top_k", 0),
+            "device": self._device,
+            "dtype": self._dtype,
+            "seed": self.seed,
+        }
         self._metrics = Metrics(
             self._device,
             self._dtype,
-            self.rank,
+            self._is_rank_zero,
             self.world_size,
-            self._metric_logger,
             self._logger,
             self._log_peak_memory_stats,
+            generator_args,
         )
 
         # ==================== Generation INIT ====================
@@ -353,10 +360,10 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             ac_mode=cfg.get("ac_mode", None),
             ac_option=cfg.get("ac_option", None),
         )
-        self._tokenizer = config.instantiate(cfg.tokenizer)
+        tokenizer = config.instantiate(cfg.tokenizer)
 
         if cfg.get("resize_token_embeddings", False):
-            resize_token_embeddings(self._model, self._tokenizer.vocab_size)
+            resize_token_embeddings(self._model, tokenizer.vocab_size)
 
         # ==================== OPTIMIZER & CHECKPOINT RESUMPTION ====================
         self._setup_optimizer(
@@ -403,7 +410,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         ### OWN CODE ####
         # ==================== CUSTOM DATA CONFIGURATION ====================
-        self._tokenizer.pad_id = self._tokenizer.eos_id
         tokenizer_name = cfg.tokenizer._component_.split(".")[-1]
         batch_sizes = {
             "train": cfg.batch_size,
@@ -422,7 +428,14 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self.rank,
         ).values()
 
-        # ==================== CUSTOM GRADIENT TRACKING ====================
+        # ==================== Setup Helper classes ====================
+        tokenizer.pad_id = tokenizer.eos_id
+        self._metrics.setup(
+            self._model_module.tok_embeddings.weight.shape[0],  # vocab size
+            tokenizer,
+            self._metric_logger,
+        )
+
         self._gradients.setup(
             self._model_module,
             self._compile_scale_grads,
@@ -855,10 +868,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                     pbar.set_description(f"{curr_epoch + 1}|{self.global_step}")
 
                     # Log per-step metrics
-                    if self.global_step % self._log_every_n_steps == 0:
-                        self._metrics.log_step_metrics(
-                            self.global_step, grad_norm, get_lr(self._optimizer)
-                        )
+                    self._metrics.log_step_metrics(
+                        self.global_step, grad_norm, get_lr(self._optimizer)
+                    )
 
                     # Stop tracking CUDA memory now that active steps are complete
                     if (

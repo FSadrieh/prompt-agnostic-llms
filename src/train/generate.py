@@ -1,9 +1,5 @@
 import torch
-from omegaconf import DictConfig
-from torchtune import utils
 from transformers import AutoModelForCausalLM, set_seed
-
-logger = utils.get_logger("DEBUG")
 
 
 class Generator:
@@ -19,9 +15,6 @@ class Generator:
         device: torch.device,
         dtype: torch.dtype,
         seed: int,
-        tokenizer,
-        pad_token: int,
-        eos_token: int,
     ) -> None:
         self._do_sample = do_sample
         self._temperature = temperature
@@ -29,11 +22,13 @@ class Generator:
         self._device = device
         self._dtype = dtype
         self._seed = seed
-        self._tokenizer = tokenizer
-        self._pad_token = pad_token
-        self._eos_token = eos_token
 
-    def setup(self, checkpoint_dir: str):
+    def setup_tokenizer(self, tokenizer):
+        self._tokenizer = tokenizer
+        self._pad_token = tokenizer.eos_id
+        self._eos_token = tokenizer.eos_id
+
+    def setup_model(self, checkpoint_dir: str):
         self.model = AutoModelForCausalLM.from_pretrained(
             checkpoint_dir, torch_dtype=self._dtype
         ).to(self._device)

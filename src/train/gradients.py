@@ -1,5 +1,3 @@
-from typing import Any
-
 import torch
 import torch.nn as nn
 
@@ -25,7 +23,7 @@ class Gradients:
         should_shard_aggregation: bool,
         gradient_aggregation_type: str,
         shard_size: int,
-        clip_grad_norm: float,
+        clip_grad_norm: float | None,
     ) -> None:
         self._metrics = metrics
         # Distributed config

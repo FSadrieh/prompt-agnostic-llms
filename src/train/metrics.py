@@ -20,22 +20,23 @@ class Metrics:
         self,
         device: torch.device,
         dtype: torch.dtype,
-        rank: int,
+        is_rank_zero: bool,
         world_size: int,
-        metric_logger,
         user_logger,
         log_peak_memory_stats: bool,
+        generator_args: dict,
     ):
         self._device = device
         self._dtype = dtype
-        self._is_rank_zero = rank == 0
+        self._is_rank_zero = is_rank_zero
         self._world_size = world_size
         # The metric logger is the one where we log the metrics (wandb). The user logger shows things in the console.
-        self._metric_logger = metric_logger
+        self._metric_logger = None
         self._user_logger = user_logger
         self._num_classes = None
         self._log_peak_memory_stats = log_peak_memory_stats
 
+        # Metrics
         self._acc = None
         self._acc_per_template = {}
         self._squad = SQuAD(
@@ -55,7 +56,8 @@ class Metrics:
         self._running_metrics = {}
         self._running_metrics_per_template = {}
 
-        self._generator = None
+        # Generator args
+        self._generator = Generator(**generator_args)
         self._sample_table = wandb.Table(
             columns=[
                 "timestep",
@@ -73,32 +75,13 @@ class Metrics:
         self._should_calculate_val_metrics = False
         self._is_test = False
 
-    def setup(
-        self,
-        num_classes: int,
-        do_sample: bool,
-        temperature: float,
-        top_k: int,
-        seed,
-        tokenizer,
-        pad_token: int,
-        eos_token: int,
-    ):
+    def setup(self, num_classes: int, tokenizer, metric_logger):
         self._num_classes = num_classes
         self._acc = self._initialize_acc()
         self._tokenizer = tokenizer
+        self._metric_logger = metric_logger
 
-        self._generator = Generator(
-            do_sample,
-            temperature,
-            top_k,
-            self._device,
-            self._dtype,
-            seed,
-            tokenizer,
-            pad_token,
-            eos_token,
-        )
+        self._generator.setup_tokenizer(tokenizer)
 
     # PER-STEP LOGGING
 
@@ -176,12 +159,14 @@ class Metrics:
     def setup_validation_metrics(self, checkpoint_dir: str, is_test: bool):
         for m in (self._acc, self._bleu, self._squad, self._rouge, self._ppl):
             m.reset()
-        self._generator.setup(checkpoint_dir)
+        self._generator.setup_model(checkpoint_dir)
         self._running_metrics = {}
         self._initialize_single_batch_metrics()
         self._running_metrics_per_template = {}
         self._should_calculate_val_metrics = True
         self._is_test = is_test
+        self._acc_per_template = {}
+        self._sample_table_data = {}
 
     def _log_validation_single_batch(
         self,
@@ -250,11 +235,15 @@ class Metrics:
             )
 
         # Get EM for this batch
-        return sum(pred_text[i] == label_text[i] for i in range(len(label_text))) / len(
-            label_text
-        )
+        self._single_batch_metrics["em"][template_name] = sum(
+            pred_text[i] == label_text[i] for i in range(len(label_text))
+        ) / len(label_text)
 
-    def _log_validation_batch(self, batch_idx: int, global_step: int):
+    def _log_validation_batch(
+        self,
+        global_step: int,
+        batch_idx: int,
+    ):
         # Log per template metrics
         def _init_metric(label: str):
             self._running_metrics_per_template.setdefault(label, {})
@@ -390,9 +379,9 @@ class Metrics:
         )
 
         # Metrics over gradients per parameter
-        self._gradient_metrics["grad/zero_gradient_pct"] = (
-            1.0 - grads_per_template.count_nonzero() / grads_per_template.numel()
-        )
+        # self._gradient_metrics["grad/zero_gradient_pct"] = (
+        #     1.0 - grads_per_template.count_nonzero() / grads_per_template.numel()
+        # )
 
         # We normalize the gradient metrics by the number of evaluations so we add a counter
         self._gradient_metrics["grad_metrics_count"] = 1.0
