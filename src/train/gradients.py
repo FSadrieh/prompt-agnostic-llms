@@ -1,7 +1,12 @@
+from typing import Any
+
 import torch
 import torch.nn as nn
 
 from collections.abc import Callable
+from torchtune import training
+
+from src.train.metrics import Metrics
 
 
 class Gradients:
@@ -14,34 +19,47 @@ class Gradients:
 
     def __init__(
         self,
-        model: nn.Module,
+        metrics: Metrics,
         world_size: int,
         rank: int,
         should_shard_aggregation: bool,
         gradient_aggregation_type: str,
         shard_size: int,
+        clip_grad_norm: float,
     ) -> None:
+        self._metrics = metrics
         # Distributed config
-        self.world_size = world_size
-        self.rank = rank
-        self.gradient_split, self.total_params = self._define_gradient_split(model)
+        self._world_size = world_size
+        self._rank = rank
+        self._gradient_split = []
+        self._total_params = 0
 
         # Grad storage
-        self.local_grads = torch.tensor([])
-        self.gradients_per_template = []
+        self._local_grads = torch.tensor([])
+        self._gradients_per_template = []
 
         # Aggregation config
-        self.should_shard_aggregation = should_shard_aggregation
-        self.aggregate = self.set_gradient_aggregation(
+        self._should_shard_aggregation = should_shard_aggregation
+        self._aggregate = self.set_gradient_aggregation(
             gradient_aggregation_type, shard_size
         )
 
-    def get_gradients(self, model):
+        self._clip_grad_norm = clip_grad_norm
+        self._grad_scaler = training.scale_grads_
+
+    def setup(self, model: nn.Module, compile_scale_grads: bool, compile_backend: str):
+        self._gradient_split, self._total_params = self._define_gradient_split(model)
+        if compile_scale_grads:
+            self._grad_scaler = torch.compile(
+                self._grad_scaler, backend=compile_backend
+            )
+
+    def get_gradients(self, model: nn.Module):
         """Get the gradients of all trainable parameters, flatten and concatenate into a single vector.
         If world_size > 1, we split the gradients across ranks.
         """
         grads_per_parameter: list[torch.Tensor] = []
-        rank_start_param, rank_stop_param = self.gradient_split[self.rank]
+        rank_start_param, rank_stop_param = self._gradient_split[self._rank]
         param_count = 0
         for p in model.parameters():
             if p.requires_grad:
@@ -53,17 +71,19 @@ class Gradients:
                         grads_per_parameter.append(p.grad.detach().clone())
 
                 param_count += p.numel()
-        self.gradients_per_template.append(
+        self._gradients_per_template.append(
             torch.cat([g.view(-1) for g in grads_per_parameter])
         )
 
-    def _define_gradient_split(self, model) -> tuple[list[tuple[int, int]], int]:
+    def _define_gradient_split(
+        self, model: nn.Module
+    ) -> tuple[list[tuple[int, int]], int]:
         """Define how to split the gradients across ranks for distributed training.
         We try to put roughly equal number of parameter values on each rank, while keeping the parameters together"""
         # We first determine the number of individual parameter values
         param_sizes = [p.numel() for p in model.parameters() if p.requires_grad]
         total_params = sum(param_sizes)
-        params_per_rank = total_params // self.world_size
+        params_per_rank = total_params // self._world_size
         # Then we assign parameters to ranks, with two objectives: 1. Keep parameters together, 2. Have roughly equal number of parameter values on each rank
         gradient_split = []
         current_rank = 0
@@ -72,7 +92,7 @@ class Gradients:
         for size in param_sizes:
             if (
                 param_count + size > params_per_rank * (current_rank + 1)
-                and current_rank < self.world_size - 1
+                and current_rank < self._world_size - 1
             ):
                 gradient_split.append((start_param_count, param_count))
                 current_rank += 1
@@ -82,19 +102,19 @@ class Gradients:
         gradient_split.append((start_param_count, total_params))
         return gradient_split, total_params
 
-    def set_gradients(self, model) -> None:
+    def set_gradients(self, model: nn.Module, num_tokens: int) -> float | None:
         with torch.no_grad():
-            if self.world_size <= 1:
+            if self._world_size <= 1:
                 # If the local gradients already contain the full gradient, we can skip the all_reduce step
-                global_grads = self.local_grads
+                global_grads = self._local_grads
             else:
                 global_grads = torch.zeros(
-                    self.total_params,
-                    dtype=self.local_grads.dtype,
-                    device=self.local_grads.device,
+                    self._total_params,
+                    dtype=self._local_grads.dtype,
+                    device=self._local_grads.device,
                 )
-                rank_start_param, rank_stop_param = self.gradient_split[self.rank]
-                global_grads[rank_start_param:rank_stop_param] = self.local_grads
+                rank_start_param, rank_stop_param = self._gradient_split[self._rank]
+                global_grads[rank_start_param:rank_stop_param] = self._local_grads
                 torch.distributed.all_reduce(global_grads)
 
             grad_pointer = 0
@@ -106,24 +126,40 @@ class Gradients:
                     ].view_as(parameter)
                     grad_pointer += parameter_length
 
+        grad_norm = self._scale_and_clip_grads(model, num_tokens)
         # Reset grads storage
-        self.local_grads = torch.tensor([])
+        self._local_grads = torch.tensor([])
+        return grad_norm
 
-    def aggregate_gradients(self) -> dict[str, float]:
+    def _scale_and_clip_grads(self, model: nn.Module, num_tokens: int) -> float | None:
+        # Manually scale the gradients from unnormalized loss by total # of tokens
+        # The inverse operation of the loss normalization done in each batch
+        self._grad_scaler(
+            list(model.parameters()),
+            self._world_size / num_tokens,
+        )
+
+        grad_norm = None
+        if self._clip_grad_norm is not None:
+            grad_norm = torch.nn.utils.clip_grad_norm_(
+                model.parameters(),
+                max_norm=float(self._clip_grad_norm),
+            )
+        return grad_norm
+
+    def aggregate_gradients(self):
         """Aggregate the gradients across templates using the specified aggregation function."""
-        grads_per_template = torch.stack(self.gradients_per_template)
-        gradient_metrics = self.calculate_gradient_metrics(grads_per_template)
-        aggregated_grads, agg_metrics = self.aggregate(grads_per_template)
-        for key, value in agg_metrics.items():
-            gradient_metrics[key] = value
-        if self.local_grads.numel() == 0:
-            self.local_grads = aggregated_grads
-        else:
-            self.local_grads += aggregated_grads
-
+        grads_per_template = torch.stack(self._gradients_per_template)
         # Reset gradients per template storage
-        self.gradients_per_template = []
-        return gradient_metrics
+        self._gradients_per_template = []
+        aggregated_grads, agg_metrics = self._aggregate(grads_per_template)
+
+        if self._local_grads.numel() == 0:
+            self._local_grads = aggregated_grads
+        else:
+            self._local_grads += aggregated_grads
+
+        self._metrics.log_gradient_metrics(grads_per_template, agg_metrics)
 
     def set_gradient_aggregation(
         self,
@@ -180,49 +216,10 @@ class Gradients:
                 f"Supported methods are 'single', 'mean', 'mean_non_zero', 'median', 'sign_agreement', 'variance'."
             )
 
-        if self.should_shard_aggregation:
+        if self._should_shard_aggregation:
             _aggregate = shard_aggregation_fn(_aggregate)
 
         return _aggregate
-
-    def calculate_gradient_metrics(
-        self, grads_per_template: torch.Tensor
-    ) -> dict[str, float]:
-        # Metrics over all gradients
-        mean_grad = grads_per_template.mean(dim=0, keepdim=True)
-        grad_norms = grads_per_template.norm(dim=1)
-        grad_norms_mean = grad_norms.mean()
-        grad_norms_std = grad_norms.std()
-        del grad_norms
-        cos_sims = torch.nn.functional.cosine_similarity(
-            grads_per_template, mean_grad, dim=1
-        )
-        cos_sims_mean = cos_sims.mean()
-        cos_sims_std = cos_sims.std()
-        del cos_sims
-        l2_dists = torch.norm(grads_per_template - mean_grad, dim=1)
-        l2_dists_mean = l2_dists.mean()
-        l2_dists_std = l2_dists.std()
-        del l2_dists
-        grad_variance = grads_per_template.var(dim=0).mean()
-
-        # Metrics over gradients per parameter
-        # zero_gradient_pct = 1.0 - grads_per_template.count_nonzero() / grads_per_template.numel()
-
-        gradient_metrics = {
-            "grad/norms_mean": grad_norms_mean.item(),
-            "grad/norms_std": grad_norms_std.item(),
-            "grad/cos_sims_mean": cos_sims_mean.item(),
-            "grad/cos_sims_std": cos_sims_std.item(),
-            "grad/l2_dists_mean": l2_dists_mean.item(),
-            "grad/l2_dists_std": l2_dists_std.item(),
-            "grad/variance": grad_variance.item(),
-            # "grad/zero_gradient_pct": zero_gradient_pct,
-        }
-        del grads_per_template
-        del mean_grad
-
-        return gradient_metrics
 
 
 # AGGREGATION FUNCTIONS
