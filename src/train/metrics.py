@@ -379,9 +379,11 @@ class Metrics:
         )
 
         # Metrics over gradients per parameter
-        # self._gradient_metrics["grad/zero_gradient_pct"] = (
-        #     1.0 - grads_per_template.count_nonzero() / grads_per_template.numel()
-        # )
+        self._gradient_metrics["grad/zero_gradient_pct"] = (
+            1.0
+            - (grads_per_template != 0).to(grads_per_template.dtype).sum()
+            / grads_per_template.numel()
+        )
 
         # We normalize the gradient metrics by the number of evaluations so we add a counter
         self._gradient_metrics["grad_metrics_count"] = 1.0
@@ -441,9 +443,10 @@ def calculate_total_metrics(
 
     total_metrics = {}
 
-    grad_metrics_count = running_metrics.pop("grad_metrics_count")
-    torch.distributed.all_reduce(grad_metrics_count)
-    total_metrics["grad_metrics_count"] = grad_metrics_count
+    if "grad_metrics_count" in running_metrics:
+        grad_metrics_count = running_metrics.pop("grad_metrics_count")
+        torch.distributed.all_reduce(grad_metrics_count)
+        total_metrics["grad_metrics_count"] = grad_metrics_count
     for key, value in running_metrics.items():
         if key == "num_tokens":
             # No need to normalize the token count and we already reduced it
