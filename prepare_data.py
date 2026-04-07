@@ -48,6 +48,11 @@ class DataPreparer:
             "validation": cfg.batch_size_val,
             "test": cfg.batch_size_test,
         }
+        self.limit_batches_per_dataset_split = {
+            "train": cfg.limit_batches_per_dataset_split[0],
+            "validation": cfg.limit_batches_per_dataset_split[1],
+            "test": cfg.limit_batches_per_dataset_split[2],
+        }
         self.data_location = os.path.join(cfg.project_dir, "data")
         self.tokenizer_name = cfg.tokenizer._component_.split(".")[-1]
         self.hf_home = os.path.join(cfg.project_dir, ".cache", "hf_home")
@@ -67,7 +72,6 @@ class DataPreparer:
             cfg.preprocessing_workers,
             cfg.seed,
         )
-        # TODO: Maybe we could also have this for the other mode?
         self.only_get_status = cfg.get("only_get_status", False)
 
         ### Merged dataset args
@@ -105,6 +109,7 @@ class DataPreparer:
             self._get_individual_datasets(
                 DATASETS[self.cfg.individual_dataset_list][split],
                 self.batch_sizes[split],
+                self.limit_batches_per_dataset_split[split],
             )
         )
 
@@ -266,7 +271,10 @@ class DataPreparer:
         )
 
     def _get_individual_datasets(
-        self, datasets: list[tuple[str, str | None, str, bool]], batch_size: int
+        self,
+        datasets: list[tuple[str, str | None, str, bool]],
+        batch_size: int,
+        limit_batches_per_dataset: int | None,
     ) -> list[Dataset]:
         dataset_list = []
         for hf_dataset_id, subset, hf_split, __ in tqdm(
@@ -308,6 +316,17 @@ class DataPreparer:
                 raise ValueError(
                     f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}. Make sure to prepare all individual datasets first. Error: {e}"
                 ) from e
+            # Limit the number of batches if specified in the config for faster experimentation
+            dataset = dataset.shuffle(seed=self.cfg.seed)
+            if limit_batches_per_dataset is not None and limit_batches_per_dataset > 0:
+                dataset = dataset.select(
+                    range(
+                        min(
+                            limit_batches_per_dataset,
+                            len(dataset),
+                        )
+                    )
+                )
             # Filter the dataset based on the template_mode
             if self.cfg.template_mode != "all":
                 dataset = self._apply_template_mode(dataset, num_majority_templates)
