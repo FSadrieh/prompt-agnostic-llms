@@ -55,7 +55,7 @@ loss:
 gradient_aggregation_type: mean
 should_shard_aggregation: False # If True, shards the gradients per rank to reduce memory usage.
 shard_size: 308_953_600 # Used if the gradient_aggregation needs too much memory
-keep_top_k: 0.0 # Set to 0.0 to disable keeping only top k% of gradients. k needs to be in [0.0, 1.9)
+keep_top_k: 0.0 # Set to 0.0 to disable keeping only top k% of gradients. k needs to be in [0.0, 1.0)
 use_dare_trim: False # If True, uses DARE to drop gradients instead of dropping the lowest magnitude gradients when keep_top_k > 0.0
 
 epochs: 1
