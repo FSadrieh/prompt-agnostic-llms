@@ -25,12 +25,12 @@ batch_size_val: 32
 run_test: False # Only runs tests
 batch_size_test: 32
 test_base_model: False
+checkpoint_type: last # Select between 'best', 'last', or a specific step like 'step_1000'
 test_on_val_data: True # To not poison our test set we test on the val set
 
 checkpointer:
   _component_: torchtune.training.FullModelHFCheckpointer
   recipe_checkpoint: null
-resume_from_checkpoint: False # Currently unclear if supported. Do not see a reason to debug right now.
 
 
 # Optimizer

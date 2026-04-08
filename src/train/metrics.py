@@ -9,6 +9,7 @@ from torchtune import training
 
 
 from src.train.generate import Generator, populate_sample_table
+from src.train.checkpointer import Checkpointer
 
 
 class Metrics:
@@ -25,6 +26,7 @@ class Metrics:
         user_logger,
         log_peak_memory_stats: bool,
         generator_args: dict,
+        checkpointer: Checkpointer,
     ):
         self._device = device
         self._dtype = dtype
@@ -35,6 +37,7 @@ class Metrics:
         self._user_logger = user_logger
         self._num_classes = None
         self._log_peak_memory_stats = log_peak_memory_stats
+        self._checkpointer = checkpointer
 
         # Metrics
         self._acc = None
@@ -156,10 +159,10 @@ class Metrics:
 
     # VALIDATION METRICS
 
-    def setup_validation_metrics(self, checkpoint_dir: str, is_test: bool):
+    def setup_validation_metrics(self, is_test: bool):
         for m in (self._acc, self._bleu, self._squad, self._rouge, self._ppl):
             m.reset()
-        self._generator.setup_model(checkpoint_dir)
+        self._generator.setup_model(self._checkpointer.current_checkpoint_dir)
         self._running_metrics = {}
         self._initialize_single_batch_metrics()
         self._running_metrics_per_template = {}
@@ -351,6 +354,8 @@ class Metrics:
         self._should_calculate_val_metrics = False
         self._running_metrics = {}
         self._running_metrics_per_template = {}
+
+        self._checkpointer.save_checkpoint_metrics(log_dict)
         return log_dict
 
     # GRADIENT METRICS
