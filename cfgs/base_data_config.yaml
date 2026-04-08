@@ -33,7 +33,7 @@ individual_dataset_list: all # Name of a dictionary in src/data/dataset_definiti
 
 
 # Only merge parts of the datasets
-limit_batches_per_dataset_split: # Set to a positive integer to limit the number of examples per dataset. Only applied after shuffling.
+limit_batches_per_dataset_split: # Set to a positive integer to limit the number of batches per dataset. Only applied after shuffling.
   - 700 # train
   - 64 # validation
   - 64 # test
