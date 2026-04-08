@@ -243,13 +243,18 @@ class Gradients:
                 grads_per_template: torch.Tensor, dropped_grads: float = 0.0
             ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
                 mask_rate = 1 - self._keep_top_k
-                mask = torch.bernoulli(
-                    torch.full_like(input=grads_per_template, fill_value=mask_rate)
-                ).to(grads_per_template.device)
-                masked_grads = torch.div(
-                    input=(grads_per_template * (1 - mask)), other=1 - mask_rate
-                )
-                del mask
+                # As we have some trouble masking all templates at the same time, we do it per template
+                masked_grads = torch.zeros_like(grads_per_template)
+                for i in range(grads_per_template.shape[0]):
+                    mask = torch.bernoulli(
+                        torch.full_like(
+                            input=grads_per_template[i], fill_value=mask_rate
+                        )
+                    ).to(grads_per_template.device)
+                    masked_grads[i, :] = torch.div(
+                        input=(grads_per_template[i] * (1 - mask)), other=1 - mask_rate
+                    )
+                    del mask
                 return aggregation_fn(masked_grads, dropped_grads + mask_rate)
 
             return dare_trim
@@ -272,15 +277,17 @@ class Gradients:
                 f"Supported methods are 'single', 'mean', 'mean_non_zero', 'median', 'sign_agreement', 'variance'."
             )
 
-        assert 0.0 <= self._keep_top_k < 1.0, "keep_top_k should be between 0.0 and 1.0"
+        if not (0.0 <= self._keep_top_k < 1.0):
+            raise ValueError("keep_top_k should be between 0.0 and 1.0")
         if self._keep_top_k > 0.0:
-            assert _aggregate in [
+            if not _aggregate in [
                 single_template_aggregation,
                 mean_non_zero_aggregation,
                 sign_agreement_aggregation,
-            ], (
-                "Currently only single_template_aggregation, mean_non_zero_aggregation and sign_agreement_aggregation are supported with keep_top_k > 0.0"
-            )
+            ]:
+                raise ValueError(
+                    "Currently only single_template_aggregation, mean_non_zero_aggregation and sign_agreement_aggregation are supported with keep_top_k > 0.0"
+                )
             if self._use_dare_trim:
                 _aggregate = get_dare_trim_fn(_aggregate)
             else:
@@ -340,12 +347,14 @@ def sign_agreement_aggregation(
     grads_per_template: torch.Tensor, dropped_grads: float = 0.0
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     """Inspired by TIES merging we first elect a sign, by taking the sign of the gradient sum.
-    Then we do a disjoint merge, by avergaing the gradients that agree with the elected sign, without any zeros.
+    Then we do a disjoint merge, by averaging the gradients that agree with the elected sign, without any zeros.
     """
     sign = grads_per_template.sum(dim=0).sign()
     rows_to_keep = torch.where(
         sign.unsqueeze(0) > 0, grads_per_template > 0, grads_per_template < 0
     )
+    # To handle cases where gradients cancel each other exactly out and are not zero, we return 0
+    rows_to_keep = rows_to_keep & (sign.unsqueeze(0) != 0)
     del sign
     non_zero_counts = rows_to_keep.to(grads_per_template.dtype).sum(dim=0)
     disjoint_aggs = torch.sum(grads_per_template * rows_to_keep, dim=0) / torch.clamp(
@@ -374,4 +383,7 @@ class FakeGradients(Gradients):
     """A fake gradients class that does not do any gradient manipulation to save compute. Should only used for eval."""
 
     def get_gradients(self, model: nn.Module):
+        pass
+
+    def aggregate_gradients(self, is_training: bool):
         pass
