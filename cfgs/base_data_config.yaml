@@ -18,7 +18,7 @@ splits:
 
 train_batch_size: 16
 batch_size_val: 32
-batch_size_test: 128
+batch_size_test: 32
 
 ### Individual datasets config
 should_prepare_individual_datasets: False # Whether to prepare the individual datasets.
@@ -27,16 +27,19 @@ only_get_status: False # Gives the status of the preprocessing without launching
 
 
 ### Merged dataset config
-dataset_name: paws_majority
+dataset_name: full
 
-individual_dataset_list: paws # Name of a dictionary in src/data/dataset_definition.py that specifies which dataset to merge
+individual_dataset_list: all # Name of a dictionary in src/data/dataset_definition.py that specifies which dataset to merge
 
 
 # Only merge parts of the datasets
-limit_batches_per_dataset: 0 # Set to a positive integer to limit the number of examples per dataset. Only applied after shuffling.
+limit_batches_per_dataset_split: # Set to a positive integer to limit the number of batches per dataset. Only applied after shuffling.
+  - 700 # train
+  - 64 # validation
+  - 64 # test
 
 # Template mode for data preprocessing
 #   1. majority: We only use the majority templates.
 #   2. other: We only use the other templates.
 #   3. all: We use all templates.
-template_mode: majority
+template_mode: all

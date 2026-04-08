@@ -40,7 +40,7 @@ import debugpy
 from src.train.metrics import Metrics
 from src.data.load_data import get_dataloaders
 from src.train.models import merge_model_config
-from src.train.gradients import Gradients
+from src.train.gradients import Gradients, FakeGradients
 
 
 class FullFinetuneRecipeDistributed(FTRecipeInterface):
@@ -261,17 +261,18 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self.current_checkpoint_dir = cfg.checkpointer.checkpoint_dir
 
         # ==================== Gradients ========================
-        self._should_shard_aggregation = cfg.get("should_shard_aggregation", False)
-        self._gradient_aggregation_type = cfg.get("gradient_aggregation_type", "mean")
-        self._shard_size = cfg.get("shard_size", 1)
+        # To speed up testing we do not look at the gradients for now
+        gradient_cls = Gradients if not cfg.run_test else FakeGradients
 
-        self._gradients = Gradients(
+        self._gradients = gradient_cls(
             self._metrics,
             self.world_size,
             self.rank,
-            self._should_shard_aggregation,
-            self._gradient_aggregation_type,
-            self._shard_size,
+            cfg.get("should_shard_aggregation", False),
+            cfg.get("keep_top_k", 0.0),
+            cfg.get("use_dare_trim", False),
+            cfg.get("gradient_aggregation_type", "mean"),
+            cfg.get("shard_size", 1),
             cfg.get("clip_grad_norm", None),
         )
 
@@ -734,6 +735,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self,
         template_grouped_batches: list[dict[str, torch.Tensor]],
         batch_idx: int,
+        is_train: bool = True,
     ) -> None:
         """
         For single template batches we compute gradients and metrics per template,
@@ -774,7 +776,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             # We will reapply them later
             self._optimizer.zero_grad(set_to_none=True)
 
-        self._gradients.aggregate_gradients()
+        self._gradients.aggregate_gradients(is_train)
         self._metrics.log_batch_metrics(self.global_step, batch_idx)
 
     def validate(
@@ -803,7 +805,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             if batch_idx >= self._eval_batches and self._eval_batches > 0:
                 break
 
-            self._step(template_grouped_batches, batch_idx)
+            self._step(template_grouped_batches, batch_idx, is_train=False)
 
         self._model.train()
         return self._metrics.finalize_validation(self.global_step)

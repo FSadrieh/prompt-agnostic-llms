@@ -21,6 +21,8 @@ class Gradients:
         world_size: int,
         rank: int,
         should_shard_aggregation: bool,
+        keep_top_k: float,
+        use_dare_trim: bool,
         gradient_aggregation_type: str,
         shard_size: int,
         clip_grad_norm: float | None,
@@ -38,6 +40,8 @@ class Gradients:
 
         # Aggregation config
         self._should_shard_aggregation = should_shard_aggregation
+        self._keep_top_k = keep_top_k
+        self._use_dare_trim = use_dare_trim
         self._aggregate = self.set_gradient_aggregation(
             gradient_aggregation_type, shard_size
         )
@@ -77,7 +81,8 @@ class Gradients:
         self, model: nn.Module
     ) -> tuple[list[tuple[int, int]], int]:
         """Define how to split the gradients across ranks for distributed training.
-        We try to put roughly equal number of parameter values on each rank, while keeping the parameters together"""
+        We try to put roughly equal number of parameter values on each rank, while keeping the parameters together
+        """
         # We first determine the number of individual parameter values
         param_sizes = [p.numel() for p in model.parameters() if p.requires_grad]
         total_params = sum(param_sizes)
@@ -145,17 +150,21 @@ class Gradients:
             )
         return grad_norm
 
-    def aggregate_gradients(self):
-        """Aggregate the gradients across templates using the specified aggregation function."""
+    def aggregate_gradients(self, is_training: bool):
+        """Aggregate the gradients using the specified aggregation function and calculates the gradient metrics across templates."""
         grads_per_template = torch.stack(self._gradients_per_template)
         # Reset gradients per template storage
         self._gradients_per_template = []
-        aggregated_grads, agg_metrics = self._aggregate(grads_per_template)
+        agg_metrics = {}
+        if is_training:
+            aggregated_grads, agg_metrics = self._aggregate(
+                grads_per_template, dropped_grads=0.0
+            )
 
-        if self._local_grads.numel() == 0:
-            self._local_grads = aggregated_grads
-        else:
-            self._local_grads += aggregated_grads
+            if self._local_grads.numel() == 0:
+                self._local_grads = aggregated_grads
+            else:
+                self._local_grads += aggregated_grads
 
         self._metrics.log_gradient_metrics(grads_per_template, agg_metrics)
 
@@ -175,7 +184,7 @@ class Gradients:
             """Wraps an aggregation function to shard the gradients before applying the aggregation to avoid OOM errors."""
 
             def sharded_aggregation_fn(
-                grads_per_template: torch.Tensor,
+                grads_per_template: torch.Tensor, dropped_grads: float = 0.0
             ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
                 # We need to shard the gradients to avoid OOM errors when calculating some aggregations
                 aggregated_grads = torch.zeros(
@@ -186,7 +195,9 @@ class Gradients:
                 shard_metrics = {}
                 for i in range(0, grads_per_template.shape[1], shard_size):
                     shard = grads_per_template[:, i : i + shard_size]
-                    shard_aggregated_grads, new_shard_metrics = aggregation_fn(shard)
+                    shard_aggregated_grads, new_shard_metrics = aggregation_fn(
+                        shard, dropped_grads
+                    )
                     aggregated_grads[i : i + shard_size] = shard_aggregated_grads
                     for key, value in new_shard_metrics.items():
                         shard_metrics[key] = shard_metrics.get(
@@ -195,6 +206,58 @@ class Gradients:
                 return aggregated_grads, shard_metrics
 
             return sharded_aggregation_fn
+
+        def get_ties_trim_fn(
+            aggregation_fn: Callable,
+        ) -> Callable:
+            """Wraps an aggregation function in the first TIES step to trim the gradients by setting the redundant parameters to 0."""
+
+            def ties_trim(
+                grads_per_template: torch.Tensor, dropped_grads: float = 0.0
+            ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+                parameters = grads_per_template.shape[1]
+                # Keep top k elements instead of bottom k elements
+                k = parameters - int(parameters * self._keep_top_k)
+
+                # Find the k-th smallest element by magnitude for each row
+                kth_values, _ = grads_per_template.abs().kthvalue(
+                    k, dim=1, keepdim=True
+                )
+                # Create a mask tensor with True for the top k elements in each row
+                mask = grads_per_template.abs() >= kth_values
+                masked_grads = grads_per_template * mask
+                del kth_values, mask
+
+                return aggregation_fn(
+                    masked_grads, dropped_grads + (1 - self._keep_top_k)
+                )
+
+            return ties_trim
+
+        def get_dare_trim_fn(
+            aggregation_fn: Callable,
+        ) -> Callable:
+            """Wraps an aggregation function in to randomly trim the gradients and rescale them afterwards like with DARE."""
+
+            def dare_trim(
+                grads_per_template: torch.Tensor, dropped_grads: float = 0.0
+            ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+                mask_rate = 1 - self._keep_top_k
+                # As we have some trouble masking all templates at the same time, we do it per template
+                masked_grads = torch.zeros_like(grads_per_template)
+                for i in range(grads_per_template.shape[0]):
+                    mask = torch.bernoulli(
+                        torch.full_like(
+                            input=grads_per_template[i], fill_value=mask_rate
+                        )
+                    ).to(grads_per_template.device)
+                    masked_grads[i, :] = torch.div(
+                        input=(grads_per_template[i] * (1 - mask)), other=1 - mask_rate
+                    )
+                    del mask
+                return aggregation_fn(masked_grads, dropped_grads + mask_rate)
+
+            return dare_trim
 
         if gradient_aggregation_type == "single":
             _aggregate = single_template_aggregation
@@ -214,6 +277,21 @@ class Gradients:
                 f"Supported methods are 'single', 'mean', 'mean_non_zero', 'median', 'sign_agreement', 'variance'."
             )
 
+        if not (0.0 <= self._keep_top_k < 1.0):
+            raise ValueError("keep_top_k should be between 0.0 and 1.0")
+        if self._keep_top_k > 0.0:
+            if not _aggregate in [
+                single_template_aggregation,
+                mean_non_zero_aggregation,
+                sign_agreement_aggregation,
+            ]:
+                raise ValueError(
+                    "Currently only single_template_aggregation, mean_non_zero_aggregation and sign_agreement_aggregation are supported with keep_top_k > 0.0"
+                )
+            if self._use_dare_trim:
+                _aggregate = get_dare_trim_fn(_aggregate)
+            else:
+                _aggregate = get_ties_trim_fn(_aggregate)
         if self._should_shard_aggregation:
             _aggregate = shard_aggregation_fn(_aggregate)
 
@@ -222,116 +300,90 @@ class Gradients:
 
 # AGGREGATION FUNCTIONS
 def single_template_aggregation(
-    grads_per_template: torch.Tensor,
+    grads_per_template: torch.Tensor, dropped_grads: float = 0.0
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-    return grads_per_template[0], {
+    dropped_grads = torch.tensor(
+        1
+        - 1 / grads_per_template.shape[0]
+        + dropped_grads / grads_per_template.shape[0],
+        device=grads_per_template.device,
+    )
+    return grads_per_template[0], {"grad/dropped_grads": dropped_grads}
+
+
+def mean_aggregation(
+    grads_per_template: torch.Tensor, dropped_grads: float = 0.0
+) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    return grads_per_template.mean(dim=0), {
         "grad/dropped_grads": torch.tensor(
-            1 - 1 / grads_per_template.shape[0],
-            device=grads_per_template.device,
+            dropped_grads, device=grads_per_template.device
         )
     }
 
 
-def mean_aggregation(
-    grads_per_template: torch.Tensor,
-) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-    return grads_per_template.mean(dim=0), {
-        "grad/dropped_grads": torch.tensor(0.0, device=grads_per_template.device)
-    }
-
-
 def median_aggregation(
-    grads_per_template: torch.Tensor,
+    grads_per_template: torch.Tensor, dropped_grads: float = 0.0
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    # TODO: We have not thought about how to connect to trimming
     return grads_per_template.median(dim=0).values, {
         "grad/dropped_grads": torch.tensor(
-            1 - 1 / grads_per_template.shape[0],
-            device=grads_per_template.device,
+            1 - 1 / grads_per_template.shape[0], device=grads_per_template.device
         )
     }
 
 
 def mean_non_zero_aggregation(
-    grads_per_template: torch.Tensor,
+    grads_per_template: torch.Tensor, dropped_grads: float = 0.0
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-    return grads_per_template.sum(dim=0) / grads_per_template.count_nonzero(
-        dim=0
-    ).clamp_min(1).to(grads_per_template.dtype), {
-        "grad/dropped_grads": (
-            1
-            - grads_per_template.count_nonzero(dim=0).sum() / grads_per_template.numel()
-        ).to(grads_per_template.device),
+    # As the dropped_grads are set to zero we dont need to integrate them here
+    non_zero_counts = (grads_per_template != 0).to(grads_per_template.dtype).sum(dim=0)
+    dropped_grads = 1 - non_zero_counts.sum() / grads_per_template.numel()
+    return grads_per_template.sum(dim=0) / non_zero_counts.clamp_min(1), {
+        "grad/dropped_grads": dropped_grads
     }
 
 
 def sign_agreement_aggregation(
-    grads_per_template: torch.Tensor,
+    grads_per_template: torch.Tensor, dropped_grads: float = 0.0
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-    """We do a majority vote on the sign of the gradients per parameter and then calculate the average of the majority grads.
-
-    Ideas for future metrics:
-    1. Scale by agreement rate (e.g. if 3 out of 5 templates agree on the sign, we scale the gradient by 0.6)
-    2. Do we need to rescale the gradients after the majority vote? (e.g. if we have 5 templates and the majority vote is 3, we can scale the gradients by 5/3 to keep the same overall learning rate)
-    3. Do we want to only keep the gradients where there is agreement and set the rest to 0?
+    """Inspired by TIES merging we first elect a sign, by taking the sign of the gradient sum.
+    Then we do a disjoint merge, by averaging the gradients that agree with the elected sign, without any zeros.
     """
-
-    positive_mask = grads_per_template > 0
-    positive_count = positive_mask.sum(dim=0)
-    positive_sum = torch.where(
-        positive_mask,
-        grads_per_template,
-        torch.zeros(
-            1, dtype=grads_per_template.dtype, device=grads_per_template.device
-        ),
-    ).sum(dim=0)
-    del positive_mask
-    positive_mean = positive_sum / positive_count.clamp_min(1).to(
-        grads_per_template.dtype
+    sign = grads_per_template.sum(dim=0).sign()
+    rows_to_keep = torch.where(
+        sign.unsqueeze(0) > 0, grads_per_template > 0, grads_per_template < 0
     )
-    del positive_sum
-
-    negative_mask = grads_per_template < 0
-    negative_count = negative_mask.sum(dim=0)
-
-    negative_sum = torch.where(
-        negative_mask,
-        grads_per_template,
-        torch.zeros(
-            1, dtype=grads_per_template.dtype, device=grads_per_template.device
-        ),
-    ).sum(dim=0)
-    del negative_mask
-    del grads_per_template
-
-    negative_mean = negative_sum / negative_count.clamp_min(1).to(negative_sum.dtype)
-    del negative_sum
-
-    use_positive = positive_count > negative_count
-    use_negative = negative_count > positive_count
-
-    return torch.where(
-        use_positive,
-        positive_mean,
-        torch.where(
-            use_negative,
-            negative_mean,
-            torch.zeros_like(positive_mean),
-        ),
-    ), {
-        "grad/dropped_grads": 1
-        - torch.max(positive_count, negative_count).sum()
-        / (positive_count.sum() + negative_count.sum()).clamp_min(1),
-    }
+    # To handle cases where gradients cancel each other exactly out and are not zero, we return 0
+    rows_to_keep = rows_to_keep & (sign.unsqueeze(0) != 0)
+    del sign
+    non_zero_counts = rows_to_keep.to(grads_per_template.dtype).sum(dim=0)
+    disjoint_aggs = torch.sum(grads_per_template * rows_to_keep, dim=0) / torch.clamp(
+        non_zero_counts, min=1
+    )
+    del rows_to_keep
+    # As the dropped_grads are set to zero we dont need to integrate them here, as we only look at the non-zero counts.
+    dropped_grads = 1 - non_zero_counts.sum() / grads_per_template.numel()
+    return disjoint_aggs, {"grad/dropped_grads": dropped_grads}
 
 
 def variance_aggregation(
-    grads_per_template: torch.Tensor,
+    grads_per_template: torch.Tensor, dropped_grads: float = 0.0
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     """Removes the top and bottom gradients. For now hard-coded to remove top and bottom gradient per parameter."""
-    # TODO: Could get problems if num_templates < 3, need to add a check for that
+    # TODO: Could get problems if num_templates < 3, need to add a check for that and we have not thought about how to connect to trim_aggregation here
     sorted_grads, _ = grads_per_template.sort(dim=0)
     return sorted_grads[1:-1].mean(dim=0), {
         "grad/dropped_grads": torch.tensor(
             2 / grads_per_template.shape[0], device=grads_per_template.device
         )
     }
+
+
+class FakeGradients(Gradients):
+    """A fake gradients class that does not do any gradient manipulation to save compute. Should only used for eval."""
+
+    def get_gradients(self, model: nn.Module):
+        pass
+
+    def aggregate_gradients(self, is_training: bool):
+        pass
