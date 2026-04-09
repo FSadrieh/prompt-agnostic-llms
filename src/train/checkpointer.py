@@ -70,7 +70,7 @@ class Checkpointer:
                 f"Invalid checkpoint type: {checkpoint_type}. Must be one of ['last', 'best', 'step_X'] where X is the global step number."
             )
 
-        # If the hceckpoint_type starts with a type we try to load a certain checkpoint
+        # If the checkpoint_type starts with a type we try to load a certain checkpoint
         if checkpoint_type.startswith("step"):
             if os.path.exists(
                 os.path.join(self._output_dir, checkpoint_type, "config.json")
@@ -98,6 +98,8 @@ class Checkpointer:
                     (checkpoint_dir, metrics.get("val/acc_mean_across_datasets", 0))
                 )
         if os.path.exists(os.path.join(self._output_dir, "config.json")):
+            with open(os.path.join(self._output_dir, "metrics.json"), "r") as f:
+                metrics = json.load(f)
             checkpoint_performance.append(
                 (self._output_dir, metrics.get("val/acc_mean_across_datasets", 0))
             )
@@ -105,6 +107,10 @@ class Checkpointer:
             # We load the checkpoint with the best performance on the validation set
             selected_checkpoint = max(checkpoint_performance, key=lambda x: x[1])[0]
             return selected_checkpoint
+        else:
+            raise ValueError(
+                f"No checkpoint directories with metrics found in {self._output_dir}. Cannot load best checkpoint."
+            )
 
     def save_checkpoint(
         self,
@@ -122,7 +128,7 @@ class Checkpointer:
             optimizer=optimizer,
             training_progress=TrainingProgress(
                 seed=self.seed,
-                epochs_run=epoch,
+                epochs_run=epoch,  # 0 indexed, meaning the checkpoint after the first epoch will have epoch=0, but we are saving steps anyway
                 total_epochs=self._cfg.epochs,
                 max_steps_per_epoch=self._cfg.max_steps_per_epoch,
                 dataloader_state_dict=dataloader_state_dict,
@@ -140,6 +146,6 @@ class Checkpointer:
         """
         if self.current_checkpoint_dir != self._base_checkpoint:
             with open(
-                os.path.join(self.current_checkpoint_dir, "metrics.json"), "a"
+                os.path.join(self.current_checkpoint_dir, "metrics.json"), "w"
             ) as f:
                 json.dump(log_dict, f)

@@ -355,7 +355,8 @@ class Metrics:
         self._running_metrics = {}
         self._running_metrics_per_template = {}
 
-        self._checkpointer.save_checkpoint_metrics(log_dict)
+        if self._is_rank_zero:
+            self._checkpointer.save_checkpoint_metrics(log_dict)
         return log_dict
 
     # GRADIENT METRICS
