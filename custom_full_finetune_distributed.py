@@ -8,7 +8,6 @@ import os
 import sys
 import time
 from typing import Any, Optional, Union
-from warnings import warn
 
 import torch
 from omegaconf import DictConfig
@@ -27,20 +26,16 @@ from torchtune.training import (
     DummyProfiler,
 )
 from torchtune.training.activations import apply_selective_activation_checkpointing
-from torchtune.training.checkpointing._checkpoint_client import (
-    CheckpointClient,
-    TrainingProgress,
-)
 from torchtune.training.lr_schedulers import get_lr
 from torchtune.training.quantization import convert_to_float8_training
 from tqdm import tqdm
-from glob import glob
 import debugpy
 
 from src.train.metrics import Metrics
 from src.data.load_data import get_dataloaders
 from src.train.models import merge_model_config
 from src.train.gradients import Gradients, FakeGradients
+from src.train.checkpointer import Checkpointer
 
 
 class FullFinetuneRecipeDistributed(FTRecipeInterface):
@@ -86,16 +81,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             Gradient accumulation is especially useful when you are memory constrained. In this case,
             accumulating gradients might give you better training speed than enabling activation
             checkpointing.
-
-        - Checkpointing. Model weights are checkpointed both at the end of each epoch and at the end of
-            training. Optimizer state and recipe state (seed, total_epochs, number of epochs run etc) are
-            only saved at the end of a given epoch and used in case of resuming training.
-
-            Resuming training is controlled by the ``resume_from_checkpoint`` flag. Mid-epoch checkpointing is
-            currently not supported.
-
-            For more details on the checkpointer, please take a look at
-            our checkpointer deepdive (https://pytorch.org/torchtune/main/deep_dives/checkpointer.html).
 
         - Logging. Terminal, Disk, WandB and TensorBoard are all supported.
 
@@ -157,9 +142,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         # ==================== TRAINING CONFIGURATION ====================
         # Note we have removed optimizer_in_bwd support for this recipe
-        self._resume_from_checkpoint = cfg.resume_from_checkpoint
         self._gradient_accumulation_steps = cfg.gradient_accumulation_steps
-        self._checkpoint_client = CheckpointClient(cfg)
         self._enable_fp8_training = cfg.get("enable_fp8_training", False)
         self._fp8_recipe_name = cfg.get("fp8_recipe_name", None)
 
@@ -193,17 +176,13 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             )
 
         # ==================== TRAINING STATE INITIALIZATION ====================
-        # These are public properties which are updated by the checkpoint loader
-        # when ``resume_from_checkpoint`` is `True` or validated in tests
         self.seed = training.set_seed(
             seed=cfg.seed, debug_mode=cfg.get("cudnn_deterministic_mode", None)
         )
-        self.epochs_run = 0
         self.total_epochs = cfg.epochs
         self.max_steps_per_epoch = cfg.max_steps_per_epoch
         self.global_step = 0
 
-        ### OWN CODE ###
         # ==================== CUSTOM DEBUG & LOGGING INIT ====================
 
         base_output_dir = os.path.join(cfg.project_dir, "artifacts", cfg.model_name)
@@ -230,6 +209,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         cfg.checkpointer.output_dir = self._output_dir
         cfg.profiler.output_dir = f"{self._output_dir}/profiling_outputs"
 
+        # ==================== CHECKPOINTER INIT ====================
+        self._checkpointer = Checkpointer(cfg, self._logger, self.seed)
+
         # ==================== METRICS & EVALUATION INIT ====================
         self._run_val_every_n_steps = cfg.get("run_val_every_n_steps", None)
         self._eval_batches = cfg.get("eval_batches", 0)
@@ -252,13 +234,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self._logger,
             self._log_peak_memory_stats,
             generator_args,
+            self._checkpointer,
         )
-
-        # ==================== Generation INIT ====================
-        # The current_checkpoint_dir is used for loading the model in generation.
-        # It does not affect where the checkpoints are saved after the setup of
-        # self._checkpoint_client (see above)
-        self.current_checkpoint_dir = cfg.checkpointer.checkpoint_dir
 
         # ==================== Gradients ========================
         # To speed up testing we do not look at the gradients for now
@@ -281,46 +258,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         """Return the underlying model, regardless of whether DDP wrapping is active."""
         return self._model.module if isinstance(self._model, DDP) else self._model
 
-    def _update_recipe_state(self, ckpt_dict: dict[str, Any]) -> None:
-        """
-        Updates the recipe state from checkpoint.
-        """
-        try:
-            self.epochs_run = ckpt_dict[training.EPOCHS_KEY]
-
-            # on mismatch, warn the user and prevent the override
-            if self.seed != ckpt_dict[training.SEED_KEY]:
-                warn(
-                    message=(
-                        "Config value for seed does not match the checkpoint value, "
-                        f"using the checkpoint value: {ckpt_dict[training.SEED_KEY]}"
-                    )
-                )
-                self.seed = ckpt_dict[training.SEED_KEY]
-            if self.max_steps_per_epoch != ckpt_dict[training.MAX_STEPS_KEY]:
-                warn(
-                    message=(
-                        "Config value for max_steps_per_epoch does not match the checkpoint value, "
-                        f"using the checkpoint value: {ckpt_dict[training.MAX_STEPS_KEY]}"
-                    )
-                )
-                self.max_steps_per_epoch = ckpt_dict[training.MAX_STEPS_KEY]
-
-            # on mismatch, warn the user but allow the override
-            if self.total_epochs != ckpt_dict[training.TOTAL_EPOCHS_KEY]:
-                warn(
-                    message=(
-                        "Config value for total_epochs does not match the checkpoint value, "
-                        f"using the config value: {self.total_epochs}"
-                    )
-                )
-
-        except KeyError as e:
-            raise KeyError(
-                "Checkpoint does not contain the required keys needed for updating recipe state. "
-                "Are you sure you passed in the right recipe checkpoint?"
-            ) from e
-
     def setup(self, cfg: DictConfig) -> None:
         """
         Setup the recipe. This includes training state (if resume_from_checkpoint is True),
@@ -332,8 +269,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             # log config with parameter override
             self._metric_logger.log_config(cfg)
 
-        checkpoint_dict = self._load_checkpoint_dict(cfg.run_test, cfg.test_base_model)
-
+        checkpoint_dict = self._checkpointer.load_checkpoint()
         compile = cfg.get("compile")
         compile_bool = bool(compile)
         self._compile_backend = os.environ.get("TORCH_COMPILE_BACKEND", "inductor")
@@ -366,7 +302,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         if cfg.get("resize_token_embeddings", False):
             resize_token_embeddings(self._model, tokenizer.vocab_size)
 
-        # ==================== OPTIMIZER & CHECKPOINT RESUMPTION ====================
+        # ==================== OPTIMIZER SETUP ====================
         self._setup_optimizer(
             cfg_optimizer=cfg.optimizer,
             opt_state_dict=(
@@ -375,26 +311,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 else None
             ),
         )
-
-        if self._resume_from_checkpoint:
-            # If async checkpointing is enabled, intermediate checkpoints are saved asynchronously
-            # using the DistributedCheckpointer.
-            # Therefore the recipe needs to load the distributed checkpoint to restore the training
-            # progress.
-            if self._enable_async_checkpointing:
-                try:
-                    checkpoint_dict = (
-                        self._checkpoint_client.load_distributed_checkpoint(
-                            self._model, self._optimizer
-                        )
-                    )
-                except Exception as e:
-                    self._logger.warning(
-                        f"Failed to load distributed checkpoint: {e}. Training will start from the base checkpoint."
-                    )
-
-            # Update the recipe state from the checkpoint state dict.
-            self._update_recipe_state(checkpoint_dict)
 
         # ==================== LOSS FUNCTION SETUP ====================
         self._loss_fn = config.instantiate(cfg.loss)
@@ -445,7 +361,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         # ==================== TRAINING FINALIZATION ====================
         # Finally update the recipe state which can only be correctly set after all of the
-        # other components have been initialized and updated.
+        # other components have been initialized.
         #
         # Number of training steps in each epoch depends on the number of batches produced
         # by the dataloader, the max_steps_per_epoch param set by the user and the
@@ -462,7 +378,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             and self.max_steps_per_epoch < self._steps_per_epoch
         ):
             self._steps_per_epoch = self.max_steps_per_epoch
-        self.global_step = self.epochs_run * self._steps_per_epoch
 
         # Setup lr scheduler
         self._lr_scheduler = self._setup_lr_scheduler(
@@ -474,55 +389,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # Set up profiler, returns DummyProfiler (nullcontext object with no-op `step` method)
         # if cfg is missing profiler key or if `cfg.profiler.enabled = False`
         self._profiler = self._setup_profiler(cfg.get(PROFILER_KEY, None))
-
-    def _load_checkpoint_dict(
-        self, run_test: bool, test_base_model: bool
-    ) -> dict[str, Any]:
-        """
-        Loads the checkpoint dict based on the provided configuration.
-        If ``run_test`` is False or ``test_base_model`` is True, it loads the base checkpoint.
-        Otherwise, it attempts to load the checkpoint from the output directory.
-        It checks for the existence of a config.json file in the output directory to determine if
-        it should load from there or look for epoch checkpoints. It then updates the checkpoint
-        client to point to the correct checkpoint directory for loading the model.
-        """
-        # Default case we just load the base model
-        if not run_test or test_base_model:
-            self._logger.info(
-                f"Loading base checkpoint. From {self._checkpoint_client._cfg.checkpointer.checkpoint_dir}"
-            )
-            return self._checkpoint_client.load_base_checkpoint()
-        # We want to load a trained model to test therefore we need to load the model from the output path.
-        # We load the model attached to the run name. Please give the test run the same run name as training.
-        # If there is no config.json in the self._output_dir it means the run failed at some point, so we need to load a validation checkpoint
-        if os.path.exists(os.path.join(self._output_dir, "config.json")):
-            checkpoint_dir = self._output_dir
-        else:
-            # We always load the checkpoint with the most global steps
-            epoch_dirs = glob(os.path.join(self._output_dir, "step_*"))
-            max_steps_checkpoint = max(
-                epoch_dirs, key=lambda x: int(x.split("step_")[-1])
-            )
-            checkpoint_dir = os.path.join(self._output_dir, max_steps_checkpoint)
-
-        # We need to change 3 directories for testing:
-        # - self.current_checkpoint_dir: For loading the model in generation
-        # - self._checkpoint_client.checkpoint_dir: For loading the model for teacher-forcing validation
-        # - self._checkpoint_client.output_dir: To prevent errors where the checkpoint- and output dir are the same in the checkpointer
-        self.current_checkpoint_dir = checkpoint_dir
-        self._checkpoint_client._cfg.checkpointer.checkpoint_dir = checkpoint_dir
-        self._checkpoint_client._cfg.checkpointer.output_dir = (
-            self._output_dir + "_test"
-        )
-        try:
-            self._logger.info(
-                f"Loading checkpoint from {checkpoint_dir} for testing from {checkpoint_dir}"
-            )
-            return self._checkpoint_client.load_base_checkpoint()
-        except Exception as e:
-            raise RuntimeError(
-                f"Failed to load checkpoint from {checkpoint_dir}. Make sure the checkpoint directory is correct and contains a valid checkpoint: {e}."
-            )
 
     def _setup_lr_scheduler(
         self,
@@ -788,7 +654,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         The validation loop includes teacher forcing loss and gradient computation; and generation.
         """
         self._model.eval()
-        self._metrics.setup_validation_metrics(self.current_checkpoint_dir, is_test)
+        self._metrics.setup_validation_metrics(is_test)
 
         dataloader = (
             self._test_dataloader
@@ -833,8 +699,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         self._metrics.setup_training_metrics()
 
-        # self.epochs_run should be non-zero when we're resuming from a checkpoint
-        for curr_epoch in range(self.epochs_run, self.total_epochs):
+        for curr_epoch in range(self.total_epochs):
             pbar = tqdm(total=self._steps_per_epoch, disable=not self._is_rank_zero)
             for idx, batch in enumerate(self._dataloader):
                 # Start tracking CUDA memory for active steps for just the first epoch
@@ -898,7 +763,13 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                         and self.global_step % self._run_val_every_n_steps == 0
                     ):
                         pbar.refresh()
-                        self.save_checkpoint(curr_epoch)
+                        self._checkpointer.save_checkpoint(
+                            self._model_module,
+                            self._optimizer,
+                            self._dataloader.state_dict(),
+                            curr_epoch,
+                            self.global_step,
+                        )
                         self.validate()
 
                 if (
@@ -906,8 +777,13 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 ) == self.max_steps_per_epoch:
                     break
 
-            self.epochs_run += 1
-            self.save_checkpoint(curr_epoch)
+            self._checkpointer.save_checkpoint(
+                self._model_module,
+                self._optimizer,
+                self._dataloader.state_dict(),
+                curr_epoch,
+                self.global_step,
+            )
 
         self._profiler.stop()
 
@@ -916,29 +792,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self._logger.info("Training completed.")
             self._metric_logger.close()
         destroy_process_group()
-
-    # ==================== HELPERS ====================
-
-    def save_checkpoint(self, epoch: int) -> None:
-        """
-        Saves the current model and optimizer state to a checkpoint. Saves it based on the global step.
-        """
-        self._checkpoint_client.save_checkpoint(
-            model=self._model_module,
-            optimizer=self._optimizer,
-            training_progress=TrainingProgress(
-                seed=self.seed,
-                epochs_run=self.epochs_run,
-                total_epochs=self.total_epochs,
-                max_steps_per_epoch=self.max_steps_per_epoch,
-                dataloader_state_dict=self._dataloader.state_dict(),
-                steps_run=self.global_step,
-            ),
-            epoch=epoch,
-            dir_prefix="step",
-        )
-        # After saving the checkpoint, we can safely update the current checkpoint directory
-        self.current_checkpoint_dir = self._output_dir + f"/step_{self.global_step}"
 
 
 def get_rank() -> int:

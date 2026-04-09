@@ -165,6 +165,7 @@ class Gradients:
                 self._local_grads = aggregated_grads
             else:
                 self._local_grads += aggregated_grads
+            del aggregated_grads
 
         self._metrics.log_gradient_metrics(grads_per_template, agg_metrics)
 
