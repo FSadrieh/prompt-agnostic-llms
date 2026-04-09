@@ -21,8 +21,8 @@ class Gradients:
         world_size: int,
         rank: int,
         should_shard_aggregation: bool,
-        keep_top_k: float,
-        use_dare_trim: bool,
+        drop_grads_pct: float,
+        trim_mode: str,
         gradient_aggregation_type: str,
         shard_size: int,
         clip_grad_norm: float | None,
@@ -40,8 +40,8 @@ class Gradients:
 
         # Aggregation config
         self._should_shard_aggregation = should_shard_aggregation
-        self._keep_top_k = keep_top_k
-        self._use_dare_trim = use_dare_trim
+        self._drop_grads_pct = drop_grads_pct
+        self._trim_mode = trim_mode
         self._aggregate = self.set_gradient_aggregation(gradient_aggregation_type, shard_size)
 
         self._clip_grad_norm = clip_grad_norm
@@ -205,7 +205,7 @@ class Gradients:
             ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
                 parameters = grads_per_template.shape[1]
                 # Keep top k elements instead of bottom k elements
-                k = parameters - int(parameters * self._keep_top_k)
+                k = parameters - int(parameters * (1 - self._drop_grads_pct))
 
                 # Find the k-th smallest element by magnitude for each row
                 kth_values, _ = grads_per_template.abs().kthvalue(k, dim=1, keepdim=True)
@@ -214,7 +214,7 @@ class Gradients:
                 masked_grads = grads_per_template * mask
                 del kth_values, mask
 
-                return aggregation_fn(masked_grads, dropped_grads + (1 - self._keep_top_k))
+                return aggregation_fn(masked_grads, dropped_grads + self._drop_grads_pct)
 
             return ties_trim
 
@@ -226,18 +226,35 @@ class Gradients:
             def dare_trim(
                 grads_per_template: torch.Tensor, dropped_grads: float = 0.0
             ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-                mask_rate = 1 - self._keep_top_k
                 # As we have some trouble masking all templates at the same time, we do it per template
                 masked_grads = torch.zeros_like(grads_per_template)
                 for i in range(grads_per_template.shape[0]):
-                    mask = torch.bernoulli(torch.full_like(input=grads_per_template[i], fill_value=mask_rate)).to(
+                    mask = torch.bernoulli(torch.full_like(input=grads_per_template[i], fill_value=self._drop_grads_pct)).to(
                         grads_per_template.device
                     )
-                    masked_grads[i, :] = torch.div(input=(grads_per_template[i] * (1 - mask)), other=1 - mask_rate)
+                    masked_grads[i, :] = torch.div(input=(grads_per_template[i] * (1 - mask)), other=1 - self._drop_grads_pct)
                     del mask
-                return aggregation_fn(masked_grads, dropped_grads + mask_rate)
+                return aggregation_fn(masked_grads, dropped_grads + self._drop_grads_pct)
 
             return dare_trim
+
+        def get_random_trim_fn(
+            aggregation_fn: Callable,
+        ) -> Callable:
+            """Wraps an aggregation function in to randomly trim the gradients without rescaling."""
+
+            def random_trim(
+                grads_per_template: torch.Tensor, dropped_grads: float = 0.0
+            ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+                drop_mask = torch.rand(
+                    grads_per_template.shape,
+                    device=grads_per_template.device,
+                ) < (1 - self._drop_grads_pct)
+                masked_grads = grads_per_template.masked_fill(drop_mask, 0.0)
+
+                return aggregation_fn(masked_grads, dropped_grads + self._drop_grads_pct)
+
+            return random_trim
 
         if gradient_aggregation_type == "single":
             _aggregate = single_template_aggregation
@@ -257,9 +274,9 @@ class Gradients:
                 f"Supported methods are 'single', 'mean', 'mean_non_zero', 'median', 'sign_agreement', 'variance'."
             )
 
-        if not (0.0 <= self._keep_top_k < 1.0):
-            raise ValueError("keep_top_k should be between 0.0 and 1.0")
-        if self._keep_top_k > 0.0:
+        if not (0.0 <= self._drop_grads_pct < 1.0):
+            raise ValueError("drop_grads_pct should be between 0.0 and 1.0")
+        if self._drop_grads_pct > 0.0:
             if _aggregate not in [
                 single_template_aggregation,
                 mean_non_zero_aggregation,
@@ -267,12 +284,16 @@ class Gradients:
             ]:
                 raise ValueError(
                     "Currently only single_template_aggregation, mean_non_zero_aggregation and sign_agreement_aggregation"
-                    "are supported with keep_top_k > 0.0"
+                    "are supported with drop_grads_pct > 0.0"
                 )
-            if self._use_dare_trim:
+            if self._trim_mode == "dare":
                 _aggregate = get_dare_trim_fn(_aggregate)
-            else:
+            elif self._trim_mode == "ties":
                 _aggregate = get_ties_trim_fn(_aggregate)
+            elif self._trim_mode == "random":
+                _aggregate = get_random_trim_fn(_aggregate)
+            else:
+                raise ValueError(f"Unknown trim_mode: {self._trim_mode}. Supported modes are 'random', 'ties', and 'dare'.")
         if self._should_shard_aggregation:
             _aggregate = shard_aggregation_fn(_aggregate)
 

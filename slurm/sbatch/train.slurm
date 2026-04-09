@@ -23,7 +23,7 @@
 #   <extra_args>  - Additional arguments for the training script
 #
 # Example:
-#   sbatch --job-name=baseline_experiment slurm/sbatch/train.slurm Llama-1B gradient_aggregation_type=single keep_top_k=0.5
+#   sbatch --job-name=baseline_experiment slurm/sbatch/train.slurm Llama-1B gradient_aggregation_type=single drop_grads_pct=0.5
 
 MODEL_NAME=$1
 # Forward all args after model name as config overrides.

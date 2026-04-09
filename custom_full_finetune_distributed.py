@@ -20,7 +20,11 @@ from torchtune import config, modules, training, utils
 from torchtune.modules.embedding_utils import resize_token_embeddings
 from torchtune.modules.loss import SFTLoss
 from torchtune.recipe_interfaces import FTRecipeInterface
-from torchtune.training import PROFILER_KEY, VALID_BACKENDS_FOR_MEMORY_STATS, DummyProfiler
+from torchtune.training import (
+    PROFILER_KEY,
+    VALID_BACKENDS_FOR_MEMORY_STATS,
+    DummyProfiler,
+)
 from torchtune.training.activations import apply_selective_activation_checkpointing
 from torchtune.training.lr_schedulers import get_lr
 from torchtune.training.quantization import convert_to_float8_training
@@ -223,8 +227,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self.world_size,
             self.rank,
             cfg.get("should_shard_aggregation", False),
-            cfg.get("keep_top_k", 0.0),
-            cfg.get("use_dare_trim", False),
+            cfg.get("drop_grads_pct", 0.0),
+            cfg.get("trim_mode", "random"),
             cfg.get("gradient_aggregation_type", "mean"),
             cfg.get("shard_size", 1),
             cfg.get("clip_grad_norm", None),
