@@ -34,35 +34,26 @@ def rank_good_datasets(
     samples_weight: float,
     min_other_templates: int,
 ) -> list[dict[str, Any]]:
-    assert templates_weight + samples_weight == 1.0, (
-        "The sum of templates_weight and samples_weight must be 1.0."
-    )
+    assert templates_weight + samples_weight == 1.0, "The sum of templates_weight and samples_weight must be 1.0."
     filtered_records = [
         record
         for record in records
         if record["num_samples"] >= min_samples
-        and record["num_templates"] - record["num_majority_templates"]
-        >= min_other_templates
+        and record["num_templates"] - record["num_majority_templates"] >= min_other_templates
     ]
 
     if not filtered_records:
         return []
 
-    majority_templates_values = [
-        int(record["num_majority_templates"]) for record in filtered_records
-    ]
+    majority_templates_values = [int(record["num_majority_templates"]) for record in filtered_records]
     samples_values = [int(record["num_samples"]) for record in filtered_records]
 
     majority_templates_scores = _normalized_log_metric(majority_templates_values)
     samples_scores = _normalized_log_metric(samples_values)
 
     ranked_records: list[dict[str, Any]] = []
-    for record, majority_templates_score, samples_score in zip(
-        filtered_records, majority_templates_scores, samples_scores
-    ):
-        final_score = (
-            templates_weight * majority_templates_score + samples_weight * samples_score
-        )
+    for record, majority_templates_score, samples_score in zip(filtered_records, majority_templates_scores, samples_scores):
+        final_score = templates_weight * majority_templates_score + samples_weight * samples_score
         ranked_records.append(
             {
                 "dataset_id": record["dataset_id"],
@@ -111,16 +102,10 @@ def _detokenize_template_examples(
         row = tokenized_dataset[example_idx]
         template_rows: list[dict[str, Any]] = []
 
-        for template_id, prompt_ids, token_ids in zip(
-            row["templates"], row["prompt"], row["tokens"]
-        ):
+        for template_id, prompt_ids, token_ids in zip(row["templates"], row["prompt"], row["tokens"]):
             prompt_ids = [int(token_id) for token_id in prompt_ids]
             token_ids = [int(token_id) for token_id in token_ids]
-            answer_ids = (
-                token_ids[len(prompt_ids) :]
-                if len(token_ids) >= len(prompt_ids)
-                else []
-            )
+            answer_ids = token_ids[len(prompt_ids) :] if len(token_ids) >= len(prompt_ids) else []
 
             template_rows.append(
                 {
@@ -177,9 +162,7 @@ def add_tokenized_preview_examples(
         )
         if tokenized_dataset is None:
             dataset["tokenized_preview_examples"] = []
-            dataset["tokenized_preview_error"] = (
-                f"Tokenized dataset not found at {paths['tokenized']}"
-            )
+            dataset["tokenized_preview_error"] = f"Tokenized dataset not found at {paths['tokenized']}"
             continue
 
         dataset["tokenized_preview_examples"] = _detokenize_template_examples(
@@ -242,9 +225,9 @@ def find_good_datasets(cfg: DictConfig) -> None:
 
 @config.parse
 def recipe_main(cfg: DictConfig) -> None:
-    assert cfg.get("model_name") is not None, (
-        "model_name must be specified in the config to merge model-specific configurations."
-    )
+    assert (
+        cfg.get("model_name") is not None
+    ), "model_name must be specified in the config to merge model-specific configurations."
 
     cfg = merge_model_config(cfg)
     config.log_config(recipe_name="SelectGoodDatasets", cfg=cfg)

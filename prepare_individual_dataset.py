@@ -1,13 +1,14 @@
 import time
+
+from datasets import Dataset
+from omegaconf import DictConfig
 from print_on_steroids import logger
 from torchtune import config
-from omegaconf import DictConfig
-from datasets import Dataset
 
-from src.data.download_data import get_dataset
-from src.data.utils import get_individual_dataset_paths, write_properties
-from src.data.tokenize_data import Tokenizer
 from src.data.batch_data import Batcher
+from src.data.download_data import get_dataset
+from src.data.tokenize_data import Tokenizer
+from src.data.utils import get_individual_dataset_paths, write_properties
 from src.train.models import merge_model_config
 
 
@@ -27,29 +28,21 @@ def prepare(
         data_location, hf_dataset_id, subset, hf_split, tokenizer_name, batch_size
     )
 
-    dataset, templates, majority_template_count, already_batched, already_tokenized = (
-        get_dataset(
-            individual_dataset_paths,
-            hf_dataset_id,
-            subset,
-            hf_split,
-            is_old_dataset,
-        )
+    dataset, templates, majority_template_count, already_batched, already_tokenized = get_dataset(
+        individual_dataset_paths,
+        hf_dataset_id,
+        subset,
+        hf_split,
+        is_old_dataset,
     )
     if not dataset:
-        raise ValueError(
-            f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}."
-        )
+        raise ValueError(f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}.")
     if already_batched:
-        logger.info(
-            f"Loaded batched {hf_dataset_id} dataset from disk. It has {len(dataset)} batches."
-        )
+        logger.info(f"Loaded batched {hf_dataset_id} dataset from disk. It has {len(dataset)} batches.")
         return dataset
 
     if already_tokenized:
-        logger.info(
-            f"Loaded tokenized {hf_dataset_id} dataset from disk. It has {len(dataset)} samples."
-        )
+        logger.info(f"Loaded tokenized {hf_dataset_id} dataset from disk. It has {len(dataset)} samples.")
         tokenized_dataset = dataset
         del dataset
     else:
@@ -57,7 +50,8 @@ def prepare(
         del dataset
         if not (templates and majority_template_count):
             raise ValueError(
-                f"Templates and majority template count must be provided if the dataset is not already tokenized. Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}."
+                "Templates and majority template count must be provided if the dataset is not already tokenized. "
+                f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}."
             )
         write_properties(
             individual_dataset_paths["properties"],

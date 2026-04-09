@@ -5,14 +5,15 @@ def validate_single_template_batches(
     batches: list[dict[str, torch.Tensor | list[str]]],
     batch_size: int,
 ):
-    """The idea of a single_template_batch is to have a list of batches. In each of the batches we have only one template for different samples. Over all batches in the list we have all templates.
+    """The idea of a single_template_batch is to have a list of batches.
+    In each of the batches we have only one template for different samples. Over all batches in the list we have all templates.
     A valid template grouped batch is a list of dictionaries with the following keys:
     - 'generation_label': a tensor of shape (batch_size, n) with generation labels
     - 'labels': a tensor of shape (batch_size, n) with labels
     - 'prompt': a tensor of shape (batch_size, m) with prompts
     - 'templates': a list of strings with templates
     - 'tokens': a tensor of shape (batch_size, p) with tokens
-    NOTE: The length of the list will vary based on how many templates we have, but the batch size will be the same for all batches.
+    NOTE: The length of the list will vary based on the number of templates, but the batch size will be the same.
 
     The function checks the following:
     1. Validate the basic of the template grouped batch
@@ -47,44 +48,42 @@ def _validate_basic_batch(
     }
     if is_single_sample_batch:
         expected_keys.add("sample_count")
-    assert set(batch.keys()) == expected_keys, (
-        f"The 'batch' dictionary should contain {', '.join(expected_keys)}, but contains: {batch.keys()}"
-    )
+    assert (
+        set(batch.keys()) == expected_keys
+    ), f"The 'batch' dictionary should contain {', '.join(expected_keys)}, but contains: {batch.keys()}"
     batch_size = -1
 
     ### ASSERT INDIVIDUAL LENGTHS ###
     for key, item in batch.items():
         # The templates are list of strings in comparision to the rest which are tensors
         if key == "templates":
-            assert all(isinstance(template, str) for template in item), (
-                f"All templates should be strings, but got {item}"
-            )
+            assert all(isinstance(template, str) for template in item), f"All templates should be strings, but got {item}"
         else:
-            assert isinstance(item, torch.Tensor), (
-                f"{key} should be tensor, but got {type(item)}"
-            )
+            assert isinstance(item, torch.Tensor), f"{key} should be tensor, but got {type(item)}"
             if not key == "sample_count":
                 if batch_size == -1:
                     batch_size = item.shape[0]
                 else:
                     assert item.shape[0] == batch_size, (
-                        f"All tensors in 'batch' should have the same length (except sample_count), but got {len(item)} for key '{key}'"
+                        "All tensors in 'batch' should have the same length (except sample_count), "
+                        f"but got {len(item)} for key '{key}'"
                     )
 
     # Since we pack samples into a batch, the batch size can vary, but it should never be bigger than the max_batch_size
     # Since train and val batch size could be different we need to check both (Not perfect)
-    assert 0 < batch_size <= max_batch_size, (
-        f"Batch size must be greater than 0 and less than or equal to max_batch_size {max_batch_size}, but got {batch_size}"
-    )
-    # The sample count tells you how many examples are in the batch per sample, so the sum of the sample_count should equal the batch size
+    assert (
+        0 < batch_size <= max_batch_size
+    ), f"Batch size must be greater than 0 and less than or equal to max_batch_size {max_batch_size}, but got {batch_size}"
+    # The sample count tells you how many examples are in the batch per sample,
+    # the sum of the sample_count should equal the batch size
     if is_single_sample_batch:
-        assert sum(batch["sample_count"]) == batch_size, (
-            f"Sum of sample_count {sum(batch['sample_count'])} must equal batch size {batch_size}"
-        )
+        assert (
+            sum(batch["sample_count"]) == batch_size
+        ), f"Sum of sample_count {sum(batch['sample_count'])} must equal batch size {batch_size}"
 
-    assert len(batch["templates"]) == batch_size, (
-        f"Number of templates {len(batch['templates'])} must equal batch size {batch_size}"
-    )
+    assert (
+        len(batch["templates"]) == batch_size
+    ), f"Number of templates {len(batch['templates'])} must equal batch size {batch_size}"
 
     ### ASSERT INDIVIDUAL CONTENTS ###
     # Check that the generation_label ends with 128009 and then n 128001 as padding
@@ -92,9 +91,9 @@ def _validate_basic_batch(
         for i, label_id in enumerate(reversed(gen_label)):
             if label_id == 128001:
                 continue
-            assert label_id == 128009, (
-                f"Generation label should end with 128009, but got {label_id} at position {gen_label.shape[0] - i}"
-            )
+            assert (
+                label_id == 128009
+            ), f"Generation label should end with 128009, but got {label_id} at position {gen_label.shape[0] - i}"
             break
 
     # Check the prompt starts with n 128001 then 128000, 128006, 882, 128007 and ends with  128009, 128006,  78191, 128007, 271
@@ -109,17 +108,17 @@ def _validate_basic_batch(
                 882,
                 128007,
             ], (
-                f"Prompt should start with 128000, 128006, 882, 128007, but got {[prompt_id + prompt[i + 1] + prompt[i + 2]]} at position {i}"
+                "Prompt should start with 128000, 128006, 882, 128007, but got"
+                f"{[prompt_id + prompt[i + 1] + prompt[i + 2]]} at position {i}"
             )
             break
         assert (
             prompt[-5:] == torch.tensor([128009, 128006, 78191, 128007, 271])
-        ).all(), (
-            f"Prompt should end with [128009, 128006, 78191, 128007, 271], but got {prompt[-5:]}"
-        )
+        ).all(), f"Prompt should end with [128009, 128006, 78191, 128007, 271], but got {prompt[-5:]}"
 
     # tokens = prompt + generation_label if we remove all padding tokens
-    # Note tokens = prompt + generation_label does not need to hold with padding as we pad tokens once and the prompt and generation_label are padded separately
+    # Note tokens = prompt + generation_label does not need to hold with padding as we pad tokens once and
+    # the prompt and generation_label are padded separately
     # This means sometimes the prompt and generation tokens will need more padding than the tokens
 
     for prompt, gen_label, tokens in zip(
@@ -129,28 +128,29 @@ def _validate_basic_batch(
     ):
         tokens = tokens[tokens != 128004]
         prompt = prompt[prompt != 128001]
-        # Slight hack. We do not include the EOS token (128001) in the generation_label, as we do not want the model to generate it. The dialog could go on.
-        # But we use the EOS token as padding for the generation_label. To make it equal to the tokens, we need to ensure that there is exactly one EOS token at the end of the generation_label
+        # We do not include the EOS token (128001) in the generation_label, we do not want the model to generate it.
+        # The dialog could go on.But we use the EOS token as padding for the generation_label. To make it equal to
+        # the tokens, we need to ensure that there is exactly one EOS token at the end of the generation_label
         gen_label = gen_label[gen_label != 128001]
         gen_label = torch.cat((gen_label, torch.tensor([128001])), dim=0)
         assert (tokens == torch.cat((prompt, gen_label))).all(), (
-            f"Tokens should be the concatenation of prompt and generation_label, but got {tokens} != {torch.cat((prompt, gen_label))}"
+            "Tokens should be the concatenation of prompt and generation_label,"
+            f"but got {tokens} != {torch.cat((prompt, gen_label))}"
         )
 
     # Check that the labels are equivalent to the tokens, except for the 128004 which are -100 for labels and labels are shifted
     labels: torch.Tensor = batch["labels"]
     labels[labels == -100] = 128004
 
-    labels = torch.cat(
-        (torch.ones((labels.shape[0], 1)) * 128000, labels[:, :-1]), dim=1
-    )
+    labels = torch.cat((torch.ones((labels.shape[0], 1)) * 128000, labels[:, :-1]), dim=1)
 
-    # Little bit hacky but we do not calclate the loss on the EOS token (128001) so we have set it to -100. So we need to set this token to 128001
+    # Little bit hacky but we do not calclate the loss on the EOS token (128001) so we have set it to -100.
+    # So we need to set this token to 128001
     mask = labels == batch["tokens"]
-    assert (~mask).sum() == labels.shape[0], (
-        "There should be only one token (the EOS token) in each label where token and label differ"
-    )
+    assert (~mask).sum() == labels.shape[
+        0
+    ], "There should be only one token (the EOS token) in each label where token and label differ"
     labels[~mask] = 128001
-    assert (batch["tokens"] == labels).all(), (
-        "Tokens and labels should be equivalent, except for the 128004 which are -100 for labels"
-    )
+    assert (
+        batch["tokens"] == labels
+    ).all(), "Tokens and labels should be equivalent, except for the 128004 which are -100 for labels"

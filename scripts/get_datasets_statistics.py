@@ -1,7 +1,7 @@
-import os
-import sys
 import json
 import math
+import os
+import sys
 from typing import Any
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -13,9 +13,8 @@ from print_on_steroids import logger
 from torchtune import config
 from tqdm import tqdm
 
-
 from src.data.dataset_definition import DATASETS
-from src.data.utils import read_properties, get_individual_dataset_paths
+from src.data.utils import get_individual_dataset_paths, read_properties
 from src.train.models import merge_model_config
 
 
@@ -31,9 +30,7 @@ def collect_dataset_stats(cfg: DictConfig, split: str) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
 
     # We want to get the statistics over all datasets
-    for hf_dataset_id, subset, hf_split, _is_old_dataset in tqdm(
-        DATASETS["all"][split], desc=f"Collecting stats for {split}"
-    ):
+    for hf_dataset_id, subset, hf_split, _is_old_dataset in tqdm(DATASETS["all"][split], desc=f"Collecting stats for {split}"):
         properties_path = get_individual_dataset_paths(
             data_location,
             hf_dataset_id,
@@ -55,9 +52,7 @@ def collect_dataset_stats(cfg: DictConfig, split: str) -> list[dict[str, Any]]:
             num_templates = int(properties["raw"]["num_templates"])
             num_samples = int(properties["raw"]["num_samples"])
             num_majority_templates = int(properties["raw"]["num_majority_templates"])
-            num_batches = int(
-                properties["batched"][str(batch_sizes[split])]["num_batches"]
-            )
+            num_batches = int(properties["batched"][str(batch_sizes[split])]["num_batches"])
         except KeyError:
             logger.warning(
                 f"No properties found for dataset {hf_dataset_id} with subset {subset} and split {hf_split}. Skipping."
@@ -85,9 +80,7 @@ def get_top_bottom_datasets(
     metric_key: str,
     k: int = 3,
 ) -> dict[str, list[dict[str, Any]]]:
-    metric_records = [
-        record for record in records if isinstance(record.get(metric_key), int)
-    ]
+    metric_records = [record for record in records if isinstance(record.get(metric_key), int)]
     sorted_records = sorted(metric_records, key=lambda record: int(record[metric_key]))
 
     def to_summary_entry(record: dict[str, Any], key: str) -> dict[str, Any]:
@@ -100,18 +93,12 @@ def get_top_bottom_datasets(
         }
 
     return {
-        f"min_{k}": [
-            to_summary_entry(record, metric_key) for record in sorted_records[:k]
-        ],
-        f"max_{k}": [
-            to_summary_entry(record, metric_key) for record in sorted_records[-k:][::-1]
-        ],
+        f"min_{k}": [to_summary_entry(record, metric_key) for record in sorted_records[:k]],
+        f"max_{k}": [to_summary_entry(record, metric_key) for record in sorted_records[-k:][::-1]],
     }
 
 
-def plot_histogram(
-    values: list[int], title: str, xlabel: str, output_path: str
-) -> None:
+def plot_histogram(values: list[int], title: str, xlabel: str, output_path: str) -> None:
     if not values:
         logger.warning(f"No values available for '{title}'. Skipping plot.")
         return
@@ -159,11 +146,7 @@ def plot_histogram_exponential_bins(
     plt.hist(positive_values, bins=bin_edges, edgecolor="black")
     plt.xscale("log", base=2)
     axis = plt.gca().xaxis
-    axis.set_major_formatter(
-        mticker.FuncFormatter(
-            lambda value, _: f"{int(value):,}" if value >= 1 else f"{value:g}"
-        )
-    )
+    axis.set_major_formatter(mticker.FuncFormatter(lambda value, _: f"{int(value):,}" if value >= 1 else f"{value:g}"))
     plt.title(title)
     plt.xlabel(xlabel)
     plt.ylabel("Number of datasets exponential bins")
@@ -179,18 +162,14 @@ def find_notable_datasets(cfg: DictConfig) -> None:
         all_records.extend(collect_dataset_stats(cfg, split))
 
     num_templates_all = [int(record["num_templates"]) for record in all_records]
-    num_majority_templates_all = [
-        int(record["num_majority_templates"]) for record in all_records
-    ]
+    num_majority_templates_all = [int(record["num_majority_templates"]) for record in all_records]
     num_samples_all = [int(record["num_samples"]) for record in all_records]
 
     output_dir = os.path.join(cfg.project_dir, "data", "analysis")
     os.makedirs(output_dir, exist_ok=True)
 
     num_templates_hist_path = os.path.join(output_dir, "hist_num_templates.png")
-    num_majority_templates_hist_path = os.path.join(
-        output_dir, "hist_num_majority_templates.png"
-    )
+    num_majority_templates_hist_path = os.path.join(output_dir, "hist_num_majority_templates.png")
     num_samples_hist_path = os.path.join(output_dir, "hist_num_samples.png")
     summary_path = os.path.join(output_dir, "histogram_summary.json")
 
@@ -222,12 +201,8 @@ def find_notable_datasets(cfg: DictConfig) -> None:
             **get_top_bottom_datasets(all_records, "num_templates", k=3),
         },
         "num_majority_templates": {
-            "min": min(num_majority_templates_all)
-            if num_majority_templates_all
-            else None,
-            "max": max(num_majority_templates_all)
-            if num_majority_templates_all
-            else None,
+            "min": min(num_majority_templates_all) if num_majority_templates_all else None,
+            "max": max(num_majority_templates_all) if num_majority_templates_all else None,
             **get_top_bottom_datasets(all_records, "num_majority_templates", k=3),
         },
         "num_samples": {
@@ -241,9 +216,7 @@ def find_notable_datasets(cfg: DictConfig) -> None:
         json.dump(summary, f, indent=2)
 
     logger.info(f"Saved num_templates histogram to {num_templates_hist_path}")
-    logger.info(
-        f"Saved num_majority_templates histogram to {num_majority_templates_hist_path}"
-    )
+    logger.info(f"Saved num_majority_templates histogram to {num_majority_templates_hist_path}")
     logger.info(f"Saved num_samples histogram to {num_samples_hist_path}")
     logger.info(f"Saved histogram summary to {summary_path}")
 
@@ -258,9 +231,9 @@ def recipe_main(cfg: DictConfig) -> None:
         - Overwritten by arguments from the command-line
         - Model-specific overrides are applied from models.py based on model_name
     """
-    assert cfg.get("model_name") is not None, (
-        "model_name must be specified in the config to merge model-specific configurations."
-    )
+    assert (
+        cfg.get("model_name") is not None
+    ), "model_name must be specified in the config to merge model-specific configurations."
 
     cfg = merge_model_config(cfg)
     config.log_config(recipe_name="DataPreparation", cfg=cfg)

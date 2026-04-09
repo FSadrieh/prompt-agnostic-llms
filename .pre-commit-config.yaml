@@ -3,6 +3,6 @@ repos:
     rev: v0.4.4
     hooks:
       - id: ruff
-        args: ["check", "--fix"]
+        args: ["--fix"]
 
       - id: ruff-format

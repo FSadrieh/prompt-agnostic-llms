@@ -30,9 +30,7 @@ class Tokenizer:
     ) -> Dataset:
         """Tokenizes a dataset with the given templates."""
         try:
-            tokenize_function = make_tokenize_function(
-                self.tokenizer, templates, dataset_id, subset
-            )
+            tokenize_function = make_tokenize_function(self.tokenizer, templates, dataset_id, subset)
             dataset = dataset.map(
                 tokenize_function,
                 num_proc=self.preprocessing_workers,
@@ -41,13 +39,9 @@ class Tokenizer:
                 remove_columns=dataset.column_names,
                 desc="Tokenizing dataset",
             )
-            dataset.save_to_disk(
-                tokenized_dataset_path, num_proc=self.preprocessing_workers
-            )
+            dataset.save_to_disk(tokenized_dataset_path, num_proc=self.preprocessing_workers)
             log_done(tokenized_dataset_path)
-            logger.info(
-                f"Tokenized and saved {dataset_id} dataset to disk at {tokenized_dataset_path}."
-            )
+            logger.info(f"Tokenized and saved {dataset_id} dataset to disk at {tokenized_dataset_path}.")
             return dataset
 
         except Exception as e:
@@ -76,19 +70,13 @@ def make_tokenize_function(
                 Message(role="user", content=tokens, masked=True),
                 Message(role="assistant", content="", masked=True),
             ]
-            example_prompt.append(
-                tokenizer({"messages": messages}, inference=True)["tokens"]
-            )
+            example_prompt.append(tokenizer({"messages": messages}, inference=True)["tokens"])
             messages[1] = Message(role="assistant", content=label)
-            example_tokens.append(
-                tokenizer({"messages": messages}, inference=False)["tokens"]
-            )
+            example_tokens.append(tokenizer({"messages": messages}, inference=False)["tokens"])
             template_ids.append(template_id)
 
         # To be able to reconstruct them later we seperate it with a semi-colon.
-        template_ids = [
-            dataset_id + (f"_{subset};" if subset else ";") + t for t in template_ids
-        ]
+        template_ids = [dataset_id + (f"_{subset};" if subset else ";") + t for t in template_ids]
         # As we use batched mapping we need to return lists of the tokenized examples
         return {
             "tokens": [example_tokens],

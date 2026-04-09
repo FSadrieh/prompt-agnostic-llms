@@ -1,7 +1,7 @@
 import torch
 from datasets import Dataset
-from transformers import PreTrainedTokenizerFast
 from print_on_steroids import logger
+from transformers import PreTrainedTokenizerFast
 
 from src.data.utils import log_done, log_error
 
@@ -9,9 +9,7 @@ from src.data.utils import log_done, log_error
 class Batcher:
     """Batches the tokenized dataset according to the specified data mode."""
 
-    def __init__(
-        self, tokenizer: PreTrainedTokenizerFast, preprocessing_workers: int, seed: int
-    ):
+    def __init__(self, tokenizer: PreTrainedTokenizerFast, preprocessing_workers: int, seed: int):
         self.tokenizer = tokenizer
         self.preprocessing_workers = preprocessing_workers
         self.seed = seed
@@ -47,12 +45,11 @@ class Batcher:
             desc="Batching dataset",
         )
         logger.info(
-            f"Finished batching dataset. It has {len(dataset)} batches. Theoretically it should have around {len(tokenized_dataset) / batch_size} batches."
+            f"Finished batching dataset. It has {len(dataset)} batches."
+            f" Theoretically it should have around {len(tokenized_dataset) / batch_size} batches."
         )
         if len(dataset) == 0:
-            err = ValueError(
-                "All samples were dropped during batching because they were too short to form a batch."
-            )
+            err = ValueError("All samples were dropped during batching because they were too short to form a batch.")
             log_error(batched_dataset_path, err)
             raise err
 
@@ -70,42 +67,32 @@ def make_batch_function(
 ):
     """
     Return the preprocessing function for the dataset.
-    As input we have a tokenized lists for each sample (a sample is one general question answer pair). The list contain varying amount of examples (a sample is a concrete prompt for a question answer pair).
+    As input we have a tokenized lists for each sample (a sample is one general question answer pair).
+    The list contain varying amount of examples (a sample is a concrete prompt for a question answer pair).
     We want to batch the model input guaranteeing that all examples from a sample are in the same batch.
     Therefore, we greedily fill the batch until all examples from the next sample would not fit.
-    For training we need the input_ids containing the prompt, the label, the eos token and maybe right padding; the labels (same size as the input_ids), but containing a -100 everywhere except for the label part;
+    For training we need the input_ids containing the prompt, the label, the eos token and maybe right padding; the labels
+    (same size as the input_ids), but containing a -100 everywhere except for the label part;
     the attention mask is 1 everywhere for padding; and the sample count (how many examples for each sample are in the batch).
     For generation we need left padded input_ids, the raw labels and the attention mask.
     """
 
-    def _padding_helper(
-        to_pad: list[torch.tensor], pad_right=True, pad_id: int = tokenizer.pad_id
-    ) -> torch.tensor:
+    def _padding_helper(to_pad: list[torch.tensor], pad_right=True, pad_id: int = tokenizer.pad_id) -> torch.tensor:
         max_len = max(len(t) for t in to_pad)
         if pad_right:
-            padded = [
-                torch.nn.functional.pad(t, (0, max_len - t.shape[0]), value=pad_id)
-                for t in to_pad
-            ]
+            padded = [torch.nn.functional.pad(t, (0, max_len - t.shape[0]), value=pad_id) for t in to_pad]
         else:
-            padded = [
-                torch.nn.functional.pad(t, (max_len - t.shape[0], 0), value=pad_id)
-                for t in to_pad
-            ]
+            padded = [torch.nn.functional.pad(t, (max_len - t.shape[0], 0), value=pad_id) for t in to_pad]
         return torch.stack(padded)
 
-    def _make_labels(
-        example_tokens: list[int], example_prompt: list[int]
-    ) -> tuple[torch.tensor, torch.tensor]:
+    def _make_labels(example_tokens: list[int], example_prompt: list[int]) -> tuple[torch.tensor, torch.tensor]:
         """Makes the label and generation label.
         Both labels only cover the assistant response and the eot token. For the training label we need to set the rest to -100.
         """
         generation_label = example_tokens[len(example_prompt) : -1]
-        # We alo need to shift the labels one to the left, because the model needs to predict the next token. Therefore we add a -100 at the end of the label.
-        # The 2 is for the eos token and for the left shift
-        label = torch.tensor(
-            [-100] * (len(example_prompt) - 1) + generation_label + [-100] * 2
-        )
+        # We alo need to shift the labels one to the left, because the model needs to predict the next token.
+        # Therefore we add a -100 at the end of the label. The 2 is for the eos token and for the left shift
+        label = torch.tensor([-100] * (len(example_prompt) - 1) + generation_label + [-100] * 2)
 
         return label, torch.tensor(generation_label)
 
@@ -116,11 +103,12 @@ def make_batch_function(
         - batch: dict including the following keys:
             - tokens: list of tokenized examples (including prompt, label, eos and maybe right padding)
             - prompt: list of tokenized prompts (including left padding)
-            - generation_label: list of tokenized generation labels (the part of the label that the model should generate, without left padding)
+            - generation_label: list of tokenized generation labels (the part of the label that the model should generate)
             - templates: list of templates for each example
             - sample_count: list of how many examples for each sample in the batch (only needed for single_sample_batch)
         Output:
-        - batch: dict with keys "tokens", "labels", "templates", "prompt" and "generation_label". The values are tensors of the corresponding batch data.
+        - batch: dict with keys "tokens", "labels", "templates", "prompt" and "generation_label".
+                The values are tensors of the corresponding batch data.
         """
         # We find the maximum length in the batch and pad the input
         batch["tokens"] = _padding_helper(
@@ -137,24 +125,26 @@ def make_batch_function(
 
         if not is_training:
             batch["prompt"] = _padding_helper(batch["prompt"], pad_right=False).long()
-            batch["generation_label"] = _padding_helper(
-                batch["generation_label"], pad_right=True
-            ).long()
+            batch["generation_label"] = _padding_helper(batch["generation_label"], pad_right=True).long()
 
         return batch
 
     def batch_function(examples):
         """
-        Goal: Keep all examples of one template together, and organize batches so that all templates of a dataset appear within one optimizer step across multiple gradient-accumulation steps.
+        Goal: Keep all examples of one template together, and organize batches so that all templates of a dataset
+        appear within one optimizer step across multiple gradient-accumulation steps.
 
-        The input examples are lists of the tokens, prompts and templates for each sample (That means each sample gets one list with all examples for this sample).
+        The input examples are lists of the tokens, prompts and templates for each sample
+        (That means each sample gets one list with all examples for this sample).
         The goal of the single template batch approach is:
         1. Each template has its own batch
         2. All templates of a dataset are in one optimizer step
         3. Different datasets are in one optimizer step
 
-        Therefore, we create single template batches, which are lists of batches (of the specified batch size), where each batch contains the examples for one template.
-        The single template batches ensures 1 and 2. To ensure 3 we shuffle the single template batches afterwards and need to set gradient accumulation steps to > 1.
+        Therefore, we create single template batches, which are lists of batches (of the specified batch size),
+        where each batch contains the examples for one template.
+        The single template batches ensures 1 and 2. To ensure 3 we shuffle the single template batches afterwards
+        and need to set gradient accumulation steps to > 1.
         """
         # batches is a list of all single template batches
         single_template_batches = {
@@ -175,24 +165,14 @@ def make_batch_function(
             examples["templates"],
         ):
             # We put each template in its own batch
-            for example_tokens, example_prompt, example_template in zip(
-                sample_tokens, sample_prompt, sample_templates
-            ):
+            for example_tokens, example_prompt, example_template in zip(sample_tokens, sample_prompt, sample_templates):
                 try:
-                    single_template_batches[example_template]["tokens"].append(
-                        torch.tensor(example_tokens)
-                    )
-                    label, generation_label = _make_labels(
-                        example_tokens, example_prompt
-                    )
+                    single_template_batches[example_template]["tokens"].append(torch.tensor(example_tokens))
+                    label, generation_label = _make_labels(example_tokens, example_prompt)
                     single_template_batches[example_template]["labels"].append(label)
                     if not is_training:
-                        single_template_batches[example_template]["prompt"].append(
-                            torch.tensor(example_prompt)
-                        )
-                        single_template_batches[example_template][
-                            "generation_label"
-                        ].append(generation_label)
+                        single_template_batches[example_template]["prompt"].append(torch.tensor(example_prompt))
+                        single_template_batches[example_template]["generation_label"].append(generation_label)
                 except KeyError:
                     # We make sure each batch has only one dataset. As we only want full batches we skip the whole batch
                     return {"batches": []}
@@ -202,9 +182,7 @@ def make_batch_function(
         for template_name, single_template_batch in single_template_batches.items():
             if len(single_template_batch["tokens"]) < min_batch_size:
                 return {"batches": []}
-            single_template_batch["templates"] = [template_name] * len(
-                single_template_batch["tokens"]
-            )
+            single_template_batch["templates"] = [template_name] * len(single_template_batch["tokens"])
             template_batches.append(_flush_batch(single_template_batch))
 
         # The brackets are important to tell the map function that the template_batches belong together in one bigger batch
