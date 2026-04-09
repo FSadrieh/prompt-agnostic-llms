@@ -6,7 +6,7 @@ from datasets import Dataset, load_dataset
 from print_on_steroids import logger
 from promptsource.templates import DatasetTemplates, TemplateCollection
 
-from src.data.utils import log_done, try_to_load_dataset, check_done
+from src.data.utils import check_done, log_done, try_to_load_dataset
 
 
 def get_dataset(
@@ -15,37 +15,37 @@ def get_dataset(
     subset: str | None,
     hf_split: str,
     is_old_dataset: bool,
-) -> tuple[
-    Dataset | None, list[tuple[str, TemplateCollection]] | None, int | None, bool, bool
-]:
+) -> tuple[Dataset | None, list[tuple[str, TemplateCollection]] | None, int | None, bool, bool]:
     """
     Try to load a dataset first from batched then tokenized cache, then from raw dataset cache,
     and finally download from the hub. For old datasets, loading from the hub may
     not work correctly, so we need to load it first with the old dataset version.
     Args:
-        individual_dataset_paths (dict[str, str]): The paths for the individual dataset. It contains the paths for the raw, tokenized and batched dataset.
+        individual_dataset_paths (dict[str, str]): The paths for the individual dataset.
+                    It contains the paths for the raw, tokenized and batched dataset.
         hf_dataset_id (str): The HuggingFace dataset ID.
         subset (str | None): The subset of the dataset, if applicable.
         hf_split (str): The split of the dataset on HuggingFace.
         is_old_dataset (bool): Whether to load the dataset with the old version of datasets.
     Returns:
         dataset (Dataset | None): The loaded dataset. Can be already tokenized or raw, depending on what is available.
-        templates ( list[tuple[str, TemplateCollection]] | None): The templates for the dataset (majority templates first). Only returned if the dataset was not already tokenized, otherwise None.
-        majority_template_count ( int | None): The number of majority templates. Only returned if the dataset was not already tokenized, otherwise None.
+        templates ( list[tuple[str, TemplateCollection]] | None): The templates for the dataset (majority templates first).
+                    Only returned if the dataset was not already tokenized, otherwise None.
+        majority_template_count ( int | None): The number of majority templates.
+                    Only returned if the dataset was not already tokenized, otherwise None.
         already_batched (bool): Whether the loaded dataset was already batched.
         already_tokenized (bool): Whether the loaded dataset was already tokenized.
     """
 
     # Step 1: Try to load batched dataset from disk
     if check_done(individual_dataset_paths["batched"]):
-        batched_dataset = try_to_load_dataset(
-            individual_dataset_paths["batched"], hf_split, f"Batched {hf_dataset_id}"
-        )
+        batched_dataset = try_to_load_dataset(individual_dataset_paths["batched"], hf_split, f"Batched {hf_dataset_id}")
         if batched_dataset:
             return batched_dataset, None, None, True, True
 
         logger.warning(
-            f"Corrupted batched dataset at {individual_dataset_paths['batched']}. It has a DONE-marker but failed to load. Rebatching..."
+            f"Corrupted batched dataset at {individual_dataset_paths['batched']}."
+            "It has a DONE-marker but failed to load. Rebatching..."
         )
         # Delete corrupted done marker
         os.remove(os.path.join(individual_dataset_paths["batched"], "DONE"))
@@ -57,9 +57,9 @@ def get_dataset(
             hf_split,
             f"Tokenized {hf_dataset_id}",
         )
-        assert tokenized_dataset, (
-            f"Corrupted tokenized dataset at {individual_dataset_paths['tokenized']}. It has a DONE-marker but failed to load."
-        )
+        assert (
+            tokenized_dataset
+        ), f"Corrupted tokenized dataset at {individual_dataset_paths['tokenized']}. It has a DONE-marker but failed to load."
         return tokenized_dataset, None, None, False, True
 
     # Step 2: Try to load raw dataset from centralized cache
@@ -68,12 +68,10 @@ def get_dataset(
     # We also try to load the templates from the centralized cache
     templates_path = os.path.join(raw_dataset_path, "templates.pkl")
     if check_done(raw_dataset_path):
-        raw_dataset = try_to_load_dataset(
-            raw_dataset_path, hf_split, f"Raw {hf_dataset_id}"
-        )
-        assert raw_dataset, (
-            f"Corrupted raw dataset at {individual_dataset_paths['raw']}. It has a DONE-marker but failed to load."
-        )
+        raw_dataset = try_to_load_dataset(raw_dataset_path, hf_split, f"Raw {hf_dataset_id}")
+        assert (
+            raw_dataset
+        ), f"Corrupted raw dataset at {individual_dataset_paths['raw']}. It has a DONE-marker but failed to load."
         try:
             with open(templates_path, "rb") as f:
                 template_info = pickle.load(f)
@@ -103,23 +101,13 @@ def get_dataset(
     os.makedirs(raw_dataset_path, exist_ok=True)
     raw_dataset.save_to_disk(raw_dataset_path)
     log_done(raw_dataset_path)
-    logger.info(
-        f"Saved raw {hf_dataset_id} dataset to centralized cache at {raw_dataset_path}."
-    )
+    logger.info(f"Saved raw {hf_dataset_id} dataset to centralized cache at {raw_dataset_path}.")
 
     # Step 4: Find majority label templates and save them
-    templates = (
-        DatasetTemplates(hf_dataset_id)
-        if not subset
-        else DatasetTemplates(f"{hf_dataset_id}/{subset}")
-    )
-    templates, majority_template_count = _find_majority_label(
-        raw_dataset, templates, hf_dataset_id
-    )
+    templates = DatasetTemplates(hf_dataset_id) if not subset else DatasetTemplates(f"{hf_dataset_id}/{subset}")
+    templates, majority_template_count = _find_majority_label(raw_dataset, templates, hf_dataset_id)
     if majority_template_count < 2:
-        logger.warning(
-            f"Only {majority_template_count} templates found for dataset {hf_dataset_id}. Skipping dataset."
-        )
+        logger.warning(f"Only {majority_template_count} templates found for dataset {hf_dataset_id}. Skipping dataset.")
         return None, None, None, False, False
 
     with open(templates_path, "wb") as f:
@@ -149,7 +137,7 @@ def _load_old_dataset(hf_dataset_id: str, subset: str | None, hf_split: str) -> 
         "datasets==3.6.0",
         "python",
         "-c",
-        f"from datasets import load_dataset; load_dataset('{hf_dataset_id}', {f"'{subset}'" if subset else None}, trust_remote_code=True)",
+        f"from datasets import load_dataset; load_dataset('{hf_dataset_id}', {f"'{subset}'" if subset else None}, trust_remote_code=True)",  # noqa: E501
     ]
     # Pass through HuggingFace cache environment variables to avoid filling /tmp
     env = os.environ.copy()
@@ -167,9 +155,7 @@ def _load_old_dataset(hf_dataset_id: str, subset: str | None, hf_split: str) -> 
 def _handle_story_cloze(hf_split: str) -> Dataset:
     dataset = load_dataset(
         "csv",
-        data_files={
-            "test": "data/cloze_test_test__spring2016 - cloze_test_ALL_test.csv"
-        },
+        data_files={"test": "data/cloze_test_test__spring2016 - cloze_test_ALL_test.csv"},
     )[hf_split]
     return dataset.rename_columns(
         {
@@ -189,7 +175,8 @@ def _find_majority_label(
 ) -> tuple[list[tuple[str, TemplateCollection]], int]:
     """Finds the templates that expects the majority label for a given sample. We check the first 100 samples.
     We work with the assumption that if the labels are the same for the first 100 samples they are the same for all samples.
-    We return a sorted list of ALL templates where the first k are the majority templates and the rest are the others. We also return k.
+    We return a sorted list of ALL templates where the first k are the majority templates and the rest are the others.
+    We also return k.
     """
     samples = dataset.select(range(min(100, len(dataset))))
     template_list = list(templates.templates.items())
@@ -220,22 +207,17 @@ def _find_majority_label(
             templates_by_label.setdefault(label, []).append((template_id, template))
         if not templates_by_label:
             return [], 0
-        majority_label = max(
-            templates_by_label, key=lambda k: len(templates_by_label[k])
-        )
+        majority_label = max(templates_by_label, key=lambda k: len(templates_by_label[k]))
         majority_templates = templates_by_label.pop(majority_label)
 
     logger.info(
-        f"Selected {len(majority_templates)} of {len(templates.templates)} as majority templates for dataset {hf_dataset_id}. {len(bad_templates)} templates dont work"
+        f"Selected {len(majority_templates)} of {len(templates.templates)} as majority templates "
+        f"for dataset {hf_dataset_id}. {len(bad_templates)} templates dont work"
     )
     # For logging purpose we return the first sample with a majority template applied
     majority_example = majority_templates[0][1].apply(samples[0])
-    logger.info(
-        f'A majority template gives: "{majority_example[0]}" -> "{majority_example[1]}"'
-    )
+    logger.info(f'A majority template gives: "{majority_example[0]}" -> "{majority_example[1]}"')
 
-    other_templates = list(
-        set(template_list) - set(majority_templates) - set(bad_templates)
-    )
+    other_templates = list(set(template_list) - set(majority_templates) - set(bad_templates))
 
     return majority_templates + other_templates, len(majority_templates)

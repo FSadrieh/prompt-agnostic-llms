@@ -25,9 +25,7 @@ def get_individual_dataset_paths(
     return {
         "raw": os.path.join(dataset_folder, "raw"),
         "tokenized": os.path.join(dataset_folder, "tokenized", tokenizer_name),
-        "batched": os.path.join(
-            dataset_folder, "batched", tokenizer_name, str(batch_size)
-        ),
+        "batched": os.path.join(dataset_folder, "batched", tokenizer_name, str(batch_size)),
         "properties": os.path.join(dataset_folder, "dataset_properties.json"),
     }
 
@@ -48,9 +46,7 @@ def get_processed_dataset_path(
     )
 
 
-def try_to_load_dataset(
-    data_path: str, split: str, processing_step: str
-) -> Dataset | None:
+def try_to_load_dataset(data_path: str, split: str, processing_step: str) -> Dataset | None:
     """Function to try to load a dataset from disk.
 
     The split is only used for logging purposes!"""
@@ -59,9 +55,7 @@ def try_to_load_dataset(
         logger.info(f"{processing_step} data for {split} exists at {data_path}.")
         return dataset
     except OSError:
-        logger.info(
-            f"{processing_step} data for {split} does not exist at {data_path}."
-        )
+        logger.info(f"{processing_step} data for {split} does not exist at {data_path}.")
         return None
 
 
@@ -70,9 +64,7 @@ def log_done(dataset_path: str):
     # Remove error marker if it exists
     error_path = os.path.join(dataset_path, "ERROR.json")
     if os.path.exists(error_path):
-        logger.warning(
-            f"Removing existing error marker at {error_path} since the dataset processing is now done."
-        )
+        logger.warning(f"Removing existing error marker at {error_path} since the dataset processing is now done.")
         os.remove(error_path)
 
     with open(os.path.join(dataset_path, "DONE.json"), "w") as f:

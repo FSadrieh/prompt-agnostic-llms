@@ -29,9 +29,7 @@ class Generator:
         self._eos_token = tokenizer.eos_id
 
     def setup_model(self, checkpoint_dir: str):
-        self.model = AutoModelForCausalLM.from_pretrained(
-            checkpoint_dir, torch_dtype=self._dtype
-        ).to(self._device)
+        self.model = AutoModelForCausalLM.from_pretrained(checkpoint_dir, torch_dtype=self._dtype).to(self._device)
         self.model.config.pad_token_id = self._pad_token
         self.model.config.eos_token_id = self._eos_token
         self.model.eval()
@@ -54,12 +52,8 @@ class Generator:
         )
         predictions = predictions[:, prompts.shape[1] :]
 
-        pred_text = [
-            decode_with_truncation(self._tokenizer, p) for p in predictions.tolist()
-        ]
-        label_text = [
-            decode_with_truncation(self._tokenizer, label) for label in labels.tolist()
-        ]
+        pred_text = [decode_with_truncation(self._tokenizer, p) for p in predictions.tolist()]
+        label_text = [decode_with_truncation(self._tokenizer, label) for label in labels.tolist()]
         return pred_text, label_text, predictions
 
 
@@ -94,9 +88,7 @@ def populate_sample_table(
             (
                 tokenizer.decode([p])
                 if tokenizer.decode([p]) != ""
-                else reversed_special_tokens[
-                    p.item() if isinstance(p, torch.Tensor) else p
-                ]
+                else reversed_special_tokens[p.item() if isinstance(p, torch.Tensor) else p]
             )
             for p in prediction
         )
@@ -105,7 +97,5 @@ def populate_sample_table(
 
     return [
         (global_step, template_name, prompt, pred, pred_with_st, label)
-        for prompt, pred, pred_with_st, label in zip(
-            prompt_texts, pred_texts, pred_text_with_st, label_texts
-        )
+        for prompt, pred, pred_with_st, label in zip(prompt_texts, pred_texts, pred_text_with_st, label_texts)
     ]

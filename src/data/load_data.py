@@ -47,9 +47,7 @@ def get_dataloaders(
     for split in splits:
         assert (
             batch_sizes[split] % world_size == 0 and batch_sizes[split] >= world_size
-        ), (
-            f"Batch size for {split} must be divisible by world size and greater/equal than world_size."
-        )
+        ), f"Batch size for {split} must be divisible by world size and greater/equal than world_size."
         batch_size_per_gpu = batch_sizes[split] // world_size
         dataset = _get_dataset(
             {
@@ -76,16 +74,15 @@ def _get_dataset(dataset_args: dict) -> None:
         logger.info("Successfully loaded processed dataset from disk.")
         return dataset
     except OSError as exc:
-        raise OSError(
-            "Could not load processed dataset! Make sure to prepare it."
-        ) from exc
+        raise OSError("Could not load processed dataset! Make sure to prepare it.") from exc
 
 
 def _get_collator(batch_size_per_gpu: int, rank: int):
     def _collate_single_template_batch(
         batch: dict[str, list[list[int | str]]],
     ) -> dict[str, torch.Tensor | list[str]]:
-        """Helper function to collate a batch of examples into tensors. To support DDP we split the batch into sub-batches based on the rank of the GPU."""
+        """Helper function to collate a batch of examples into tensors.
+        To support DDP we split the batch into sub-batches based on the rank of the GPU."""
         templates: list[str] = batch.pop("templates")
         batch_start = rank * batch_size_per_gpu
         batch_end = min((rank + 1) * batch_size_per_gpu, len(templates))

@@ -9,33 +9,28 @@ import sys
 import time
 from typing import Any, Optional, Union
 
+import debugpy
 import torch
 from omegaconf import DictConfig
 from torch import nn
-from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.distributed import destroy_process_group, init_process_group
+from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.optim import Optimizer
-
 from torchtune import config, modules, training, utils
 from torchtune.modules.embedding_utils import resize_token_embeddings
 from torchtune.modules.loss import SFTLoss
 from torchtune.recipe_interfaces import FTRecipeInterface
-from torchtune.training import (
-    PROFILER_KEY,
-    VALID_BACKENDS_FOR_MEMORY_STATS,
-    DummyProfiler,
-)
+from torchtune.training import PROFILER_KEY, VALID_BACKENDS_FOR_MEMORY_STATS, DummyProfiler
 from torchtune.training.activations import apply_selective_activation_checkpointing
 from torchtune.training.lr_schedulers import get_lr
 from torchtune.training.quantization import convert_to_float8_training
 from tqdm import tqdm
-import debugpy
 
-from src.train.metrics import Metrics
 from src.data.load_data import get_dataloaders
-from src.train.models import merge_model_config
-from src.train.gradients import Gradients, FakeGradients
 from src.train.checkpointer import Checkpointer
+from src.train.gradients import FakeGradients, Gradients
+from src.train.metrics import Metrics
+from src.train.models import merge_model_config
 
 
 class FullFinetuneRecipeDistributed(FTRecipeInterface):
@@ -109,9 +104,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._dtype = training.get_dtype(cfg.dtype, device=self._device)
 
         if self._dtype == torch.float16:
-            raise ValueError(
-                "full fp16 training is not supported with this recipe. Please use bf16 or fp32 instead."
-            )
+            raise ValueError("full fp16 training is not supported with this recipe. Please use bf16 or fp32 instead.")
 
         # ==================== DISTRIBUTED TRAINING SETUP ====================
         # Set up the backend for distributed training (NCCL, GLOO, etc.)
@@ -130,10 +123,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # ==================== LOGGING CONFIGURATION ====================
         self._log_peak_memory_stats = cfg.get("log_peak_memory_stats", False)
         self._logger = utils.get_logger(cfg.log_level)
-        if (
-            self._log_peak_memory_stats
-            and self._device.type not in VALID_BACKENDS_FOR_MEMORY_STATS
-        ):
+        if self._log_peak_memory_stats and self._device.type not in VALID_BACKENDS_FOR_MEMORY_STATS:
             self._logger.info(
                 f"log_peak_memory_stats was set to True; however, training device is not in {VALID_BACKENDS_FOR_MEMORY_STATS}."
                 "Setting log_peak_memory_stats=False."
@@ -147,28 +137,17 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._fp8_recipe_name = cfg.get("fp8_recipe_name", None)
 
         # ==================== ACTIVATION CHECKPOINTING/OFFLOADING ====================
-        self._enable_activation_checkpointing = cfg.get(
-            "enable_activation_checkpointing", False
-        )
-        self._enable_activation_offloading = cfg.get(
-            "enable_activation_offloading", False
-        )
-        self._activation_offloading_use_streams = cfg.get(
-            "activation_offloading_use_streams", True
-        )
+        self._enable_activation_checkpointing = cfg.get("enable_activation_checkpointing", False)
+        self._enable_activation_offloading = cfg.get("enable_activation_offloading", False)
+        self._activation_offloading_use_streams = cfg.get("activation_offloading_use_streams", True)
         if self._enable_activation_offloading:
             if device_type != "cuda":
-                raise RuntimeError(
-                    "enable_activation_offloading should only be True when training on CUDA"
-                )
+                raise RuntimeError("enable_activation_offloading should only be True when training on CUDA")
             if not self._enable_activation_checkpointing:
                 raise RuntimeError(
                     "enable_activation_offloading should only be True when enable_activation_checkpointing is True"
                 )
-        elif (
-            self._enable_activation_checkpointing
-            and cfg.checkpointer.model_type != "LLAMA3_VISION"
-        ):
+        elif self._enable_activation_checkpointing and cfg.checkpointer.model_type != "LLAMA3_VISION":
             utils.log_rank_zero(
                 self._logger,
                 "Hint: enable_activation_checkpointing is True, but enable_activation_offloading isn't. "
@@ -176,9 +155,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             )
 
         # ==================== TRAINING STATE INITIALIZATION ====================
-        self.seed = training.set_seed(
-            seed=cfg.seed, debug_mode=cfg.get("cudnn_deterministic_mode", None)
-        )
+        self.seed = training.set_seed(seed=cfg.seed, debug_mode=cfg.get("cudnn_deterministic_mode", None))
         self.total_epochs = cfg.epochs
         self.max_steps_per_epoch = cfg.max_steps_per_epoch
         self.global_step = 0
@@ -305,11 +282,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # ==================== OPTIMIZER SETUP ====================
         self._setup_optimizer(
             cfg_optimizer=cfg.optimizer,
-            opt_state_dict=(
-                checkpoint_dict[training.OPT_KEY]
-                if training.OPT_KEY in checkpoint_dict
-                else None
-            ),
+            opt_state_dict=(checkpoint_dict[training.OPT_KEY] if training.OPT_KEY in checkpoint_dict else None),
         )
 
         # ==================== LOSS FUNCTION SETUP ====================
@@ -368,15 +341,10 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # gradient_accumulation_steps param. This value is used for logging and tracking
         # training state. The computation should happen after the dataloader has been setup
         self._steps_per_epoch = (
-            (len(self._dataloader) // self._gradient_accumulation_steps)
-            if self._dataloader is not None
-            else 0
+            (len(self._dataloader) // self._gradient_accumulation_steps) if self._dataloader is not None else 0
         )
 
-        if (
-            self.max_steps_per_epoch is not None
-            and self.max_steps_per_epoch < self._steps_per_epoch
-        ):
+        if self.max_steps_per_epoch is not None and self.max_steps_per_epoch < self._steps_per_epoch:
             self._steps_per_epoch = self.max_steps_per_epoch
 
         # Setup lr scheduler
@@ -410,9 +378,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         """
         if cfg_lr_scheduler is None:
             if self._is_rank_zero:
-                self._logger.info(
-                    "No learning rate scheduler configured. Using constant learning rate."
-                )
+                self._logger.info("No learning rate scheduler configured. Using constant learning rate.")
             return None
 
         # Instantiate the learning rate scheduler
@@ -428,9 +394,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         return lr_scheduler
 
-    def _setup_profiler(
-        self, cfg_profiler: Optional[DictConfig] = None
-    ) -> Union[torch.profiler.profile, DummyProfiler]:
+    def _setup_profiler(self, cfg_profiler: Optional[DictConfig] = None) -> Union[torch.profiler.profile, DummyProfiler]:
         """
         Parses the `profiler` section of top-level `cfg` and sets up profiler
         """
@@ -443,17 +407,12 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             cfg_profiler["_component_"] = "torchtune.training.setup_torch_profiler"
         else:
             assert (
-                cfg_profiler.get("_component_")
-                == "torchtune.training.setup_torch_profiler"
-            ), (
-                "Only torch profiler supported currently: component must be `torchtune.training.setup_torch_profiler`"
-            )
+                cfg_profiler.get("_component_") == "torchtune.training.setup_torch_profiler"
+            ), "Only torch profiler supported currently: component must be `torchtune.training.setup_torch_profiler`"
 
         profiler, profiler_cfg = config.instantiate(cfg_profiler)
 
-        utils.log_rank_zero(
-            self._logger, f" Profiler config after instantiation: {profiler_cfg}"
-        )
+        utils.log_rank_zero(self._logger, f" Profiler config after instantiation: {profiler_cfg}")
         if self._is_rank_zero:
             self.profiler_profile_memory = profiler_cfg.get("profile_memory", False)
             if profiler_cfg["enabled"]:
@@ -496,9 +455,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         if self._enable_fp8_training:
             # Requires https://github.com/pytorch/pytorch/pull/148922
             if torch.__version__ < "2.8.0.dev20250318":
-                raise RuntimeError(
-                    "Float8 fine-tuning requires PyTorch 2.8.0.dev20250318 or later."
-                )
+                raise RuntimeError("Float8 fine-tuning requires PyTorch 2.8.0.dev20250318 or later.")
             model = convert_to_float8_training(model, self._fp8_recipe_name)
 
         # We currently have two versions of activation checkpointing in this recipe
@@ -516,9 +473,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         # original activation checkpointing (full) - flip the condition above
         if enable_activation_checkpointing and ac_mode is None:
-            training.set_activation_checkpointing(
-                model, auto_wrap_policy={modules.TransformerSelfAttentionLayer}
-            )
+            training.set_activation_checkpointing(model, auto_wrap_policy={modules.TransformerSelfAttentionLayer})
 
         with training.set_default_dtype(self._dtype), self._device:
             for m in model.modules():
@@ -575,15 +530,11 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 backend=self._compile_backend,
             )
 
-    def _loss_step(
-        self, batch: dict[str, torch.Tensor]
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    def _loss_step(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
         # Make attention mask causal by making it lower triangular.
         attention_mask = batch["attention_mask"]
         seq_len = attention_mask.size(1)
-        causal_mask = torch.tril(
-            torch.ones((seq_len, seq_len), device=attention_mask.device)
-        ).bool()
+        causal_mask = torch.tril(torch.ones((seq_len, seq_len), device=attention_mask.device)).bool()
         attention_mask = attention_mask[:, None, :] & causal_mask
 
         with self.activations_handling_ctx:
@@ -616,9 +567,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             template = single_template_batch.pop("templates", None)[0]
             utils.batch_to_device(single_template_batch, self._device)
             # Calculate the number of unmasked tokens in the current batch
-            current_num_tokens = (
-                single_template_batch["labels"] != self._loss_fn.ignore_index
-            ).sum()
+            current_num_tokens = (single_template_batch["labels"] != self._loss_fn.ignore_index).sum()
             loss, logits = self._loss_step(single_template_batch)
 
             # Loss is normalized by default so we multiply by the number of tokens
@@ -645,9 +594,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._gradients.aggregate_gradients(is_train)
         self._metrics.log_batch_metrics(self.global_step, batch_idx)
 
-    def validate(
-        self, is_test: bool = False, test_on_val_data: bool = True
-    ) -> dict[str, float]:
+    def validate(self, is_test: bool = False, test_on_val_data: bool = True) -> dict[str, float]:
         """
         Run validation loop and return average validation loss.
 
@@ -656,11 +603,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._model.eval()
         self._metrics.setup_validation_metrics(is_test)
 
-        dataloader = (
-            self._test_dataloader
-            if is_test and not test_on_val_data
-            else self._val_dataloader
-        )
+        dataloader = self._test_dataloader if is_test and not test_on_val_data else self._val_dataloader
 
         for batch_idx, template_grouped_batches in tqdm(
             enumerate(dataloader),
@@ -718,9 +661,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                     # Get total number of tokens across all ranks to normalize gradients
                     num_tokens = self._metrics.get_num_tokens()
 
-                    grad_norm = self._gradients.set_gradients(
-                        self._model_module, num_tokens
-                    )
+                    grad_norm = self._gradients.set_gradients(self._model_module, num_tokens)
 
                     self._optimizer.step()
                     self._optimizer.zero_grad(set_to_none=True)
@@ -735,19 +676,14 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                     pbar.set_description(f"{curr_epoch + 1}|{self.global_step}")
 
                     # Log per-step metrics
-                    self._metrics.log_step_metrics(
-                        self.global_step, grad_norm, get_lr(self._optimizer)
-                    )
+                    self._metrics.log_step_metrics(self.global_step, grad_norm, get_lr(self._optimizer))
 
                     # Stop tracking CUDA memory now that active steps are complete
                     if (
                         self._is_rank_zero
                         and curr_epoch == 0
                         and self.profiler_profile_memory
-                        and idx
-                        == self.profiler_wait_steps
-                        + self.profiler_warmup_steps
-                        + self.profiler_active_steps
+                        and idx == self.profiler_wait_steps + self.profiler_warmup_steps + self.profiler_active_steps
                         and self._device.type == "cuda"
                     ):
                         torch.cuda.memory._record_memory_history(enabled=None)
@@ -758,10 +694,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                     self._profiler.step()
 
                     # Run validation after gradient update
-                    if (
-                        self._run_val_every_n_steps is not None
-                        and self.global_step % self._run_val_every_n_steps == 0
-                    ):
+                    if self._run_val_every_n_steps is not None and self.global_step % self._run_val_every_n_steps == 0:
                         pbar.refresh()
                         self._checkpointer.save_checkpoint(
                             self._model_module,
@@ -772,9 +705,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                         )
                         self.validate()
 
-                if (
-                    (idx + 1) // self._gradient_accumulation_steps
-                ) == self.max_steps_per_epoch:
+                if ((idx + 1) // self._gradient_accumulation_steps) == self.max_steps_per_epoch:
                     break
 
             self._checkpointer.save_checkpoint(
@@ -813,7 +744,7 @@ def wait_for_debugger(is_rank_zero: bool):
     if is_rank_zero:
         debugpy.listen(("0.0.0.0", port))
         print(
-            f"Waiting for client to attach on port {port}... NOTE: if using docker, you need to forward the port with -p {port}:{port}."
+            f"Waiting for client to attach on port {port}... NOTE: if using docker, you need to forward the port with -p {port}:{port}."  # noqa: E501
         )
         debugpy.wait_for_client()
 
@@ -828,9 +759,9 @@ def recipe_main(cfg: DictConfig) -> None:
         - Overwritten by arguments from the command-line
         - Model-specific overrides are applied from models.py based on model_name
     """
-    assert cfg.get("model_name") is not None, (
-        "model_name must be specified in the config to merge model-specific configurations."
-    )
+    assert (
+        cfg.get("model_name") is not None
+    ), "model_name must be specified in the config to merge model-specific configurations."
     cfg = merge_model_config(cfg)
 
     config.log_config(recipe_name="GradientBasedFullFinetune", cfg=cfg)

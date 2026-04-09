@@ -1,13 +1,11 @@
+import json
 import os
 from glob import glob
-from omegaconf import DictConfig
-from torchtune.training.checkpointing._checkpoint_client import (
-    CheckpointClient,
-    TrainingProgress,
-)
 from typing import Any
+
 import torch
-import json
+from omegaconf import DictConfig
+from torchtune.training.checkpointing._checkpoint_client import CheckpointClient, TrainingProgress
 
 
 class Checkpointer:
@@ -35,49 +33,42 @@ class Checkpointer:
         """
         # Default case we just load the base model
         if not self._cfg.run_test or self._cfg.test_base_model:
-            self._logger.info(
-                f"Loading base checkpoint. From {self._checkpoint_client._cfg.checkpointer.checkpoint_dir}"
-            )
+            self._logger.info(f"Loading base checkpoint. From {self._checkpoint_client._cfg.checkpointer.checkpoint_dir}")
             return self._checkpoint_client.load_base_checkpoint()
 
         checkpoint_dir = self.find_checkpoint_dir()
         # We need to change 3 directories for testing:
         # - self.current_checkpoint_dir: For loading the model in generation
         # - self._checkpoint_client.checkpoint_dir: For loading the model for teacher-forcing validation
-        # - self._checkpoint_client.output_dir: To prevent errors where the checkpoint- and output dir are the same in the checkpointer
+        # - self._checkpoint_client.output_dir: To prevent errors where the checkpoint- and output dir are the same
         self.current_checkpoint_dir = checkpoint_dir
         self._checkpoint_client._cfg.checkpointer.checkpoint_dir = checkpoint_dir
-        self._checkpoint_client._cfg.checkpointer.output_dir = (
-            self._output_dir + "_test"
-        )
+        self._checkpoint_client._cfg.checkpointer.output_dir = self._output_dir + "_test"
         try:
-            self._logger.info(
-                f"Loading checkpoint from {checkpoint_dir} for testing from {checkpoint_dir}"
-            )
+            self._logger.info(f"Loading checkpoint from {checkpoint_dir} for testing from {checkpoint_dir}")
             return self._checkpoint_client.load_base_checkpoint()
         except Exception as e:
             raise RuntimeError(
-                f"Failed to load checkpoint from {checkpoint_dir}. Make sure the checkpoint directory is correct and contains a valid checkpoint: {e}."
+                f"Failed to load checkpoint from {checkpoint_dir}. Make sure the checkpoint directory is correct"
+                f"and contains a valid checkpoint: {e}."
             ) from e
 
     def find_checkpoint_dir(self) -> str:
         """Finds the checkpoint directory to load from based on the provided configuration."""
         checkpoint_type = self._cfg.checkpoint_type
-        if checkpoint_type not in ["last", "best"] and not checkpoint_type.startswith(
-            "step"
-        ):
+        if checkpoint_type not in ["last", "best"] and not checkpoint_type.startswith("step"):
             raise ValueError(
-                f"Invalid checkpoint type: {checkpoint_type}. Must be one of ['last', 'best', 'step_X'] where X is the global step number."
+                f"Invalid checkpoint type: {checkpoint_type}. Must be one of ['last', 'best', 'step_X']"
+                "where X is the global step number."
             )
 
         # If the checkpoint_type starts with a type we try to load a certain checkpoint
         if checkpoint_type.startswith("step"):
-            if os.path.exists(
-                os.path.join(self._output_dir, checkpoint_type, "config.json")
-            ):
+            if os.path.exists(os.path.join(self._output_dir, checkpoint_type, "config.json")):
                 return os.path.join(self._output_dir, checkpoint_type)
             raise ValueError(
-                f"Checkpoint directory for step checkpoint {checkpoint_type} does not exist: {os.path.join(self._output_dir, checkpoint_type)}"
+                f"Checkpoint directory for step checkpoint {checkpoint_type} does not exist: "
+                f"{os.path.join(self._output_dir, checkpoint_type)}"
             )
 
         checkpoint_dirs = glob(os.path.join(self._output_dir, "step_*"))
@@ -94,15 +85,11 @@ class Checkpointer:
             if os.path.exists(os.path.join(checkpoint_dir, "metrics.json")):
                 with open(os.path.join(checkpoint_dir, "metrics.json"), "r") as f:
                     metrics = json.load(f)
-                checkpoint_performance.append(
-                    (checkpoint_dir, metrics.get("val/acc_mean_across_datasets", 0))
-                )
+                checkpoint_performance.append((checkpoint_dir, metrics.get("val/acc_mean_across_datasets", 0)))
         if os.path.exists(os.path.join(self._output_dir, "config.json")):
             with open(os.path.join(self._output_dir, "metrics.json"), "r") as f:
                 metrics = json.load(f)
-            checkpoint_performance.append(
-                (self._output_dir, metrics.get("val/acc_mean_across_datasets", 0))
-            )
+            checkpoint_performance.append((self._output_dir, metrics.get("val/acc_mean_across_datasets", 0)))
         if checkpoint_performance:
             # We load the checkpoint with the best performance on the validation set
             selected_checkpoint = max(checkpoint_performance, key=lambda x: x[1])[0]
@@ -122,13 +109,14 @@ class Checkpointer:
     ) -> None:
         """
         Saves the current model and optimizer state to a checkpoint. Saves it based on the global step.
+        Note epoch is 0 indexed, meaning the first epoch checkpoint will have epoch=0, but we are saving steps anyway
         """
         self._checkpoint_client.save_checkpoint(
             model=model,
             optimizer=optimizer,
             training_progress=TrainingProgress(
                 seed=self.seed,
-                epochs_run=epoch,  # 0 indexed, meaning the checkpoint after the first epoch will have epoch=0, but we are saving steps anyway
+                epochs_run=epoch,
                 total_epochs=self._cfg.epochs,
                 max_steps_per_epoch=self._cfg.max_steps_per_epoch,
                 dataloader_state_dict=dataloader_state_dict,
@@ -145,7 +133,5 @@ class Checkpointer:
         Saves the current metrics to a checkpoint. This is useful for keeping track of the best checkpoint.
         """
         if self.current_checkpoint_dir != self._base_checkpoint:
-            with open(
-                os.path.join(self.current_checkpoint_dir, "metrics.json"), "w"
-            ) as f:
+            with open(os.path.join(self.current_checkpoint_dir, "metrics.json"), "w") as f:
                 json.dump(log_dict, f)
