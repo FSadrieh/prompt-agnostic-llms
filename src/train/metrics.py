@@ -65,6 +65,7 @@ class Metrics:
                 "pred",
                 "pred_with_st",
                 "label",
+                "em",
             ],
             log_mode="INCREMENTAL",
         )
@@ -157,6 +158,7 @@ class Metrics:
         self._should_calculate_val_metrics = True
         self._is_test = is_test
         self._acc_per_template = {}
+        self._rougeL_per_template = {}
         self._sample_table_data = {}
 
     def _log_validation_single_batch(
@@ -201,9 +203,15 @@ class Metrics:
         squad_pred = [{"id": str(i), "prediction_text": text} for i, text in enumerate(pred_text)]
 
         self._squad.update(preds=squad_pred, target=squad_label)
+        self._single_batch_metrics["em"][template_name] = sum(
+            pred_text[i].lower() == label_text[i].lower() for i in range(len(label_text))
+        ) / len(label_text)
         for i, pred in enumerate(pred_text):
             self._bleu.update(preds=[pred], target=[[label_text[i]]])
         self._rouge.update(preds=pred_text, target=label_text)
+        self._rougeL_per_template.setdefault(template_name, ROUGEScore(dist_sync_on_step=True).to(self._device)).update(
+            preds=pred_text, target=label_text
+        )
 
         if batch_idx == 0 and self._is_rank_zero:
             self._sample_table_data[template_name] = populate_sample_table(
@@ -215,11 +223,6 @@ class Metrics:
                 pred_text[: self._samples_in_sample_table],
                 label_text[: self._samples_in_sample_table],
             )
-
-        # Get EM for this batch
-        self._single_batch_metrics["em"][template_name] = sum(
-            pred_text[i] == label_text[i] for i in range(len(label_text))
-        ) / len(label_text)
 
     def _log_validation_batch(
         self,
@@ -279,38 +282,27 @@ class Metrics:
         log_dict.update(normalized_metrics_per_template)
         log_dict.update(metrics_per_dataset)
         # The accuracy per template is calculated differently as we use the torchmetrics accumulators directly
-        # self.acc_per_template has all templates over all datasets. Therefore we also save the acc_per_dataset
-        # by looking at only the templates of one dataset
-        acc_per_dataset = {}
+        # self.acc_per_template has all templates over all datasets.
         for template, accuracy_metric in self._acc_per_template.items():
-            acc = accuracy_metric.compute().item()
-            log_dict[f"per_template/{prefix}_acc_{template}"] = acc
+            log_dict[f"per_template/{prefix}_acc_{template}"] = accuracy_metric.compute().item()
+
+        rougeL_per_dataset = {}
+        for template, rougeL_metric in self._rougeL_per_template.items():
+            rougeL = rougeL_metric.compute()["rougeL_fmeasure"].item()
             dataset_name, template_name = template.split(";")
-            acc_per_dataset.setdefault(dataset_name, {})[template_name] = acc
+            rougeL_per_dataset.setdefault(dataset_name, [])[template_name] = rougeL
+            log_dict[f"per_template/{prefix}_rougeL_{template}"] = rougeL
 
-        # Main metrics:
-        # - Average accuracy over all templates in one dataset: This doesnt need to be the same as accuracy computed
-        #       from the overall acc metric as that one is token weighted and this one is template weighted
-        # - Variance of that accuracy
-        # - Max accuracy difference between templates in the same dataset to get a sense of worst case performance
-        #       drop across templates in the same dataset
-        dataset_accs = []
-        dataset_acc_variances = []
-        max_acc_diffs = []
-        for dataset_name, accs in acc_per_dataset.items():
-            dataset_acc = sum(accs.values()) / len(accs)
-            dataset_acc_variance = sum((acc - dataset_acc) ** 2 for acc in accs.values()) / len(accs)
-            max_acc_diff = max(accs.values()) - min(accs.values())
-            log_dict[f"per_dataset/{prefix}_acc_{dataset_name}"] = dataset_acc
-            log_dict[f"per_dataset/{prefix}_acc_variance_{dataset_name}"] = dataset_acc_variance
-            log_dict[f"per_dataset/{prefix}_acc_max_diff_{dataset_name}"] = max_acc_diff
-            dataset_accs.append(dataset_acc)
-            dataset_acc_variances.append(dataset_acc_variance)
-            max_acc_diffs.append(max_acc_diff)
+        em_per_dataset = {}
+        per_template_em_prefix = f"per_template/{prefix}_em_"
+        for metric_name, em in normalized_metrics_per_template.items():
+            if not metric_name.startswith(per_template_em_prefix):
+                continue
+            dataset_name, template_name = metric_name[len(per_template_em_prefix) :].split(";")
+            em_per_dataset.setdefault(dataset_name, {})[template_name] = em
 
-        log_dict[f"{prefix}/acc_mean_across_datasets"] = sum(dataset_accs) / len(dataset_accs)
-        log_dict[f"{prefix}/acc_variance_mean_across_datasets"] = sum(dataset_acc_variances) / len(dataset_acc_variances)
-        log_dict[f"{prefix}/acc_max_diff_mean_across_datasets"] = sum(max_acc_diffs) / len(max_acc_diffs)
+        self._log_per_dataset_metrics(prefix, em_per_dataset, "em")
+        self._log_per_dataset_metrics(prefix, rougeL_per_dataset, "rougeL")
 
         if self._is_rank_zero:
             self._metric_logger.log_dict(
@@ -325,6 +317,43 @@ class Metrics:
 
         if self._is_rank_zero:
             self._checkpointer.save_checkpoint_metrics(log_dict)
+        return log_dict
+
+    def _log_per_dataset_metrics(
+        self, prefix: str, metric_per_dataset: dict[str, dict[str, float]], metric_name: str
+    ) -> dict[str, torch.Tensor]:
+        """Main metrics:
+        - Average em over all templates in one dataset: This doesnt need to be the same as em computed
+              from the overall acc metric as that one is token weighted and this one is template weighted
+        - Standard deviation of that em
+        - Max em difference between templates in the same dataset to get a sense of worst case performance
+              drop across templates in the same dataset"""
+        log_dict = {}
+        dataset_metrics = []
+        dataset_metric_stds = []
+        max_metric_diffs = []
+        worst_metric_template = []
+        for dataset_name, metrics in metric_per_dataset.items():
+            dataset_metric = sum(metrics.values()) / len(metrics)
+            dataset_metric_variance = sum((metric - dataset_metric) ** 2 for metric in metrics.values()) / len(metrics)
+            dataset_metric_std = dataset_metric_variance**0.5
+            max_metric_diff = max(metrics.values()) - min(metrics.values())
+            min_performance = min(metrics.values())
+            log_dict[f"per_dataset/{prefix}_{metric_name}_{dataset_name}"] = dataset_metric
+            log_dict[f"per_dataset/{prefix}_{metric_name}_std_{dataset_name}"] = dataset_metric_std
+            log_dict[f"per_dataset/{prefix}_{metric_name}_max_diff_{dataset_name}"] = max_metric_diff
+            log_dict[f"per_dataset/{prefix}_{metric_name}_worst_template_{dataset_name}"] = min_performance
+            dataset_metrics.append(dataset_metric)
+            dataset_metric_stds.append(dataset_metric_std)
+            max_metric_diffs.append(max_metric_diff)
+            worst_metric_template.append(min_performance)
+
+        log_dict[f"{prefix}/{metric_name}_mean_across_datasets"] = sum(dataset_metrics) / len(dataset_metrics)
+        log_dict[f"{prefix}/{metric_name}_std_mean_across_datasets"] = sum(dataset_metric_stds) / len(dataset_metric_stds)
+        log_dict[f"{prefix}/{metric_name}_max_diff_mean_across_datasets"] = sum(max_metric_diffs) / len(max_metric_diffs)
+        log_dict[f"{prefix}/{metric_name}_worst_template_mean_across_datasets"] = sum(worst_metric_template) / len(
+            worst_metric_template
+        )
         return log_dict
 
     # GRADIENT METRICS

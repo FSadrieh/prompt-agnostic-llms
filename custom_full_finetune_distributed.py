@@ -589,7 +589,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 current_loss,
                 current_num_tokens,
             )
-
             self._gradients.get_gradients(self._model_module)
             # We remove the gradients from the model to avoid accumulation across templates
             # We will reapply them later

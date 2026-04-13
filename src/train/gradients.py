@@ -205,7 +205,7 @@ class Gradients:
             ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
                 parameters = grads_per_template.shape[1]
                 # Keep top k elements instead of bottom k elements
-                k = parameters - int(parameters * (1 - self._drop_grads_pct))
+                k = parameters * self._drop_grads_pct
 
                 # Find the k-th smallest element by magnitude for each row
                 kth_values, _ = grads_per_template.abs().kthvalue(k, dim=1, keepdim=True)

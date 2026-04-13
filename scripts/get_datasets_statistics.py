@@ -2,7 +2,7 @@ import json
 import math
 import os
 import sys
-from typing import Any
+from typing import Any, Optional
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -18,12 +18,42 @@ from src.data.utils import get_individual_dataset_paths, read_properties
 from src.train.models import merge_model_config
 
 
-def collect_dataset_stats(cfg: DictConfig, split: str) -> list[dict[str, Any]]:
-    batch_sizes = {
-        "train": cfg.train_batch_size,
-        "validation": cfg.batch_size_val,
-        "test": cfg.batch_size_test,
+def get_batch_sizes(cfg: DictConfig) -> dict[str, int]:
+    return {
+        "train": int(cfg.train_batch_size),
+        "validation": int(cfg.batch_size_val),
+        "test": int(cfg.batch_size_test),
     }
+
+
+def get_split_limit_batches(cfg: DictConfig, split_index: int, split: str) -> Optional[int]:
+    limits = cfg.get("limit_batches_per_dataset_split")
+    if limits is None:
+        return None
+
+    try:
+        raw_limit = limits[split_index]
+    except (IndexError, TypeError):
+        logger.warning(f"No limit_batches_per_dataset_split value configured for split {split}.")
+        return None
+
+    if raw_limit is None:
+        return None
+
+    try:
+        limit = int(raw_limit)
+    except (TypeError, ValueError):
+        logger.warning(f"Invalid limit_batches_per_dataset_split value {raw_limit} for split {split}.")
+        return None
+
+    if limit <= 0:
+        return None
+
+    return limit
+
+
+def collect_dataset_stats(cfg: DictConfig, split: str) -> list[dict[str, Any]]:
+    batch_sizes = get_batch_sizes(cfg)
     tokenizer_name = cfg.tokenizer._component_.split(".")[-1]
     data_location = os.path.join(cfg.project_dir, "data")
 
@@ -44,7 +74,8 @@ def collect_dataset_stats(cfg: DictConfig, split: str) -> list[dict[str, Any]]:
             properties = read_properties(properties_path["properties"])
         except FileNotFoundError:
             logger.warning(
-                f"No properties file found for dataset {hf_dataset_id} with subset {subset} and split {hf_split}. Skipping."
+                f"No properties file found for dataset {hf_dataset_id} with subset"
+                f" {subset} and split {hf_split} at {properties_path['properties']}. Skipping."
             )
             continue
 
@@ -119,6 +150,7 @@ def plot_histogram_exponential_bins(
     xlabel: str,
     output_path: str,
     bins_per_power_of_two: int = 3,
+    limit_value: Optional[int] = None,
 ) -> None:
     if not values:
         logger.warning(f"No values available for '{title}'. Skipping plot.")
@@ -144,6 +176,15 @@ def plot_histogram_exponential_bins(
 
     plt.figure(figsize=(10, 6))
     plt.hist(positive_values, bins=bin_edges, edgecolor="black")
+    if limit_value is not None and limit_value > 0:
+        plt.axvline(
+            limit_value,
+            color="red",
+            linestyle="-",
+            linewidth=2,
+            label=f"Limit: {limit_value}",
+        )
+        plt.legend()
     plt.xscale("log", base=2)
     axis = plt.gca().xaxis
     axis.set_major_formatter(mticker.FuncFormatter(lambda value, _: f"{int(value):,}" if value >= 1 else f"{value:g}"))
@@ -157,9 +198,13 @@ def plot_histogram_exponential_bins(
 
 def find_notable_datasets(cfg: DictConfig) -> None:
     all_records: list[dict[str, Any]] = []
+    split_records_map: dict[str, list[dict[str, Any]]] = {}
+    batch_sizes = get_batch_sizes(cfg)
 
     for split in cfg.splits:
-        all_records.extend(collect_dataset_stats(cfg, split))
+        split_records = collect_dataset_stats(cfg, split)
+        split_records_map[split] = split_records
+        all_records.extend(split_records)
 
     num_templates_all = [int(record["num_templates"]) for record in all_records]
     num_majority_templates_all = [int(record["num_majority_templates"]) for record in all_records]
@@ -192,6 +237,24 @@ def find_notable_datasets(cfg: DictConfig) -> None:
         num_samples_hist_path,
     )
 
+    num_batches_hist_paths: dict[str, str] = {}
+    for split_index, split in enumerate(cfg.splits):
+        split_records = split_records_map.get(split, [])
+        num_batches_split = [int(record["num_batches"]) for record in split_records]
+        split_batch_size = batch_sizes[split]
+        split_limit = get_split_limit_batches(cfg, split_index, split)
+
+        split_hist_path = os.path.join(output_dir, f"hist_num_batches_{split}.png")
+        num_batches_hist_paths[split] = split_hist_path
+
+        plot_histogram_exponential_bins(
+            num_batches_split,
+            f"Histogram of num_batches for {split} split (batch_size={split_batch_size}, exponential bins)",
+            "num_batches",
+            split_hist_path,
+            limit_value=split_limit,
+        )
+
     summary = {
         "num_datasets_with_num_templates": len(num_templates_all),
         "num_datasets_with_num_samples": len(num_samples_all),
@@ -201,8 +264,8 @@ def find_notable_datasets(cfg: DictConfig) -> None:
             **get_top_bottom_datasets(all_records, "num_templates", k=3),
         },
         "num_majority_templates": {
-            "min": min(num_majority_templates_all) if num_majority_templates_all else None,
-            "max": max(num_majority_templates_all) if num_majority_templates_all else None,
+            "min": (min(num_majority_templates_all) if num_majority_templates_all else None),
+            "max": (max(num_majority_templates_all) if num_majority_templates_all else None),
             **get_top_bottom_datasets(all_records, "num_majority_templates", k=3),
         },
         "num_samples": {
@@ -218,6 +281,8 @@ def find_notable_datasets(cfg: DictConfig) -> None:
     logger.info(f"Saved num_templates histogram to {num_templates_hist_path}")
     logger.info(f"Saved num_majority_templates histogram to {num_majority_templates_hist_path}")
     logger.info(f"Saved num_samples histogram to {num_samples_hist_path}")
+    for split, split_hist_path in num_batches_hist_paths.items():
+        logger.info(f"Saved num_batches histogram for {split} split to {split_hist_path}")
     logger.info(f"Saved histogram summary to {summary_path}")
 
 
