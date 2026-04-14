@@ -76,7 +76,7 @@ def populate_sample_table(
     prompts: torch.Tensor,
     pred_texts: list[str],
     label_texts: list[str],
-) -> list[tuple[int, str, str, str, str, str]]:
+) -> list[tuple[int, str, str, str, str, str, int]]:
     """
     Generates the data for the sample table. We return a list of table rows.
     """
@@ -94,8 +94,9 @@ def populate_sample_table(
         )
         for prediction in predictions
     ]
+    em_scores = [int(pred.lower() == label.lower()) for pred, label in zip(pred_texts, label_texts)]
 
     return [
-        (global_step, template_name, prompt, pred, pred_with_st, label)
-        for prompt, pred, pred_with_st, label in zip(prompt_texts, pred_texts, pred_text_with_st, label_texts)
+        (global_step, template_name, prompt, pred, pred_with_st, label, em)
+        for prompt, pred, pred_with_st, label, em in zip(prompt_texts, pred_texts, pred_text_with_st, label_texts, em_scores)
     ]

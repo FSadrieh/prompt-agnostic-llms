@@ -122,10 +122,15 @@ def write_properties(
             )
         with open(properties_path, "r") as f:
             properties = json.load(f)
-        properties.setdefault("batched", {})
     else:
         properties = {}
 
+    properties.setdefault("batched", {})
+
+    # Since update is shallow we need to update batched separately
+    if "batched" in payload:
+        properties["batched"].update(payload["batched"])
+        del payload["batched"]
     properties.update(payload)
     with open(properties_path, "w") as f:
         json.dump(properties, f, indent=2)

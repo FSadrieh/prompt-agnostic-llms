@@ -257,7 +257,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         self._compile_model = compile_bool
         self._compile_loss = compile_bool
-        self._compile_optimizer_step = compile_bool
+        self._compile_optimizer_step = False  # TODO: Currently we do not compile the optimizer as it breaks the scheduler
         self._compile_scale_grads = compile_bool
         if isinstance(compile, DictConfig):
             self._compile_model = compile.get("model", True)
@@ -589,7 +589,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 current_loss,
                 current_num_tokens,
             )
-
             self._gradients.get_gradients(self._model_module)
             # We remove the gradients from the model to avoid accumulation across templates
             # We will reapply them later
