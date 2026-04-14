@@ -1,4 +1,5 @@
 import time
+from collections import deque
 
 import torch
 from torchmetrics import Accuracy
@@ -55,6 +56,7 @@ class Metrics:
         self._gradient_metrics = {}
         self._running_metrics = {}
         self._running_metrics_per_template = {}
+        self._loss_window = deque(maxlen=50)
 
         # Generator args
         self._generator = Generator(**generator_args)
@@ -120,15 +122,19 @@ class Metrics:
         self._running_metrics = {}
         self._initialize_single_batch_metrics()
         self._t0 = time.perf_counter()
+        self._loss_window.clear()
 
     def log_step_metrics(self, global_step: int, grad_norm: float | None, lr: float) -> None:
         # We collect the metrics to rank 0 and log from there
         total_metrics = calculate_total_metrics(self._running_metrics)
+        current_loss = float(total_metrics["loss"].item())
+        self._loss_window.append(current_loss)
 
         if self._is_rank_zero:
             time_per_step = time.perf_counter() - self._t0
             log_dict = {
                 "train/loss": total_metrics["loss"],
+                "train/loss_ma50": sum(self._loss_window) / len(self._loss_window),
                 "lr": lr,
                 "tokens_per_second_per_gpu": (total_metrics["num_tokens"]) / (time_per_step * self._world_size),
             }

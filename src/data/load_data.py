@@ -15,7 +15,7 @@ def get_dataloaders(
     test_on_val_data: bool,
     world_size: int,
     rank: int,
-    template_idx: int,
+    template_idx: int | None,
 ) -> dict[str, StatefulDataLoader | None]:
     """Function to get the dataloaders for training, validation and testing.
 
@@ -78,7 +78,7 @@ def _get_dataset(dataset_args: dict) -> None:
         raise OSError("Could not load processed dataset! Make sure to prepare it.") from exc
 
 
-def _get_collator(batch_size_per_gpu: int, rank: int, template_idx: int, is_train: bool):
+def _get_collator(batch_size_per_gpu: int, rank: int, template_idx: int | None, is_train: bool):
     def _collate_single_template_batch(
         batch: dict[str, list[list[int | str]]],
     ) -> dict[str, torch.Tensor | list[str]]:
@@ -106,7 +106,8 @@ def _get_collator(batch_size_per_gpu: int, rank: int, template_idx: int, is_trai
         examples: tuple[dict[str, list[dict[str, list[list[int | str]]]]]],
     ) -> list[dict[str, torch.Tensor | str]]:
         """Collate function for single template batches data mode. Returns a single batch for the specified template index."""
-        idx = min(template_idx, len(examples[0]["batches"]) - 1)
+        # Ensure template_idx is within dataset bounds. If we have dataset with less templates we will take the last template.
+        idx = max(min(template_idx, len(examples[0]["batches"]) - 1), 0)
         return [_collate_single_template_batch(examples[0]["batches"][idx])]
 
     if template_idx is not None and is_train:
