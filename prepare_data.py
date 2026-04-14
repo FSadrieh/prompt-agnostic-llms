@@ -46,6 +46,7 @@ class DataPreparer:
         self.batch_sizes = {
             "train": cfg.train_batch_size,
             "validation": cfg.batch_size_val,
+            "overlapping_val": cfg.batch_size_val,
             "test": cfg.batch_size_test,
         }
         self.limit_batches_per_dataset_split = {

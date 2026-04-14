@@ -14,6 +14,7 @@ debug: False
 splits:
   - train
   - validation
+  - overlapping_val
   - test
 
 train_batch_size: 16
@@ -27,7 +28,7 @@ only_get_status: False # Gives the status of the preprocessing without launching
 
 
 ### Merged dataset config
-dataset_name: full
+dataset_name: full_limited
 
 individual_dataset_list: all # Name of a dictionary in src/data/dataset_definition.py that specifies which dataset to merge
 
@@ -36,6 +37,7 @@ individual_dataset_list: all # Name of a dictionary in src/data/dataset_definiti
 limit_batches_per_dataset_split: # Set to a positive integer to limit the number of batches per dataset. Only applied after shuffling.
   - 700 # train
   - 64 # validation
+  - 64 # overlapping_val
   - 64 # test
 
 # Template mode for data preprocessing

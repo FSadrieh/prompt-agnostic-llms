@@ -155,7 +155,7 @@ class Metrics:
 
     # VALIDATION METRICS
 
-    def setup_validation_metrics(self, is_test: bool):
+    def setup_validation_metrics(self, val_mode: str):
         for m in (self._acc, self._bleu, self._squad, self._rouge, self._ppl):
             m.reset()
         self._generator.setup_model(self._checkpointer.current_checkpoint_dir)
@@ -163,7 +163,7 @@ class Metrics:
         self._initialize_single_batch_metrics()
         self._running_metrics_per_template = {}
         self._should_calculate_val_metrics = True
-        self._is_test = is_test
+        self._val_mode = val_mode
         self._acc_per_template = {}
         self._rougeL_per_template = {}
         self._sample_table_data = {}
@@ -272,48 +272,47 @@ class Metrics:
         metrics = calculate_total_metrics(self._running_metrics)
         squad_metrics = self._squad.compute()
         # Validation metrics
-        prefix = "test" if self._is_test else "val"
         log_dict = {
-            f"{prefix}/accuracy": self._acc.compute().item(),
-            f"{prefix}/ppl": self._ppl.compute().item(),
+            f"{self._val_mode}/accuracy": self._acc.compute().item(),
+            f"{self._val_mode}/ppl": self._ppl.compute().item(),
             # Generation metrics
-            f"{prefix}/exact_match": squad_metrics["exact_match"].item(),
-            f"{prefix}/f1": squad_metrics["f1"].item(),
-            f"{prefix}/bleu": self._bleu.compute().item(),
-            f"{prefix}/rougeL": self._rouge.compute()["rougeL_fmeasure"].item(),
+            f"{self._val_mode}/exact_match": squad_metrics["exact_match"].item(),
+            f"{self._val_mode}/f1": squad_metrics["f1"].item(),
+            f"{self._val_mode}/bleu": self._bleu.compute().item(),
+            f"{self._val_mode}/rougeL": self._rouge.compute()["rougeL_fmeasure"].item(),
         }
         for key, value in metrics.items():
             if key not in ["num_tokens"]:
-                log_dict[f"{prefix}/{key}"] = value.item()
+                log_dict[f"{self._val_mode}/{key}"] = value.item()
 
         # Normalize and log template metrics
         normalized_metrics_per_template, metrics_per_dataset = normalize_per_template_metrics(
-            self._running_metrics_per_template, prefix
+            self._running_metrics_per_template, self._val_mode
         )
         log_dict.update(normalized_metrics_per_template)
         log_dict.update(metrics_per_dataset)
         # The accuracy per template is calculated differently as we use the torchmetrics accumulators directly
         # self.acc_per_template has all templates over all datasets.
         for template, accuracy_metric in self._acc_per_template.items():
-            log_dict[f"per_template/{prefix}_acc_{template}"] = accuracy_metric.compute().item()
+            log_dict[f"per_template/{self._val_mode}_acc_{template}"] = accuracy_metric.compute().item()
 
         rougeL_per_dataset = {}
         for template, rougeL_metric in self._rougeL_per_template.items():
             rougeL = rougeL_metric.compute()["rougeL_fmeasure"].item()
             dataset_name, template_name = template.split(";")
             rougeL_per_dataset.setdefault(dataset_name, {})[template_name] = rougeL
-            log_dict[f"per_template/{prefix}_rougeL_{template}"] = rougeL
+            log_dict[f"per_template/{self._val_mode}_rougeL_{template}"] = rougeL
 
         em_per_dataset = {}
-        per_template_em_prefix = f"per_template/{prefix}_em_"
+        per_template_em_prefix = f"per_template/{self._val_mode}_em_"
         for metric_name, em in normalized_metrics_per_template.items():
             if not metric_name.startswith(per_template_em_prefix):
                 continue
             dataset_name, template_name = metric_name[len(per_template_em_prefix) :].split(";")
             em_per_dataset.setdefault(dataset_name, {})[template_name] = em
 
-        log_dict.update(self._log_per_dataset_metrics(prefix, em_per_dataset, "em"))
-        log_dict.update(self._log_per_dataset_metrics(prefix, rougeL_per_dataset, "rougeL"))
+        log_dict.update(self._log_per_dataset_metrics(em_per_dataset, "em"))
+        log_dict.update(self._log_per_dataset_metrics(rougeL_per_dataset, "rougeL"))
 
         if self._is_rank_zero:
             self._metric_logger.log_dict(
@@ -330,9 +329,7 @@ class Metrics:
             self._checkpointer.save_checkpoint_metrics(log_dict)
         return log_dict
 
-    def _log_per_dataset_metrics(
-        self, prefix: str, metric_per_dataset: dict[str, dict[str, float]], metric_name: str
-    ) -> dict[str, float]:
+    def _log_per_dataset_metrics(self, metric_per_dataset: dict[str, dict[str, float]], metric_name: str) -> dict[str, float]:
         """Main metrics:
         - Average metric over all templates in one dataset: This doesnt need to be the same as metric computed
               from the overall acc metric as that one is token weighted and this one is template weighted
@@ -351,19 +348,23 @@ class Metrics:
             dataset_metric_std = dataset_metric_variance**0.5
             max_metric_diff = max(metrics.values()) - min(metrics.values())
             min_performance = min(metrics.values())
-            log_dict[f"per_dataset/{prefix}_{metric_name}_{dataset_name}"] = dataset_metric
-            log_dict[f"per_dataset/{prefix}_{metric_name}_std_{dataset_name}"] = dataset_metric_std
-            log_dict[f"per_dataset/{prefix}_{metric_name}_max_diff_{dataset_name}"] = max_metric_diff
-            log_dict[f"per_dataset/{prefix}_{metric_name}_worst_template_{dataset_name}"] = min_performance
+            log_dict[f"per_dataset/{self._val_mode}_{metric_name}_{dataset_name}"] = dataset_metric
+            log_dict[f"per_dataset/{self._val_mode}_{metric_name}_std_{dataset_name}"] = dataset_metric_std
+            log_dict[f"per_dataset/{self._val_mode}_{metric_name}_max_diff_{dataset_name}"] = max_metric_diff
+            log_dict[f"per_dataset/{self._val_mode}_{metric_name}_worst_template_{dataset_name}"] = min_performance
             dataset_metrics.append(dataset_metric)
             dataset_metric_stds.append(dataset_metric_std)
             max_metric_diffs.append(max_metric_diff)
             worst_metric_per_template.append(min_performance)
 
-        log_dict[f"{prefix}/{metric_name}_mean_across_datasets"] = sum(dataset_metrics) / len(dataset_metrics)
-        log_dict[f"{prefix}/{metric_name}_std_mean_across_datasets"] = sum(dataset_metric_stds) / len(dataset_metric_stds)
-        log_dict[f"{prefix}/{metric_name}_max_diff_mean_across_datasets"] = sum(max_metric_diffs) / len(max_metric_diffs)
-        log_dict[f"{prefix}/{metric_name}_worst_template_mean_across_datasets"] = sum(worst_metric_per_template) / len(
+        log_dict[f"{self._val_mode}/{metric_name}_mean_across_datasets"] = sum(dataset_metrics) / len(dataset_metrics)
+        log_dict[f"{self._val_mode}/{metric_name}_std_mean_across_datasets"] = sum(dataset_metric_stds) / len(
+            dataset_metric_stds
+        )
+        log_dict[f"{self._val_mode}/{metric_name}_max_diff_mean_across_datasets"] = sum(max_metric_diffs) / len(
+            max_metric_diffs
+        )
+        log_dict[f"{self._val_mode}/{metric_name}_worst_template_mean_across_datasets"] = sum(worst_metric_per_template) / len(
             worst_metric_per_template
         )
         return log_dict
@@ -471,7 +472,7 @@ def calculate_total_metrics(
 
 
 def normalize_per_template_metrics(
-    running_single_batch_metrics: dict[str, dict[str, torch.Tensor]], prefix: str
+    running_single_batch_metrics: dict[str, dict[str, torch.Tensor]], val_mode: str
 ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
     """
     Reduce the per template metrics to rank 0. Then normalize by total number of tokens.
@@ -480,7 +481,6 @@ def normalize_per_template_metrics(
 
     Args:
         running_single_batch_metrics: dict[str, dict[str, torch.Tensor]]: Running metrics per template.
-        prefix: str: Prefix to be used in the normalized metric keys.
     Returns:
         normalized_single_batch_metrics: dict[str, torch.Tensor]: Normalized metrics per template.
         metrics_per_dataset: dict[str, torch.Tensor]: Average normalized metrics per dataset.
@@ -492,9 +492,9 @@ def normalize_per_template_metrics(
         metric_value: torch.Tensor = running_single_batch_metrics[metric_key][template]
         torch.distributed.reduce(metric_value, dst=0)
         normalized_metric = (metric_value / num_tokens).item() if num_tokens > 0 else float("inf")
-        normalized_single_batch_metrics[f"per_template/{prefix}_{metric_key}_{template}"] = normalized_metric
+        normalized_single_batch_metrics[f"per_template/{val_mode}_{metric_key}_{template}"] = normalized_metric
         dataset_name = template.split(";")[0]
-        metrics_per_dataset.setdefault(f"per_dataset/{prefix}_{metric_key}_{dataset_name}", []).append(normalized_metric)
+        metrics_per_dataset.setdefault(f"per_dataset/{val_mode}_{metric_key}_{dataset_name}", []).append(normalized_metric)
 
     for template, num_tokens in running_single_batch_metrics["num_tokens"].items():
         torch.distributed.reduce(num_tokens, dst=0)

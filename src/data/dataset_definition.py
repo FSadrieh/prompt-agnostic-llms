@@ -167,7 +167,7 @@ DATASETS = {
             ("yelp_review_full", None, "train", False),
             ("zest", None, "train", True),
         ],
-        "overlapping_validation": [
+        "overlapping_val": [
             ("Zaid/coqa_expanded", None, "validation", True),
             ("Zaid/quac_expanded", None, "validation", True),
             ("adversarial_qa", "adversarialQA", "validation", False),

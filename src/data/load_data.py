@@ -16,6 +16,7 @@ def get_dataloaders(
     world_size: int,
     rank: int,
     template_idx: int | None,
+    overlapping_val: bool,
 ) -> dict[str, StatefulDataLoader | None]:
     """Function to get the dataloaders for training, validation and testing.
 
@@ -26,6 +27,7 @@ def get_dataloaders(
         run_test (bool): Whether to only load the test dataloader.
         batch_sizes (dict[str, int]): Batch sizes for train, validation and test.
         test_on_val_data (bool): Whether to use validation data for testing.
+        overlapping_val (bool): Whether to use overlapping validation data for validation.
     Returns:
         dict[str, StatefulDataLoader | None]: Dictionary containing the train, validation and test dataloaders.
 
@@ -40,10 +42,12 @@ def get_dataloaders(
 
     if not run_test:
         splits = ["train", "validation"]
+        if overlapping_val:
+            splits.append("overlapping_val")
     else:
         splits = ["validation"] if test_on_val_data else ["test"]
 
-    dataloaders = {"train": None, "validation": None, "test": None}
+    dataloaders = {"train": None, "validation": None, "overlapping_val": None, "test": None}
 
     for split in splits:
         assert (

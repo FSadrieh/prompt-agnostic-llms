@@ -198,6 +198,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._eval_batches = cfg.get("eval_batches", 0)
         self._run_test = cfg.get("run_test", False)
         self.test_on_val_data = cfg.test_on_val_data
+        self._overlapping_val = cfg.overlapping_val
 
         generator_args = {
             "do_sample": cfg.generation.get("do_sample", False),
@@ -311,7 +312,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             "test": cfg.get("batch_size_test", cfg.batch_size),
         }
 
-        self._dataloader, self._val_dataloader, self._test_dataloader = get_dataloaders(
+        self._dataloader, self._val_dataloader, self._overlapping_val_dataloader, self._test_dataloader = get_dataloaders(
             self._data_location,
             self._dataset_name,
             tokenizer_name,
@@ -321,6 +322,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self.world_size,
             self.rank,
             cfg.template_idx,
+            self._overlapping_val,
         ).values()
 
         # ==================== Setup Helper classes ====================
@@ -381,7 +383,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         Returns:
             lr_scheduler (Optional[Optimizer]): The learning rate scheduler.
         """
-        if cfg_lr_scheduler is None:
+        if cfg_lr_scheduler is None or cfg_lr_scheduler._component_ is None:
             if self._is_rank_zero:
                 self._logger.info("No learning rate scheduler configured. Using constant learning rate.")
             return None
@@ -598,21 +600,26 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._gradients.aggregate_gradients(is_train)
         self._metrics.log_batch_metrics(self.global_step, batch_idx)
 
-    def validate(self, is_test: bool = False, test_on_val_data: bool = True) -> dict[str, float]:
+    def validate(self, val_mode: str, test_on_val_data: bool = True) -> dict[str, float]:
         """
         Run validation loop and return average validation loss.
 
         The validation loop includes teacher forcing loss and gradient computation; and generation.
         """
         self._model.eval()
-        self._metrics.setup_validation_metrics(is_test)
+        self._metrics.setup_validation_metrics(val_mode)
 
-        dataloader = self._test_dataloader if is_test and not test_on_val_data else self._val_dataloader
+        if val_mode == "test" and not test_on_val_data:
+            dataloader = self._test_dataloader
+        elif val_mode == "overlapping_val":
+            dataloader = self._overlapping_val_dataloader
+        else:
+            dataloader = self._val_dataloader
 
         for batch_idx, template_grouped_batches in tqdm(
             enumerate(dataloader),
             disable=not self._is_rank_zero,
-            desc="Validating" if not is_test else "Testing",
+            desc=f"Running validation with {val_mode}",
             total=self._eval_batches if self._eval_batches > 0 else len(dataloader),
         ):
             if batch_idx >= self._eval_batches and self._eval_batches > 0:
@@ -636,13 +643,15 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._profiler.start()
 
         if self._run_test:
-            self.validate(is_test=True, test_on_val_data=self.test_on_val_data)
+            self.validate("test", test_on_val_data=self.test_on_val_data)
             self._profiler.stop()
             return
 
         # Validate before training starts
         if self._run_val_every_n_steps is not None:
-            self.validate()
+            self.validate("val")
+            if self._run_overlapping_val:
+                self.validate("overlapping_val")
 
         self._metrics.setup_training_metrics()
 
@@ -707,7 +716,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                             curr_epoch,
                             self.global_step,
                         )
-                        self.validate()
+                        self.validate("val")
+                        if self._run_overlapping_val:
+                            self.validate("overlapping_val")
 
                 if ((idx + 1) // self._gradient_accumulation_steps) == self.max_steps_per_epoch:
                     break
