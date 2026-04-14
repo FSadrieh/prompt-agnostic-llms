@@ -257,7 +257,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         self._compile_model = compile_bool
         self._compile_loss = compile_bool
-        self._compile_optimizer_step = False
+        self._compile_optimizer_step = False  # TODO: Currently we do not compile the optimizer as it breaks the scheduler
         self._compile_scale_grads = compile_bool
         if isinstance(compile, DictConfig):
             self._compile_model = compile.get("model", True)

@@ -181,7 +181,9 @@ class Metrics:
             preds=predictions[mask],
             target=labels.view(-1)[mask],
         )
-        self._acc_per_template.setdefault(template, self._initialize_acc()).update(
+        if template not in self._acc_per_template:
+            self._acc_per_template[template] = self._initialize_acc()
+        self._acc_per_template[template].update(
             preds=predictions[mask],
             target=labels.view(-1)[mask],
         )
@@ -209,9 +211,9 @@ class Metrics:
         for i, pred in enumerate(pred_text):
             self._bleu.update(preds=[pred], target=[[label_text[i]]])
         self._rouge.update(preds=pred_text, target=label_text)
-        self._rougeL_per_template.setdefault(template_name, ROUGEScore(dist_sync_on_step=True).to(self._device)).update(
-            preds=pred_text, target=label_text
-        )
+        if template_name not in self._rougeL_per_template:
+            self._rougeL_per_template[template_name] = ROUGEScore(dist_sync_on_step=True).to(self._device)
+        self._rougeL_per_template[template_name].update(preds=pred_text, target=label_text)
 
         if batch_idx == 0 and self._is_rank_zero:
             self._sample_table_data[template_name] = populate_sample_table(
@@ -323,16 +325,17 @@ class Metrics:
         self, prefix: str, metric_per_dataset: dict[str, dict[str, float]], metric_name: str
     ) -> dict[str, float]:
         """Main metrics:
-        - Average em over all templates in one dataset: This doesnt need to be the same as em computed
+        - Average metric over all templates in one dataset: This doesnt need to be the same as metric computed
               from the overall acc metric as that one is token weighted and this one is template weighted
-        - Standard deviation of that em
-        - Max em difference between templates in the same dataset to get a sense of worst case performance
-              drop across templates in the same dataset"""
+        - Standard deviation of that metric
+        - Max metric difference between templates in the same dataset to get a sense of worst case performance
+              drop across templates in the same dataset
+        - Worst template performance to get a sense of how bad it can be on some templates in the same dataset"""
         log_dict = {}
         dataset_metrics = []
         dataset_metric_stds = []
         max_metric_diffs = []
-        worst_metric_template = []
+        worst_metric_per_template = []
         for dataset_name, metrics in metric_per_dataset.items():
             dataset_metric = sum(metrics.values()) / len(metrics)
             dataset_metric_variance = sum((metric - dataset_metric) ** 2 for metric in metrics.values()) / len(metrics)
@@ -346,13 +349,13 @@ class Metrics:
             dataset_metrics.append(dataset_metric)
             dataset_metric_stds.append(dataset_metric_std)
             max_metric_diffs.append(max_metric_diff)
-            worst_metric_template.append(min_performance)
+            worst_metric_per_template.append(min_performance)
 
         log_dict[f"{prefix}/{metric_name}_mean_across_datasets"] = sum(dataset_metrics) / len(dataset_metrics)
         log_dict[f"{prefix}/{metric_name}_std_mean_across_datasets"] = sum(dataset_metric_stds) / len(dataset_metric_stds)
         log_dict[f"{prefix}/{metric_name}_max_diff_mean_across_datasets"] = sum(max_metric_diffs) / len(max_metric_diffs)
-        log_dict[f"{prefix}/{metric_name}_worst_template_mean_across_datasets"] = sum(worst_metric_template) / len(
-            worst_metric_template
+        log_dict[f"{prefix}/{metric_name}_worst_template_mean_across_datasets"] = sum(worst_metric_per_template) / len(
+            worst_metric_per_template
         )
         return log_dict
 
