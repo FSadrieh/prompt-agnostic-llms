@@ -290,7 +290,7 @@ class Metrics:
         for template, rougeL_metric in self._rougeL_per_template.items():
             rougeL = rougeL_metric.compute()["rougeL_fmeasure"].item()
             dataset_name, template_name = template.split(";")
-            rougeL_per_dataset.setdefault(dataset_name, [])[template_name] = rougeL
+            rougeL_per_dataset.setdefault(dataset_name, {})[template_name] = rougeL
             log_dict[f"per_template/{prefix}_rougeL_{template}"] = rougeL
 
         em_per_dataset = {}
@@ -301,8 +301,8 @@ class Metrics:
             dataset_name, template_name = metric_name[len(per_template_em_prefix) :].split(";")
             em_per_dataset.setdefault(dataset_name, {})[template_name] = em
 
-        self._log_per_dataset_metrics(prefix, em_per_dataset, "em")
-        self._log_per_dataset_metrics(prefix, rougeL_per_dataset, "rougeL")
+        log_dict.update(self._log_per_dataset_metrics(prefix, em_per_dataset, "em"))
+        log_dict.update(self._log_per_dataset_metrics(prefix, rougeL_per_dataset, "rougeL"))
 
         if self._is_rank_zero:
             self._metric_logger.log_dict(
@@ -321,7 +321,7 @@ class Metrics:
 
     def _log_per_dataset_metrics(
         self, prefix: str, metric_per_dataset: dict[str, dict[str, float]], metric_name: str
-    ) -> dict[str, torch.Tensor]:
+    ) -> dict[str, float]:
         """Main metrics:
         - Average em over all templates in one dataset: This doesnt need to be the same as em computed
               from the overall acc metric as that one is token weighted and this one is template weighted
