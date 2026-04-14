@@ -44,6 +44,7 @@ class Metrics:
             dist_sync_on_step=True,
         ).to(self._device)
         self._rouge = ROUGEScore(
+            rouge_keys=("rougeL",),
             dist_sync_on_step=True,
         ).to(self._device)
         self._bleu = BLEUScore(
@@ -212,7 +213,9 @@ class Metrics:
             self._bleu.update(preds=[pred], target=[[label_text[i]]])
         self._rouge.update(preds=pred_text, target=label_text)
         if template_name not in self._rougeL_per_template:
-            self._rougeL_per_template[template_name] = ROUGEScore(dist_sync_on_step=True).to(self._device)
+            self._rougeL_per_template[template_name] = ROUGEScore(rouge_keys=("rougeL",), dist_sync_on_step=True).to(
+                self._device
+            )
         self._rougeL_per_template[template_name].update(preds=pred_text, target=label_text)
 
         if batch_idx == 0 and self._is_rank_zero:

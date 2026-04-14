@@ -63,6 +63,10 @@ shard_size: 308_953_600 # Used if the gradient_aggregation needs too much memory
 drop_grads_pct: 0.0 # Drop 0.0 * 100% of gradients needs to be in [0.0, 1.0)
 trim_mode: dare # Select between 'random' (uniform), 'ties' (magnitude), and 'dare' (bernoulli, with rescaling)
 
+# Data arguments
+# If template_idx is not None, only the specified template index will be used for training.
+template_idx: null
+
 epochs: 1
 max_steps_per_epoch: null
 gradient_accumulation_steps: 4  # Use to increase effective batch size

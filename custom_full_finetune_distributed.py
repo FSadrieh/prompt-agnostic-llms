@@ -320,6 +320,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self.test_on_val_data,
             self.world_size,
             self.rank,
+            cfg.template_idx,
         ).values()
 
         # ==================== Setup Helper classes ====================
