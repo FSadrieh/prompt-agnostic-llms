@@ -217,6 +217,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self._log_peak_memory_stats,
             generator_args,
             self._checkpointer,
+            cfg.template_idx,
         )
 
         # ==================== Gradients ========================
@@ -309,6 +310,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         batch_sizes = {
             "train": cfg.batch_size,
             "validation": cfg.get("batch_size_val", cfg.batch_size),
+            "overlapping_val": cfg.get("batch_size_val", cfg.batch_size),
             "test": cfg.get("batch_size_test", cfg.batch_size),
         }
 
@@ -650,7 +652,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # Validate before training starts
         if self._run_val_every_n_steps is not None:
             self.validate("val")
-            if self._run_overlapping_val:
+            if self._overlapping_val:
                 self.validate("overlapping_val")
 
         self._metrics.setup_training_metrics()
@@ -717,7 +719,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                             self.global_step,
                         )
                         self.validate("val")
-                        if self._run_overlapping_val:
+                        if self._overlapping_val:
                             self.validate("overlapping_val")
 
                 if ((idx + 1) // self._gradient_accumulation_steps) == self.max_steps_per_epoch:

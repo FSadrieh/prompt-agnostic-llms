@@ -52,7 +52,8 @@ class DataPreparer:
         self.limit_batches_per_dataset_split = {
             "train": cfg.limit_batches_per_dataset_split[0],
             "validation": cfg.limit_batches_per_dataset_split[1],
-            "test": cfg.limit_batches_per_dataset_split[2],
+            "overlapping_val": cfg.limit_batches_per_dataset_split[2],
+            "test": cfg.limit_batches_per_dataset_split[3],
         }
         self.data_location = os.path.join(cfg.project_dir, "data")
         self.tokenizer_name = cfg.tokenizer._component_.split(".")[-1]

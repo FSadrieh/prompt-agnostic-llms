@@ -26,6 +26,7 @@ class Metrics:
         log_peak_memory_stats: bool,
         generator_args: dict,
         checkpointer: Checkpointer,
+        template_idx: int | None,
     ):
         self._device = device
         self._dtype = dtype
@@ -77,6 +78,7 @@ class Metrics:
 
         self._should_calculate_val_metrics = False
         self._is_test = False
+        self._is_single_training = template_idx is not None
 
     def setup(self, num_classes: int, tokenizer, metric_logger):
         self._num_classes = num_classes
@@ -224,7 +226,9 @@ class Metrics:
             )
         self._rougeL_per_template[template_name].update(preds=pred_text, target=label_text)
 
-        if batch_idx == 0 and self._is_rank_zero:
+        if (
+            batch_idx == 0 and self._is_rank_zero and self._val_mode != "overlapping_val"
+        ):  # TODO: How does this work with overlapping_val??
             self._sample_table_data[template_name] = populate_sample_table(
                 self._tokenizer,
                 global_step,
@@ -256,7 +260,9 @@ class Metrics:
             _add_to_metric("num_tokens", num_tokens)
 
         # Fill and log the sample table
-        if self._is_rank_zero and wandb.run is not None and batch_idx == 0:
+        if (
+            self._is_rank_zero and wandb.run is not None and batch_idx == 0 and self._val_mode != "overlapping_val"
+        ):  # TODO: How does this work with overlapping_val??
             for i in range(self._samples_in_sample_table):
                 for rows in self._sample_table_data.values():
                     self._sample_table.add_data(*rows[i])
@@ -369,33 +375,50 @@ class Metrics:
         )
         return log_dict
 
-    # GRADIENT METRICS
-    def log_gradient_metrics(self, grads_per_template: torch.Tensor, agg_metrics: dict[str, float]) -> None:
-        self._gradient_metrics = {}
-        # Metrics over all gradients
-        mean_grad = grads_per_template.mean(dim=0, keepdim=True)
-        grad_norms = grads_per_template.norm(dim=1)
-        self._gradient_metrics["grad/norms_mean"] = grad_norms.mean().item()
-        self._gradient_metrics["grad/norms_std"] = grad_norms.std().item()
-        del grad_norms
-        cos_sims = torch.nn.functional.cosine_similarity(grads_per_template, mean_grad, dim=1)
-        self._gradient_metrics["grad/cos_sims_mean"] = cos_sims.mean().item()
-        self._gradient_metrics["grad/cos_sims_std"] = cos_sims.std().item()
-        del cos_sims
-        l2_dists = torch.norm(grads_per_template - mean_grad, dim=1)
-        self._gradient_metrics["grad/l2_dists_mean"] = l2_dists.mean().item()
-        self._gradient_metrics["grad/l2_dists_std"] = l2_dists.std().item()
-        del l2_dists
-        self._gradient_metrics["grad/variance"] = grads_per_template.var(dim=0).mean().item()
+    # GRADIENT METRICS #TODO: Refactor would be nice
+    def get_log_gradient_metrics_func(self):
+        def log_gradient_metrics(grads_per_template: torch.Tensor, agg_metrics: dict[str, float]) -> None:
+            self._gradient_metrics = {}
+            # Metrics over all gradients
+            mean_grad = grads_per_template.mean(dim=0, keepdim=True)
+            grad_norms = grads_per_template.norm(dim=1)
+            self._gradient_metrics["grad/norms_mean"] = grad_norms.mean().item()
+            self._gradient_metrics["grad/norms_std"] = grad_norms.std().item()
+            del grad_norms
+            cos_sims = torch.nn.functional.cosine_similarity(grads_per_template, mean_grad, dim=1)
+            self._gradient_metrics["grad/cos_sims_mean"] = cos_sims.mean().item()
+            self._gradient_metrics["grad/cos_sims_std"] = cos_sims.std().item()
+            del cos_sims
+            l2_dists = torch.norm(grads_per_template - mean_grad, dim=1)
+            self._gradient_metrics["grad/l2_dists_mean"] = l2_dists.mean().item()
+            self._gradient_metrics["grad/l2_dists_std"] = l2_dists.std().item()
+            del l2_dists
+            self._gradient_metrics["grad/variance"] = grads_per_template.var(dim=0).mean().item()
 
-        # Metrics over gradients per parameter
-        self._gradient_metrics["grad/zero_gradient_pct"] = (
-            1.0 - (grads_per_template != 0).to(grads_per_template.dtype).sum() / grads_per_template.numel()
-        )
+            # Metrics over gradients per parameter
+            self._gradient_metrics["grad/zero_gradient_pct"] = (
+                1.0 - (grads_per_template != 0).to(grads_per_template.dtype).sum() / grads_per_template.numel()
+            )
 
-        # We normalize the gradient metrics by the number of evaluations so we add a counter
-        self._gradient_metrics["grad_metrics_count"] = 1.0
-        self._gradient_metrics.update(agg_metrics)
+            # We normalize the gradient metrics by the number of evaluations so we add a counter
+            self._gradient_metrics["grad_metrics_count"] = 1.0
+            self._gradient_metrics.update(agg_metrics)
+
+        def log_single_gradient_metrics(grads_per_template: torch.Tensor, agg_metrics: dict[str, float]) -> None:
+            self._gradient_metrics = {}
+            self._gradient_metrics["grad/norms_mean"] = grads_per_template.norm(dim=1).mean().item()
+            self._gradient_metrics["grad/cos_sims_mean"] = (
+                torch.nn.functional.cosine_similarity(grads_per_template, dim=1).mean().item()
+            )
+            self._gradient_metrics["grad/l2_dists_mean"] = torch.norm(grads_per_template, dim=1).mean().item()
+            self._gradient_metrics["grad/variance"] = grads_per_template.var(dim=0).mean().item()
+            self._gradient_metrics["grad/zero_gradient_pct"] = (
+                1.0 - (grads_per_template != 0).to(grads_per_template.dtype).sum() / grads_per_template.numel()
+            )
+            self._gradient_metrics["grad_metrics_count"] = 1.0
+            self._gradient_metrics.update(agg_metrics)
+
+        return log_single_gradient_metrics if self._is_single_training else log_gradient_metrics
 
     # HELPERS
     def _initialize_acc(self):
@@ -481,6 +504,7 @@ def normalize_per_template_metrics(
 
     Args:
         running_single_batch_metrics: dict[str, dict[str, torch.Tensor]]: Running metrics per template.
+        val_mode: str: The validation mode (e.g. "val", "overlapping_val", "test") to use in the metric names.
     Returns:
         normalized_single_batch_metrics: dict[str, torch.Tensor]: Normalized metrics per template.
         metrics_per_dataset: dict[str, torch.Tensor]: Average normalized metrics per dataset.

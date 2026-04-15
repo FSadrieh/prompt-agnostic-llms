@@ -27,9 +27,13 @@ def get_dataloaders(
         run_test (bool): Whether to only load the test dataloader.
         batch_sizes (dict[str, int]): Batch sizes for train, validation and test.
         test_on_val_data (bool): Whether to use validation data for testing.
+        world_size (int): Number of GPUs used for training.
+        rank (int): Rank of the current GPU.
+        template_idx (int | None): If not None, the index of the template to use for training.
         overlapping_val (bool): Whether to use overlapping validation data for validation.
     Returns:
-        dict[str, StatefulDataLoader | None]: Dictionary containing the train, validation and test dataloaders.
+        dict[str, StatefulDataLoader | None]: Dictionary containing the train, validation, overlapping_val,
+        and test dataloaders.
 
     Hint: You must first prepare the data using the prepare_data.py script before using this function.
     """
