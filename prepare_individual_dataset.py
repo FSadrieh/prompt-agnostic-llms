@@ -23,6 +23,7 @@ def prepare(
     hf_split: str,
     is_old_dataset: bool,
     batch_size: int,
+    override_dataset: bool,
 ) -> Dataset:
     individual_dataset_paths = get_individual_dataset_paths(
         data_location, hf_dataset_id, subset, hf_split, tokenizer_name, batch_size
@@ -34,6 +35,7 @@ def prepare(
         subset,
         hf_split,
         is_old_dataset,
+        override_dataset,
     )
     if not dataset:
         raise ValueError(f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}.")
@@ -132,6 +134,7 @@ def run(cfg: DictConfig) -> None:
         cfg.hf_split,
         cfg.is_old_dataset,
         cfg.batch_size,
+        cfg.override_dataset,
     )
 
 

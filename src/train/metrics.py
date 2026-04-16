@@ -77,7 +77,6 @@ class Metrics:
         self._samples_in_sample_table = 2
 
         self._should_calculate_val_metrics = False
-        self._is_test = False
         self._is_single_training = template_idx is not None
 
     def setup(self, num_classes: int, tokenizer, metric_logger):
@@ -337,7 +336,7 @@ class Metrics:
 
     def _log_per_dataset_metrics(self, metric_per_dataset: dict[str, dict[str, float]], metric_name: str) -> dict[str, float]:
         """Main metrics:
-        - Average metric over all templates in one dataset: This doesnt need to be the same as metric computed
+        - Average metric over all templates in one dataset: This doesn't need to be the same as metric computed
               from the overall acc metric as that one is token weighted and this one is template weighted
         - Standard deviation of that metric
         - Max metric difference between templates in the same dataset to get a sense of worst case performance
@@ -404,21 +403,13 @@ class Metrics:
             self._gradient_metrics["grad_metrics_count"] = 1.0
             self._gradient_metrics.update(agg_metrics)
 
-        def log_single_gradient_metrics(grads_per_template: torch.Tensor, agg_metrics: dict[str, float]) -> None:
+        def single_gradient_metrics(grads_per_template: torch.Tensor, agg_metrics: dict[str, float]) -> None:
+            """It does not make sense to calculate gradients between gradients if we only have one."""
             self._gradient_metrics = {}
-            self._gradient_metrics["grad/norms_mean"] = grads_per_template.norm(dim=1).mean().item()
-            self._gradient_metrics["grad/cos_sims_mean"] = (
-                torch.nn.functional.cosine_similarity(grads_per_template, dim=1).mean().item()
-            )
-            self._gradient_metrics["grad/l2_dists_mean"] = torch.norm(grads_per_template, dim=1).mean().item()
-            self._gradient_metrics["grad/variance"] = grads_per_template.var(dim=0).mean().item()
-            self._gradient_metrics["grad/zero_gradient_pct"] = (
-                1.0 - (grads_per_template != 0).to(grads_per_template.dtype).sum() / grads_per_template.numel()
-            )
             self._gradient_metrics["grad_metrics_count"] = 1.0
             self._gradient_metrics.update(agg_metrics)
 
-        return log_single_gradient_metrics if self._is_single_training else log_gradient_metrics
+        return single_gradient_metrics if self._is_single_training else log_gradient_metrics
 
     # HELPERS
     def _initialize_acc(self):

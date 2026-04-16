@@ -63,8 +63,10 @@ def decode_with_truncation(tokenizer, token_ids: list[int]) -> str:
     """
     if tokenizer.eos_id in token_ids:
         token_ids = token_ids[: token_ids.index(tokenizer.eos_id)]
-    elif tokenizer.eot_id in token_ids:
+    elif hasattr(tokenizer, "eot_id") and tokenizer.eot_id in token_ids:
         token_ids = token_ids[: token_ids.index(tokenizer.eot_id)]
+    elif hasattr(tokenizer, "im_end_id") and tokenizer.im_end_id in token_ids:
+        token_ids = token_ids[: token_ids.index(tokenizer.im_end_id)]
     return tokenizer.decode(token_ids)
 
 

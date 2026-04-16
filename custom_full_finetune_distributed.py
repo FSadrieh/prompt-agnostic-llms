@@ -385,7 +385,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         Returns:
             lr_scheduler (Optional[Optimizer]): The learning rate scheduler.
         """
-        if cfg_lr_scheduler is None or cfg_lr_scheduler._component_ is None:
+        if cfg_lr_scheduler is None or cfg_lr_scheduler.get("_component_", None) is None:
             if self._is_rank_zero:
                 self._logger.info("No learning rate scheduler configured. Using constant learning rate.")
             return None

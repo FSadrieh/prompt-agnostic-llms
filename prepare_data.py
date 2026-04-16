@@ -128,6 +128,9 @@ class DataPreparer:
         unfinished_datasets = self._get_individual_unfinished_dataset_names(DATASETS["all"][split], split)
         if self.cfg.get("only_get_status", False):
             return
+        if self.cfg.override_dataset:
+            logger.warning("Overriding already prepared datasets. This is usually not what you want!")
+            unfinished_datasets = DATASETS["all"][split]
 
         if self.cfg.launch_sbatch and unfinished_datasets:
             logger.info("Launching sbatch jobs for individual dataset preparation.")
@@ -151,6 +154,7 @@ class DataPreparer:
                     hf_split=hf_split,
                     is_old_dataset=is_old_dataset,
                     batch_size=self.batch_sizes[split],
+                    override_dataset=self.cfg.override_dataset,
                 )
 
         logger.info("All individual datasets are prepared.")
@@ -209,7 +213,8 @@ class DataPreparer:
             "is_old_dataset=$IS_OLD_DATASET "
             f"batch_size={batch_size} "
             f"preprocessing_workers={self.cfg.preprocessing_workers} "
-            f"seed={self.cfg.seed}"
+            f"seed={self.cfg.seed} "
+            f"override_dataset={self.cfg.override_dataset}"
         )
 
         cmd = [

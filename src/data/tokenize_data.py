@@ -59,6 +59,12 @@ def make_tokenize_function(
 ):
     """Helper function to create a tokenize function for the dataset mapping."""
 
+    # Only works for Llama and Qwen tokenizers now, but dont want it to fail silently if we use something else
+    assert hasattr(tokenizer, "eot_id") or hasattr(
+        tokenizer, "im_end_id"
+    ), "Tokenizer must have either an eot_id or im_end_id attribute. "
+    eot_id = tokenizer.eot_id if hasattr(tokenizer, "eot_id") else tokenizer.im_end_id
+
     def tokenize_function(sample: dict) -> dict:
         """Tokenizes a single sample with all good templates. This is where the actual tokenization happens."""
         # As we use batched mapping we get a list of samples with one element
@@ -67,12 +73,24 @@ def make_tokenize_function(
         for template_id, template in templates:
             tokens, label = template.apply(sample)
             messages = [
-                Message(role="user", content=tokens, masked=True),
-                Message(role="assistant", content="", masked=True),
+                Message(role="user", content=tokens),
+                Message(role="assistant", content=""),
             ]
-            example_prompt.append(tokenizer({"messages": messages}, inference=True)["tokens"])
+            prompt = tokenizer.tokenize_messages(messages)[0]
+            # We remove the control tokens at the end of the prompt to let the model generate the answer
+            if prompt[-2] == eot_id and prompt[-1] == tokenizer.eos_id:
+                prompt = prompt[:-2]
+            elif prompt[-1] == eot_id:
+                prompt = prompt[:-1]
+            else:
+                raise ValueError(
+                    f"Prompt does not end with expected special tokens for sample {sample} with template {template_id}. "
+                    f"Got last two tokens {prompt[-2:]} and expected eot token: {eot_id}"
+                    f"with maybe a eos token {tokenizer.eos_id}."
+                )
+            example_prompt.append(prompt)
             messages[1] = Message(role="assistant", content=label)
-            example_tokens.append(tokenizer({"messages": messages}, inference=False)["tokens"])
+            example_tokens.append(tokenizer.tokenize_messages(messages)[0])
             template_ids.append(template_id)
 
         # To be able to reconstruct them later we seperate it with a semi-colon.
