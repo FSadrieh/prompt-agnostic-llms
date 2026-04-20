@@ -1,23 +1,20 @@
 import torch
 from datasets import Dataset
 from print_on_steroids import logger
-from transformers import PreTrainedTokenizerFast
 
+from src.data.tokenizer import BaseTokenizer
 from src.data.utils import log_done, log_error
 
 
 class Batcher:
     """Batches the tokenized dataset according to the specified data mode."""
 
-    def __init__(self, tokenizer: PreTrainedTokenizerFast, preprocessing_workers: int, seed: int):
-        self.tokenizer = tokenizer
+    def __init__(self, tokenizer: BaseTokenizer, preprocessing_workers: int, seed: int):
         self.preprocessing_workers = preprocessing_workers
         self.seed = seed
-        # Set the pad token id. For Llama we use <|finetune_right_pad_id|> as pad token, for Qwen we use <|fim_pad|>.
-        try:
-            self.pad_token_id = tokenizer.special_tokens["<|finetune_right_pad_id|>"]
-        except KeyError:
-            self.pad_token_id = tokenizer.special_tokens["<|fim_pad|>"]
+        self._finetune_pad_token_id = tokenizer.finetune_pad_id
+        self._label_pad_token_id = -100
+        self._generation_pad_token_id = tokenizer.pad_id
 
     def batch_data(
         self,
@@ -33,10 +30,11 @@ class Batcher:
         )
         dataset = tokenized_dataset.map(
             make_batch_function(
-                self.tokenizer,
-                is_training,
-                self.pad_token_id,
                 batch_size,
+                self._finetune_pad_token_id,
+                self._label_pad_token_id,
+                self._generation_pad_token_id,
+                is_training,
             ),
             batched=True,
             batch_size=batch_size,  # Keep it this way to only need to flush once
@@ -60,10 +58,11 @@ class Batcher:
 
 
 def make_batch_function(
-    tokenizer: PreTrainedTokenizerFast,
-    is_training: bool,
-    pad_token_id: int,
     min_batch_size: int,
+    finetune_pad_token_id: int,
+    label_pad_token_id: int,
+    generation_pad_token_id: int,
+    is_training: bool,
 ):
     """
     Return the preprocessing function for the dataset.
@@ -77,12 +76,12 @@ def make_batch_function(
     For generation we need left padded input_ids, the raw labels and the attention mask.
     """
 
-    def _padding_helper(to_pad: list[torch.tensor], pad_right=True, pad_id: int = tokenizer.pad_id) -> torch.tensor:
+    def _padding_helper(to_pad: list[torch.tensor], pad_token_id: int, pad_right=True) -> torch.tensor:
         max_len = max(len(t) for t in to_pad)
         if pad_right:
-            padded = [torch.nn.functional.pad(t, (0, max_len - t.shape[0]), value=pad_id) for t in to_pad]
+            padded = [torch.nn.functional.pad(t, (0, max_len - t.shape[0]), value=pad_token_id) for t in to_pad]
         else:
-            padded = [torch.nn.functional.pad(t, (max_len - t.shape[0], 0), value=pad_id) for t in to_pad]
+            padded = [torch.nn.functional.pad(t, (max_len - t.shape[0], 0), value=pad_token_id) for t in to_pad]
         return torch.stack(padded)
 
     def _make_labels(example_tokens: list[int], example_prompt: list[int]) -> tuple[torch.tensor, torch.tensor]:
@@ -113,19 +112,27 @@ def make_batch_function(
         # We find the maximum length in the batch and pad the input
         batch["tokens"] = _padding_helper(
             batch["tokens"],
+            pad_token_id=finetune_pad_token_id,
             pad_right=True,
-            pad_id=pad_token_id,
         )
         batch["labels"] = _padding_helper(
             batch["labels"],
+            pad_token_id=label_pad_token_id,
             pad_right=True,
-            pad_id=-100,
         )
-        batch["attention_mask"] = batch["tokens"].ne(pad_token_id)
+        batch["attention_mask"] = batch["tokens"].ne(finetune_pad_token_id)
 
         if not is_training:
-            batch["prompt"] = _padding_helper(batch["prompt"], pad_right=False).long()
-            batch["generation_label"] = _padding_helper(batch["generation_label"], pad_right=True).long()
+            batch["prompt"] = _padding_helper(
+                batch["prompt"],
+                pad_token_id=generation_pad_token_id,
+                pad_right=False,
+            ).long()
+            batch["generation_label"] = _padding_helper(
+                batch["generation_label"],
+                pad_token_id=generation_pad_token_id,
+                pad_right=True,
+            ).long()
 
         return batch
 

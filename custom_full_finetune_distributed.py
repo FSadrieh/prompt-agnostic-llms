@@ -9,7 +9,6 @@ import sys
 import time
 from typing import Any, Optional, Union
 
-import debugpy
 import torch
 from omegaconf import DictConfig
 from torch import nn
@@ -31,10 +30,12 @@ from torchtune.training.quantization import convert_to_float8_training
 from tqdm import tqdm
 
 from src.data.load_data import get_dataloaders
+from src.data.tokenizer import BaseTokenizer, get_tokenizer
 from src.train.checkpointer import Checkpointer
 from src.train.gradients import FakeGradients, Gradients
 from src.train.metrics import Metrics
 from src.train.models import merge_model_config
+from src.utils import wait_for_debugger
 
 
 class FullFinetuneRecipeDistributed(FTRecipeInterface):
@@ -280,7 +281,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             ac_mode=cfg.get("ac_mode", None),
             ac_option=cfg.get("ac_option", None),
         )
-        tokenizer = config.instantiate(cfg.tokenizer)
+        tokenizer: BaseTokenizer = get_tokenizer(cfg.tokenizer)
 
         if cfg.get("resize_token_embeddings", False):
             resize_token_embeddings(self._model, tokenizer.vocab_size)
@@ -306,18 +307,17 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         ### OWN CODE ####
         # ==================== CUSTOM DATA CONFIGURATION ====================
-        tokenizer_name = cfg.tokenizer._component_.split(".")[-1]
         batch_sizes = {
-            "train": cfg.batch_size,
-            "validation": cfg.get("batch_size_val", cfg.batch_size),
-            "overlapping_val": cfg.get("batch_size_val", cfg.batch_size),
-            "test": cfg.get("batch_size_test", cfg.batch_size),
+            "train": cfg.train_batch_size,
+            "validation": cfg.val_batch_size,
+            "overlapping_val": cfg.val_batch_size,
+            "test": cfg.test_batch_size,
         }
 
-        self._dataloader, self._val_dataloader, self._overlapping_val_dataloader, self._test_dataloader = get_dataloaders(
+        (self._dataloader, self._val_dataloader, self._overlapping_val_dataloader, self._test_dataloader) = get_dataloaders(
             self._data_location,
             self._dataset_name,
-            tokenizer_name,
+            tokenizer.name,
             cfg.run_test,
             batch_sizes,
             self.test_on_val_data,
@@ -328,7 +328,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         ).values()
 
         # ==================== Setup Helper classes ====================
-        tokenizer.pad_id = tokenizer.eos_id
         self._metrics.setup(
             self._model_module.tok_embeddings.weight.shape[0],  # vocab size
             tokenizer,
@@ -754,16 +753,6 @@ def get_rank() -> int:
             return 0
     else:
         return torch.distributed.get_rank()
-
-
-def wait_for_debugger(is_rank_zero: bool):
-    port = 56789
-    if is_rank_zero:
-        debugpy.listen(("0.0.0.0", port))
-        print(
-            f"Waiting for client to attach on port {port}... NOTE: if using docker, you need to forward the port with -p {port}:{port}."  # noqa: E501
-        )
-        debugpy.wait_for_client()
 
 
 @config.parse

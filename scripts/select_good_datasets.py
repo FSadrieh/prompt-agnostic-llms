@@ -11,6 +11,7 @@ from print_on_steroids import logger
 from torchtune import config
 
 from scripts.get_datasets_statistics import collect_dataset_stats
+from src.data.tokenizer import BaseTokenizer, get_tokenizer
 from src.data.utils import get_individual_dataset_paths, try_to_load_dataset
 from src.train.models import merge_model_config
 
@@ -78,21 +79,9 @@ def rank_good_datasets(
     return ranked_records[:top_k]
 
 
-def _decode_with_truncation(tokenizer: Any, token_ids: list[int]) -> str:
-    eos_id = getattr(tokenizer, "eos_id", None)
-    eot_id = getattr(tokenizer, "eot_id", None)
-
-    if eos_id is not None and eos_id in token_ids:
-        token_ids = token_ids[: token_ids.index(eos_id)]
-    elif eot_id is not None and eot_id in token_ids:
-        token_ids = token_ids[: token_ids.index(eot_id)]
-
-    return tokenizer.decode(token_ids)
-
-
 def _detokenize_template_examples(
     tokenized_dataset: Any,
-    tokenizer: Any,
+    tokenizer: BaseTokenizer,
     max_examples: int,
 ) -> list[dict[str, Any]]:
     num_examples = min(max_examples, len(tokenized_dataset))
@@ -110,9 +99,9 @@ def _detokenize_template_examples(
             template_rows.append(
                 {
                     "template_id": template_id,
-                    "prompt_text": _decode_with_truncation(tokenizer, prompt_ids),
-                    "full_text": _decode_with_truncation(tokenizer, token_ids),
-                    "answer_text": _decode_with_truncation(tokenizer, answer_ids),
+                    "prompt_text": tokenizer.decode_with_truncation(prompt_ids),
+                    "full_text": tokenizer.decode_with_truncation(token_ids),
+                    "answer_text": tokenizer.decode_with_truncation(answer_ids),
                 }
             )
 
@@ -136,11 +125,10 @@ def add_tokenized_preview_examples(
 
     batch_sizes = {
         "train": int(cfg.train_batch_size),
-        "validation": int(cfg.batch_size_val),
-        "test": int(cfg.batch_size_test),
+        "validation": int(cfg.val_batch_size),
+        "test": int(cfg.test_batch_size),
     }
-    tokenizer = config.instantiate(cfg.tokenizer)
-    tokenizer_name = cfg.tokenizer._component_.split(".")[-1]
+    tokenizer = get_tokenizer(cfg.tokenizer)
     data_location = os.path.join(cfg.project_dir, "data")
     max_examples = int(cfg.get("good_dataset_preview_examples", 3))
 
@@ -151,7 +139,7 @@ def add_tokenized_preview_examples(
             hf_dataset_id=dataset["dataset_id"],
             subset=dataset["subset"],
             split=dataset["hf_split"],
-            tokenizer_name=tokenizer_name,
+            tokenizer_name=tokenizer.name,
             batch_size=batch_sizes[configured_split],
         )
 

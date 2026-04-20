@@ -21,8 +21,8 @@ from src.train.models import merge_model_config
 def get_batch_sizes(cfg: DictConfig) -> dict[str, int]:
     return {
         "train": int(cfg.train_batch_size),
-        "validation": int(cfg.batch_size_val),
-        "test": int(cfg.batch_size_test),
+        "validation": int(cfg.val_batch_size),
+        "test": int(cfg.test_batch_size),
     }
 
 

@@ -7,8 +7,9 @@ from torchmetrics.text import BLEUScore, Perplexity, ROUGEScore, SQuAD
 from torchtune import training
 
 import wandb
+from src.data.tokenizer import BaseTokenizer
 from src.train.checkpointer import Checkpointer
-from src.train.generate import Generator, populate_sample_table
+from src.train.generate import Generator
 
 
 class Metrics:
@@ -79,11 +80,11 @@ class Metrics:
         self._should_calculate_val_metrics = False
         self._is_single_training = template_idx is not None
 
-    def setup(self, num_classes: int, tokenizer, metric_logger):
+    def setup(self, num_classes: int, tokenizer: BaseTokenizer, metric_logger):
         self._num_classes = num_classes
         self._acc = self._initialize_acc()
-        self._tokenizer = tokenizer
         self._metric_logger = metric_logger
+        self._tokenizer = tokenizer
 
         self._generator.setup_tokenizer(tokenizer)
 
@@ -225,18 +226,22 @@ class Metrics:
             )
         self._rougeL_per_template[template_name].update(preds=pred_text, target=label_text)
 
-        if (
-            batch_idx == 0 and self._is_rank_zero and self._val_mode != "overlapping_val"
-        ):  # TODO: How does this work with overlapping_val??
-            self._sample_table_data[template_name] = populate_sample_table(
-                self._tokenizer,
-                global_step,
-                predictions[: self._samples_in_sample_table],
-                template_name,
-                prompts[: self._samples_in_sample_table],
-                pred_text[: self._samples_in_sample_table],
-                label_text[: self._samples_in_sample_table],
-            )
+        if batch_idx == 0 and self._is_rank_zero and self._val_mode != "overlapping_val":
+            pred_texts = pred_text[: self._samples_in_sample_table]
+            label_texts = label_text[: self._samples_in_sample_table]
+            prompt_texts = [self._tokenizer.decode(prompt.tolist()) for prompt in prompts[: self._samples_in_sample_table]]
+            em_scores = [int(pred.lower() == label.lower()) for pred, label in zip(pred_texts, label_texts)]
+            pred_text_with_st = [
+                self._tokenizer.decode_with_special_tokens(pred.tolist())
+                for pred in predictions[: self._samples_in_sample_table]
+            ]
+
+            self._sample_table_data[template_name] = [
+                (global_step, template_name, prompt, pred, pred_with_st, label, em)
+                for prompt, pred, pred_with_st, label, em in zip(
+                    prompt_texts, pred_texts, pred_text_with_st, label_texts, em_scores
+                )
+            ]
 
     def _log_validation_batch(
         self,
@@ -341,7 +346,8 @@ class Metrics:
         - Standard deviation of that metric
         - Max metric difference between templates in the same dataset to get a sense of worst case performance
               drop across templates in the same dataset
-        - Worst template performance to get a sense of how bad it can be on some templates in the same dataset"""
+        - Worst template performance to get a sense of how bad it can be on some templates in the same dataset
+        """
         log_dict = {}
         dataset_metrics = []
         dataset_metric_stds = []

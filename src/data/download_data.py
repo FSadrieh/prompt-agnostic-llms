@@ -16,6 +16,7 @@ def get_dataset(
     hf_split: str,
     is_old_dataset: bool,
     override: bool,
+    trl_mode: str | None,
 ) -> tuple[Dataset | None, list[tuple[str, TemplateCollection]] | None, int | None, bool, bool]:
     """
     Try to load a dataset first from batched then tokenized cache, then from raw dataset cache,
@@ -39,33 +40,41 @@ def get_dataset(
         already_tokenized (bool): Whether the loaded dataset was already tokenized.
     """
 
-    # Step 1: Try to load batched dataset from disk
-    if check_done(individual_dataset_paths["batched"]):
-        batched_dataset = try_to_load_dataset(individual_dataset_paths["batched"], hf_split, f"Batched {hf_dataset_id}")
-        if batched_dataset and not override:
-            return batched_dataset, None, None, True, True
+    def remove_done_marker(path: str):
+        logger.warning(f"Corrupted batched dataset at {path}.It has a DONE-marker but failed to load. Reprocessing...")
+        try:
+            os.remove(os.path.join(path, "DONE"))
+        except Exception as e:
+            logger.warning(f"Failed to remove DONE marker at {path}: {e}")
 
-        logger.warning(
-            f"Corrupted batched dataset at {individual_dataset_paths['batched']}."
-            "It has a DONE-marker but failed to load. Rebatching..."
-        )
-        # Delete corrupted done marker
-        os.remove(os.path.join(individual_dataset_paths["batched"], "DONE"))
+    if trl_mode is None:
+        # Step 1: Try to load batched dataset from disk
+        if check_done(individual_dataset_paths["batched"]):
+            batched_dataset = try_to_load_dataset(individual_dataset_paths["batched"], hf_split, f"Batched {hf_dataset_id}")
+            if batched_dataset and not override:
+                return batched_dataset, None, None, True, True
+            remove_done_marker(individual_dataset_paths["batched"])
 
-    # Step 2: Try to load tokenized dataset from disk
-    if check_done(individual_dataset_paths["tokenized"]):
-        tokenized_dataset = try_to_load_dataset(
-            individual_dataset_paths["tokenized"],
-            hf_split,
-            f"Tokenized {hf_dataset_id}",
-        )
-        if tokenized_dataset and not override:
-            return tokenized_dataset, None, None, False, True
-        logger.warning(
-            f"Corrupted tokenized dataset at {individual_dataset_paths['tokenized']}. It has a DONE-marker but failed to load."
-        )
-        # Delete corrupted done marker
-        os.remove(os.path.join(individual_dataset_paths["tokenized"], "DONE"))
+        # Step 2: Try to load tokenized dataset from disk
+        if check_done(individual_dataset_paths["tokenized"]):
+            tokenized_dataset = try_to_load_dataset(
+                individual_dataset_paths["tokenized"],
+                hf_split,
+                f"Tokenized {hf_dataset_id}",
+            )
+            if tokenized_dataset and not override:
+                return tokenized_dataset, None, None, False, True
+            remove_done_marker(individual_dataset_paths["tokenized"])
+    else:
+        if check_done(individual_dataset_paths["trl"]):
+            trl_dataset = try_to_load_dataset(
+                individual_dataset_paths["trl"],
+                hf_split,
+                f"TRL {hf_dataset_id}",
+            )
+            if trl_dataset and not override:
+                return trl_dataset, None, None, False, True
+            remove_done_marker(individual_dataset_paths["trl"])
 
     # Step 2: Try to load raw dataset from centralized cache
     raw_dataset_path = individual_dataset_paths["raw"]
