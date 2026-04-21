@@ -41,7 +41,9 @@ class Batcher:
             remove_columns=tokenized_dataset.column_names,
             num_proc=batch_preprocessing_workers,
             desc="Batching dataset",
+            load_from_cache_file=False,
         )
+        dataset.cleanup_cache_files()
         logger.info(
             f"Finished batching dataset. It has {len(dataset)} batches."
             f" Theoretically it should have around {len(tokenized_dataset) / batch_size} batches."

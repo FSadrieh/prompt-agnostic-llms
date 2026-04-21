@@ -42,10 +42,13 @@ def get_dataset(
 
     def remove_done_marker(path: str):
         logger.warning(f"Corrupted batched dataset at {path}.It has a DONE-marker but failed to load. Reprocessing...")
-        try:
-            os.remove(os.path.join(path, "DONE"))
-        except Exception as e:
-            logger.warning(f"Failed to remove DONE marker at {path}: {e}")
+        for marker_name in ["DONE.json", "ERROR.json"]:
+            marker_path = os.path.join(path, marker_name)
+            if os.path.exists(marker_path):
+                try:
+                    os.remove(marker_path)
+                except Exception as e:
+                    logger.warning(f"Failed to remove {marker_name} marker at {path}: {e}")
 
     if trl_mode is None:
         # Step 1: Try to load batched dataset from disk

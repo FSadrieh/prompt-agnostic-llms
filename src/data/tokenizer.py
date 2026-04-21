@@ -43,7 +43,7 @@ class BaseTokenizer:
         return self._tokenizer.vocab_size
 
     def tokenize_messages(self, messages: list[Message], add_end_tokens: bool):
-        return self._tokenizer.tokenize_messages(messages, add_end_tokens=add_end_tokens)
+        return self._tokenizer.tokenize_messages(messages, add_end_tokens=add_end_tokens)[0]
 
     def decode(self, token_ids: list[int]) -> str:
         return self._tokenizer.decode(token_ids, skip_special_tokens=True)
@@ -101,7 +101,7 @@ def get_tokenizer(tokenizer_cfg: dict) -> BaseTokenizer:
 def tokenize_dataset(
     tokenizer: BaseTokenizer,
     dataset: Dataset,
-    templates: TemplateCollection,
+    templates: list[tuple[str, TemplateCollection]],
     dataset_id: str,
     subset: str | None,
     tokenized_dataset_path: str,
@@ -117,8 +117,10 @@ def tokenize_dataset(
             batch_size=1,
             remove_columns=dataset.column_names,
             desc="Tokenizing dataset",
+            load_from_cache_file=False,
         )
         dataset.save_to_disk(tokenized_dataset_path, num_proc=preprocessing_workers)
+        dataset.cleanup_cache_files()
         log_done(tokenized_dataset_path)
         logger.info(f"Tokenized and saved {dataset_id} dataset to disk at {tokenized_dataset_path}.")
         return dataset

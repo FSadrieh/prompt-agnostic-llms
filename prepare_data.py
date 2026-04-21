@@ -130,7 +130,7 @@ class DataPreparer:
         """Handles individual datasets by tokenizing and saving them to disk."""
         # We always prepare all datasets (DATASET["all"]) all other dataset in dataset_definitions.py are subset of this one
         unfinished_datasets = self._get_individual_unfinished_dataset_names(DATASETS["all"][split], split)
-        if self.cfg.get("only_get_status", False):
+        if self.only_get_status:
             return
         if self.cfg.override_dataset:
             logger.warning("Overriding already prepared datasets. This is usually not what you want!")
@@ -221,9 +221,11 @@ class DataPreparer:
             f"batch_size={batch_size} "
             f"preprocessing_workers={self.cfg.preprocessing_workers} "
             f"seed={self.cfg.seed} "
-            f"override_dataset={self.cfg.override_dataset} "
-            f"trl_mode={self.cfg.trl_mode} "
+            f"override_dataset={self.cfg.override_dataset}"
         )
+        # Due to the null/None confusion
+        if self.cfg.trl_mode is not None:
+            wrap_cmd += f" trl_mode={self.cfg.trl_mode}"
 
         cmd = [
             "sbatch",
@@ -337,6 +339,7 @@ class DataPreparer:
             batched=False,
             num_proc=self.cfg.preprocessing_workers,
             desc=f"Applying template mode {self.cfg.template_mode}",
+            load_from_cache_file=False,
         )
 
     def _get_individual_trl_datasets(
@@ -412,6 +415,7 @@ class DataPreparer:
             num_proc=self.cfg.preprocessing_workers,
             desc=f"Applying TRL mode {self.cfg.trl_mode}",
             remove_columns=dataset.column_names,
+            load_from_cache_file=False,
         )
 
 

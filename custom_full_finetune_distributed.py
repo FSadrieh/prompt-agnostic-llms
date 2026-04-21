@@ -314,7 +314,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             "test": cfg.test_batch_size,
         }
 
-        (self._dataloader, self._val_dataloader, self._overlapping_val_dataloader, self._test_dataloader) = get_dataloaders(
+        dataloaders = get_dataloaders(
             self._data_location,
             self._dataset_name,
             tokenizer.name,
@@ -325,7 +325,13 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self.rank,
             cfg.template_idx,
             self._overlapping_val,
-        ).values()
+        )
+        self._dataloader, self._val_dataloader, self._overlapping_val_dataloader, self._test_dataloader = (
+            dataloaders["train"],
+            dataloaders["validation"],
+            dataloaders["overlapping_val"],
+            dataloaders["test"],
+        )
 
         # ==================== Setup Helper classes ====================
         self._metrics.setup(

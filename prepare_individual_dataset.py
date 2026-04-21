@@ -145,7 +145,6 @@ def trl_prepare(
         logger.info(f"Loaded formatted dataset for TRL from disk. It has {len(dataset)} samples.")
         return dataset
 
-    # Limit datasets size to 100 samples
     trl_dataset = dataset.map(
         trl_prompt_format,
         num_proc=preprocessing_workers,
