@@ -109,6 +109,7 @@ def tokenize_dataset(
 ) -> Dataset:
     """Tokenizes a dataset with the given templates."""
     try:
+        dataset = dataset.add_column("example_id", list(range(len(dataset))))
         tokenize_function = make_tokenize_function(tokenizer, templates, dataset_id, subset)
         dataset = dataset.map(
             tokenize_function,
@@ -156,10 +157,8 @@ def make_tokenize_function(
             example_prompt.append(tokenizer.tokenize_messages(messages, add_end_tokens=False))
             messages[1] = Message(role="assistant", content=label)
             example_tokens.append(tokenizer.tokenize_messages(messages, add_end_tokens=True))
-            template_ids.append(template_id)
+            template_ids.append(f"{dataset_id}_{subset if subset else 'default'};{template_id};{sample['example_id']}")
 
-        # To be able to reconstruct them later we seperate it with a semi-colon.
-        template_ids = [dataset_id + (f"_{subset};" if subset else ";") + t for t in template_ids]
         # As we use batched mapping we need to return lists of the tokenized examples
         return {
             "tokens": [example_tokens],

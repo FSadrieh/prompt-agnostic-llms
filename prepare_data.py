@@ -49,11 +49,11 @@ class DataPreparer:
             "overlapping_val": cfg.val_batch_size,
             "test": cfg.test_batch_size,
         }
-        self.limit_batches_per_dataset_split = {
-            "train": cfg.limit_batches_per_dataset_split[0],
-            "validation": cfg.limit_batches_per_dataset_split[1],
-            "overlapping_val": cfg.limit_batches_per_dataset_split[2],
-            "test": cfg.limit_batches_per_dataset_split[3],
+        self.limit_samples_per_dataset_split = {
+            "train": cfg.limit_samples_per_dataset_split[0],
+            "validation": cfg.limit_samples_per_dataset_split[1],
+            "overlapping_val": cfg.limit_samples_per_dataset_split[2],
+            "test": cfg.limit_samples_per_dataset_split[3],
         }
         self.data_location = os.path.join(cfg.project_dir, "data")
         self.hf_home = os.path.join(cfg.project_dir, ".cache", "hf_home")
@@ -103,7 +103,7 @@ class DataPreparer:
                 self._get_individual_trl_datasets(
                     DATASETS[self.cfg.individual_dataset_list][split],
                     self.batch_sizes[split],
-                    self.limit_batches_per_dataset_split[split],
+                    self.limit_samples_per_dataset_split[split],
                 )
             )
         else:
@@ -111,7 +111,7 @@ class DataPreparer:
                 self._get_individual_datasets(
                     DATASETS[self.cfg.individual_dataset_list][split],
                     self.batch_sizes[split],
-                    self.limit_batches_per_dataset_split[split],
+                    self.limit_samples_per_dataset_split[split],
                 )
             )
 
@@ -265,7 +265,7 @@ class DataPreparer:
         self,
         datasets: list[tuple[str, str | None, str, bool]],
         batch_size: int,
-        limit_batches_per_dataset: int | None,
+        limit_samples_per_dataset: int | None,
     ) -> list[Dataset]:
         dataset_list = []
         for hf_dataset_id, subset, hf_split, __ in tqdm(datasets, desc="Loading individual datasets"):
@@ -304,7 +304,9 @@ class DataPreparer:
                     "Make sure to prepare all individual datasets first."
                 ) from e
             # Limit the number of batches if specified in the config for faster experimentation
-            dataset = dataset.shuffle(seed=self.cfg.seed)
+            limit_batches_per_dataset = (
+                limit_samples_per_dataset // batch_size if limit_samples_per_dataset is not None else None
+            )
             if limit_batches_per_dataset is not None and limit_batches_per_dataset > 0:
                 dataset = dataset.select(
                     range(
@@ -346,7 +348,7 @@ class DataPreparer:
         self,
         datasets: list[tuple[str, str | None, str, bool]],
         batch_size: int,
-        limit_batches_per_dataset: int | None,
+        limit_samples_per_dataset: int | None,
     ) -> list[Dataset]:
         dataset_list = []
         for hf_dataset_id, subset, hf_split, __ in tqdm(datasets, desc="Loading individual datasets"):
@@ -369,11 +371,11 @@ class DataPreparer:
                     "Make sure to prepare all individual datasets in TRL mode first."
                 )
             dataset = dataset.shuffle(seed=self.cfg.seed)
-            if limit_batches_per_dataset is not None and limit_batches_per_dataset > 0:
+            if limit_samples_per_dataset is not None and limit_samples_per_dataset > 0:
                 dataset = dataset.select(
                     range(
                         min(
-                            limit_batches_per_dataset,
+                            limit_samples_per_dataset,
                             len(dataset),
                         )
                     )
@@ -388,30 +390,22 @@ class DataPreparer:
     def _apply_trl_mode(self, dataset: Dataset) -> Dataset:
         if self.cfg.trl_mode == "single":
 
-            def filter_func(batch):
-                prompts, completions = [], []
-                for messages in batch["messages"]:
-                    prompts.append(messages[0]["prompt"])
-                    completions.append(messages[0]["completion"])
-                return {"prompt": prompts, "completion": completions}
-
+            def trl_func(batch):
+                # We take the first template from each batch
+                return {k: v[0][0] for k, v in batch.items()}
         elif self.cfg.trl_mode == "all":
 
-            def filter_func(batch):
-                prompts = []
-                completions = []
-                for messages in batch["messages"]:
-                    for message in messages:
-                        prompts.append(message["prompt"])
-                        completions.append(message["completion"])
-                return {"prompt": prompts, "completion": completions}
+            def trl_func(batch):
+                # We transofrm the per sample list to a batch of individual samples to have all templates individually
+                return {k: [x[0] for x in v[0]] for k, v in batch.items()}
 
         else:
             raise ValueError(f"Invalid trl_mode: {self.cfg.trl_mode}. Must be one of 'single' or 'all'.")
 
         return dataset.map(
-            filter_func,
+            trl_func,
             batched=True,
+            batch_size=1,
             num_proc=self.cfg.preprocessing_workers,
             desc=f"Applying TRL mode {self.cfg.trl_mode}",
             remove_columns=dataset.column_names,

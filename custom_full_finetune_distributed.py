@@ -578,7 +578,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         """
 
         for single_template_batch in template_grouped_batches:
-            template = single_template_batch.pop("templates", None)[0]
+            templates = single_template_batch.pop("templates", None)
             utils.batch_to_device(single_template_batch, self._device)
             # Calculate the number of unmasked tokens in the current batch
             current_num_tokens = (single_template_batch["labels"] != self._loss_fn.ignore_index).sum()
@@ -594,7 +594,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 self.global_step,
                 batch_idx,
                 single_template_batch,
-                template,
+                templates,
                 logits,
                 current_loss,
                 current_num_tokens,

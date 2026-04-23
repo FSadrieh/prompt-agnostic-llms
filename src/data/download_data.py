@@ -87,10 +87,7 @@ def get_dataset(
     if check_done(raw_dataset_path):
         raw_dataset = try_to_load_dataset(raw_dataset_path, hf_split, f"Raw {hf_dataset_id}")
         if not raw_dataset:
-            logger.warning(
-                f"Corrupted raw dataset at {individual_dataset_paths['raw']}. It has a DONE-marker but failed to load."
-            )
-            os.remove(os.path.join(individual_dataset_paths["raw"], "DONE"))
+            remove_done_marker(raw_dataset_path)
         try:
             with open(templates_path, "rb") as f:
                 template_info = pickle.load(f)

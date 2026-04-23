@@ -143,3 +143,9 @@ def read_properties(properties_path: str) -> dict:
     with open(properties_path, "r") as f:
         properties = json.load(f)
     return properties
+
+
+def get_template_name_from_template_id(template_id: str) -> str:
+    """Extract the template name from the template id. The template id has the format
+    {dataset_id}_{subset};{template_name};{example_id}"""
+    return template_id.split(";")[1]

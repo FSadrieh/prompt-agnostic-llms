@@ -128,10 +128,12 @@ class Checkpointer:
         # After saving the checkpoint, we can safely update the current checkpoint directory
         self.current_checkpoint_dir = self._output_dir + f"/step_{global_step}"
 
-    def save_checkpoint_metrics(self, log_dict: dict[str, Any]) -> None:
+    def save_checkpoint_metrics(self, log_dict: dict[str, Any], prediction_data: dict[str, Any]) -> None:
         """
         Saves the current metrics to a checkpoint. This is useful for keeping track of the best checkpoint.
         """
         if self.current_checkpoint_dir != self._base_checkpoint:
             with open(os.path.join(self.current_checkpoint_dir, "metrics.json"), "w") as f:
                 json.dump(log_dict, f)
+            with open(os.path.join(self.current_checkpoint_dir, "prediction_data.json"), "w") as f:
+                json.dump(prediction_data, f)

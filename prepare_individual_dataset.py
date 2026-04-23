@@ -47,6 +47,8 @@ def prepare(
     if trl_mode is not None:
         return trl_prepare(
             dataset,
+            hf_dataset_id,
+            subset,
             already_tokenized,
             templates,
             individual_dataset_paths["trl"],
@@ -122,6 +124,8 @@ def prepare(
 
 def trl_prepare(
     dataset: Dataset,
+    hf_dataset_id: str,
+    subset: str | None,
     already_formatted: bool,
     templates: list[tuple[str, TemplateCollection]],
     trl_path: str,
@@ -130,21 +134,24 @@ def trl_prepare(
     def trl_prompt_format(sample: dict) -> dict:
         """Formats a sample for TRL training."""
         sample = {k: v[0] if isinstance(v, list) else v for k, v in sample.items()}
-        messages = []
-        for __, template in templates:
+        result = {"templates": [], "prompt": [], "completion": []}
+
+        for template_name, template in templates:
             prompt, label = template.apply(sample)
-            messages.append(
-                {
-                    "prompt": [{"role": "user", "content": prompt}],
-                    "completion": [{"role": "assistant", "content": label}],
-                }
+            result["templates"].append(
+                [f"{hf_dataset_id}_{subset if subset else 'default'};{template_name};{sample['example_id']}"]
             )
-        return {"messages": [messages]}
+            result["prompt"].append([{"role": "user", "content": prompt}])
+            result["completion"].append([{"role": "assistant", "content": label}])
+        # Add a list to keep template together
+        result = {k: [v] for k, v in result.items()}
+        return result
 
     if already_formatted:
         logger.info(f"Loaded formatted dataset for TRL from disk. It has {len(dataset)} samples.")
         return dataset
 
+    dataset = dataset.add_column("example_id", list(range(len(dataset))))
     trl_dataset = dataset.map(
         trl_prompt_format,
         num_proc=preprocessing_workers,

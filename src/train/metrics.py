@@ -95,17 +95,21 @@ class Metrics:
         global_step: int,
         batch_idx: int,
         single_template_batch: dict[str, torch.Tensor],
-        template: str,
+        templates: list[str],
         logits: torch.Tensor,
         current_loss: torch.Tensor,
         current_num_tokens: int,
     ) -> None:
+        dataset_name, template_name, _ = templates[0].split(";")
+        dataset_template = f"{dataset_name};{template_name}"
         # Should only be used for metric calculation as we detached
-        self._single_batch_metrics["loss"][template] = current_loss.detach().clone()
-        self._single_batch_metrics["num_tokens"][template] = current_num_tokens
+        self._single_batch_metrics["loss"][dataset_template] = current_loss.detach().clone()
+        self._single_batch_metrics["num_tokens"][dataset_template] = current_num_tokens
 
         if self._should_calculate_val_metrics:
-            self._log_validation_single_batch(global_step, batch_idx, single_template_batch, template, logits)
+            self._log_validation_single_batch(
+                global_step, batch_idx, single_template_batch, templates, dataset_template, logits
+            )
 
     def log_batch_metrics(self, global_step: int, batch_idx: int) -> None:
         current_metrics = calculate_single_template_batches_losses(
@@ -169,13 +173,15 @@ class Metrics:
         self._acc_per_template = {}
         self._rougeL_per_template = {}
         self._sample_table_data = {}
+        self._prediction_data = {}
 
     def _log_validation_single_batch(
         self,
         global_step: int,
         batch_idx: int,
         single_template_batch: dict[str, torch.Tensor],
-        template: str,
+        templates: list[str],
+        dataset_template: str,
         logits: torch.Tensor,
     ):
         labels = single_template_batch["labels"]
@@ -190,41 +196,48 @@ class Metrics:
             preds=predictions[mask],
             target=labels.view(-1)[mask],
         )
-        if template not in self._acc_per_template:
-            self._acc_per_template[template] = self._initialize_acc()
-        self._acc_per_template[template].update(
+        if dataset_template not in self._acc_per_template:
+            self._acc_per_template[dataset_template] = self._initialize_acc()
+        self._acc_per_template[dataset_template].update(
             preds=predictions[mask],
             target=labels.view(-1)[mask],
         )
 
-        self._log_generation_metrics(global_step, batch_idx, single_template_batch, template)
+        self._log_generation_metrics(global_step, batch_idx, single_template_batch, templates, dataset_template)
 
     def _log_generation_metrics(
         self,
         global_step: int,
         batch_idx: int,
         single_template_batch: dict[str, torch.Tensor],
-        template_name: str,
+        templates: list[str],
+        dataset_template: str,
     ):
         prompts = single_template_batch["prompt"]
         labels = single_template_batch["generation_label"]
         pred_text, label_text, predictions = self._generator.generate(prompts, labels, labels.shape[1])
+        for i, template in enumerate(templates):
+            dataset_name, template_name, example_id = template.split(";")
+            self._prediction_data.setdefault(dataset_name, {}).setdefault(template_name, {})[example_id] = {
+                "response": pred_text[i],
+                "label": label_text[i],
+            }
         # Get it into the squad format
         squad_label = [{"id": str(i), "answers": {"text": [text], "answer_start": [0]}} for i, text in enumerate(label_text)]
         squad_pred = [{"id": str(i), "prediction_text": text} for i, text in enumerate(pred_text)]
 
         self._squad.update(preds=squad_pred, target=squad_label)
-        self._single_batch_metrics["em"][template_name] = sum(
+        self._single_batch_metrics["em"][dataset_template] = sum(
             pred_text[i].lower() == label_text[i].lower() for i in range(len(label_text))
         ) / len(label_text)
         for i, pred in enumerate(pred_text):
             self._bleu.update(preds=[pred], target=[[label_text[i]]])
         self._rouge.update(preds=pred_text, target=label_text)
-        if template_name not in self._rougeL_per_template:
-            self._rougeL_per_template[template_name] = ROUGEScore(rouge_keys=("rougeL",), dist_sync_on_step=True).to(
+        if dataset_template not in self._rougeL_per_template:
+            self._rougeL_per_template[dataset_template] = ROUGEScore(rouge_keys=("rougeL",), dist_sync_on_step=True).to(
                 self._device
             )
-        self._rougeL_per_template[template_name].update(preds=pred_text, target=label_text)
+        self._rougeL_per_template[dataset_template].update(preds=pred_text, target=label_text)
 
         if batch_idx == 0 and self._is_rank_zero and self._val_mode != "overlapping_val":
             pred_texts = pred_text[: self._samples_in_sample_table]
@@ -236,8 +249,8 @@ class Metrics:
                 for pred in predictions[: self._samples_in_sample_table]
             ]
 
-            self._sample_table_data[template_name] = [
-                (global_step, template_name, prompt, pred, pred_with_st, label, em)
+            self._sample_table_data[dataset_template] = [
+                (global_step, dataset_template, prompt, pred, pred_with_st, label, em)
                 for prompt, pred, pred_with_st, label, em in zip(
                     prompt_texts, pred_texts, pred_text_with_st, label_texts, em_scores
                 )
@@ -307,11 +320,11 @@ class Metrics:
             log_dict[f"per_template/{self._val_mode}_acc_{template}"] = accuracy_metric.compute().item()
 
         rougeL_per_dataset = {}
-        for template, rougeL_metric in self._rougeL_per_template.items():
+        for dataset_template, rougeL_metric in self._rougeL_per_template.items():
             rougeL = rougeL_metric.compute()["rougeL_fmeasure"].item()
-            dataset_name, template_name = template.split(";")
+            dataset_name, template_name = dataset_template.split(";")
             rougeL_per_dataset.setdefault(dataset_name, {})[template_name] = rougeL
-            log_dict[f"per_template/{self._val_mode}_rougeL_{template}"] = rougeL
+            log_dict[f"per_template/{self._val_mode}_rougeL_{dataset_template}"] = rougeL
 
         em_per_dataset = {}
         per_template_em_prefix = f"per_template/{self._val_mode}_em_"
@@ -336,7 +349,7 @@ class Metrics:
         self._running_metrics_per_template = {}
 
         if self._is_rank_zero:
-            self._checkpointer.save_checkpoint_metrics(log_dict)
+            self._checkpointer.save_checkpoint_metrics(log_dict, self._prediction_data)
         return log_dict
 
     def _log_per_dataset_metrics(self, metric_per_dataset: dict[str, dict[str, float]], metric_name: str) -> dict[str, float]:
@@ -359,7 +372,7 @@ class Metrics:
             dataset_metric_std = dataset_metric_variance**0.5
             max_metric_diff = max(metrics.values()) - min(metrics.values())
             min_performance = min(metrics.values())
-            log_dict[f"per_dataset/{self._val_mode}_{metric_name}_{dataset_name}"] = dataset_metric
+            log_dict[f"per_dataset/{self._val_mode}_{metric_name}_mean_{dataset_name}"] = dataset_metric
             log_dict[f"per_dataset/{self._val_mode}_{metric_name}_std_{dataset_name}"] = dataset_metric_std
             log_dict[f"per_dataset/{self._val_mode}_{metric_name}_max_diff_{dataset_name}"] = max_metric_diff
             log_dict[f"per_dataset/{self._val_mode}_{metric_name}_worst_template_{dataset_name}"] = min_performance

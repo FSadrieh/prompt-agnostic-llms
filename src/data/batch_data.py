@@ -3,7 +3,7 @@ from datasets import Dataset
 from print_on_steroids import logger
 
 from src.data.tokenizer import BaseTokenizer
-from src.data.utils import log_done, log_error
+from src.data.utils import get_template_name_from_template_id, log_done, log_error
 
 
 class Batcher:
@@ -157,11 +157,12 @@ def make_batch_function(
         """
         # batches is a list of all single template batches
         single_template_batches = {
-            template_name: {
+            get_template_name_from_template_id(template_name): {
                 "tokens": [],
                 "labels": [],
                 "prompt": [],
                 "generation_label": [],
+                "templates": [],
             }
             for template_name in examples["templates"][0]
         }
@@ -176,22 +177,25 @@ def make_batch_function(
             # We put each template in its own batch
             for example_tokens, example_prompt, example_template in zip(sample_tokens, sample_prompt, sample_templates):
                 try:
-                    single_template_batches[example_template]["tokens"].append(torch.tensor(example_tokens))
+                    # We encode the dataset name and example_id in the template name.
+                    # We need to extract the template name before we can group by it
+                    template = get_template_name_from_template_id(example_template)
+                    single_template_batches[template]["tokens"].append(torch.tensor(example_tokens))
                     label, generation_label = _make_labels(example_tokens, example_prompt)
-                    single_template_batches[example_template]["labels"].append(label)
+                    single_template_batches[template]["labels"].append(label)
+                    single_template_batches[template]["templates"].append(example_template)
                     if not is_training:
-                        single_template_batches[example_template]["prompt"].append(torch.tensor(example_prompt))
-                        single_template_batches[example_template]["generation_label"].append(generation_label)
+                        single_template_batches[template]["prompt"].append(torch.tensor(example_prompt))
+                        single_template_batches[template]["generation_label"].append(generation_label)
                 except KeyError:
                     # We make sure each batch has only one dataset. As we only want full batches we skip the whole batch
                     return {"batches": []}
 
         # Flush the batch
         template_batches = []
-        for template_name, single_template_batch in single_template_batches.items():
+        for single_template_batch in single_template_batches.values():
             if len(single_template_batch["tokens"]) < min_batch_size:
                 return {"batches": []}
-            single_template_batch["templates"] = [template_name] * len(single_template_batch["tokens"])
             template_batches.append(_flush_batch(single_template_batch))
 
         # The brackets are important to tell the map function that the template_batches belong together in one bigger batch
