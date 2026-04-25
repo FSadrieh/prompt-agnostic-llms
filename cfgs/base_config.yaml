@@ -26,8 +26,9 @@ overlapping_val: False # If True, uses samples from the val splits from train da
 run_test: False # Only runs tests
 test_batch_size: 32
 test_base_model: False
-checkpoint_type: last # Select between 'best', 'last', or a specific step like 'step_1000'
+checkpoint_type: best # Select between 'best', 'last', or a specific step like 'step_1000'
 test_on_val_data: True # To not poison our test set we test on the val set
+checkpoint_selection_metric: val/rougeL_mean_across_datasets
 
 checkpointer:
   _component_: torchtune.training.FullModelHFCheckpointer

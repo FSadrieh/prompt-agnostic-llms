@@ -1,7 +1,7 @@
 #!/bin/bash
-#SBATCH --job-name=Train_trl
-#SBATCH --output=slurm/output/out_trl.txt
-#SBATCH --error=slurm/error/err_trl.txt
+#SBATCH --job-name=TRL_%x
+#SBATCH --output=slurm/output/trl_%x.txt
+#SBATCH --error=slurm/error/trl_%x.txt
 #SBATCH --partition=aisc-batch
 #SBATCH --account=aisc
 #SBATCH --qos=aisc
@@ -18,5 +18,7 @@ source ~/.bash_profile
 
 conda activate tune
 
-accelerate launch --num_processes 4 trl_training.py
+EXTRA_ARGS=("$@")
+
+accelerate launch --num_processes 4 src/trl/train.py "${EXTRA_ARGS[@]}"
 

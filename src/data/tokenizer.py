@@ -109,6 +109,8 @@ def tokenize_dataset(
 ) -> Dataset:
     """Tokenizes a dataset with the given templates."""
     try:
+        if "example_id" in dataset.column_names:
+            dataset = dataset.remove_columns("example_id")
         dataset = dataset.add_column("example_id", list(range(len(dataset))))
         tokenize_function = make_tokenize_function(tokenizer, templates, dataset_id, subset)
         dataset = dataset.map(

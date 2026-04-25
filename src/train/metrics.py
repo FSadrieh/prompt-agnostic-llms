@@ -337,19 +337,19 @@ class Metrics:
         log_dict.update(self._log_per_dataset_metrics(em_per_dataset, "em"))
         log_dict.update(self._log_per_dataset_metrics(rougeL_per_dataset, "rougeL"))
 
+        torch.distributed.reduce(self._prediction_data, 0)
         if self._is_rank_zero:
             self._metric_logger.log_dict(
                 log_dict,
                 step=global_step,
             )
             self._user_logger.info(log_dict)
+            self._checkpointer.save_checkpoint_metrics(log_dict, self._prediction_data, self._val_mode)
 
         self._should_calculate_val_metrics = False
         self._running_metrics = {}
         self._running_metrics_per_template = {}
 
-        if self._is_rank_zero:
-            self._checkpointer.save_checkpoint_metrics(log_dict, self._prediction_data)
         return log_dict
 
     def _log_per_dataset_metrics(self, metric_per_dataset: dict[str, dict[str, float]], metric_name: str) -> dict[str, float]:

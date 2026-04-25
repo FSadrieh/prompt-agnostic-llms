@@ -151,6 +151,8 @@ def trl_prepare(
         logger.info(f"Loaded formatted dataset for TRL from disk. It has {len(dataset)} samples.")
         return dataset
 
+    if "example_id" in dataset.column_names:
+        dataset = dataset.remove_columns("example_id")
     dataset = dataset.add_column("example_id", list(range(len(dataset))))
     trl_dataset = dataset.map(
         trl_prompt_format,
