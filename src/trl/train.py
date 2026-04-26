@@ -12,7 +12,7 @@ def train_trl(model: str, mode: str):
 
     dataset = load_from_disk(f"/sc/projects/sci-aisc/prompt-agnostic-llms/data/full_limited/train_trl_{mode}/")
     val_dataset = load_from_disk(f"/sc/projects/sci-aisc/prompt-agnostic-llms/data/full_limited/validation_trl_{mode}/")
-    output_dir = f"/sc/projects/sci-aisc/prompt-agnostic-llms/artifacts/trl-{mode}-{model}"
+    output_dir = f"/sc/projects/sci-aisc/prompt-agnostic-llms/artifacts/trl/trl-{mode}-{model}"
     model_id = {
         "Qwen-1B": "Qwen/Qwen3-1.7B-Base",
         "Llama-1B": "meta-llama/Llama-3.2-1B",

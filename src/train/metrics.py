@@ -337,14 +337,23 @@ class Metrics:
         log_dict.update(self._log_per_dataset_metrics(em_per_dataset, "em"))
         log_dict.update(self._log_per_dataset_metrics(rougeL_per_dataset, "rougeL"))
 
-        torch.distributed.reduce(self._prediction_data, 0)
+        # Synchronize the prediction data accross ranks
+        all_predictions = [None for _ in range(self._world_size)]
+        torch.distributed.all_gather_object(all_predictions, self._prediction_data)
         if self._is_rank_zero:
+            merged_prediction_data = {}
+            for prediction_data in all_predictions:
+                for dataset_name, templates in prediction_data.items():
+                    for template_name, examples in templates.items():
+                        for example_id, data in examples.items():
+                            merged_prediction_data.setdefault(dataset_name, {}).setdefault(template_name, {})[example_id] = data
+
             self._metric_logger.log_dict(
                 log_dict,
                 step=global_step,
             )
             self._user_logger.info(log_dict)
-            self._checkpointer.save_checkpoint_metrics(log_dict, self._prediction_data, self._val_mode)
+            self._checkpointer.save_checkpoint_metrics(log_dict, merged_prediction_data, self._val_mode)
 
         self._should_calculate_val_metrics = False
         self._running_metrics = {}

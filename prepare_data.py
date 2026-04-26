@@ -392,12 +392,12 @@ class DataPreparer:
 
             def trl_func(batch):
                 # We take the first template from each batch
-                return {k: v[0] for k, v in batch.items()}
+                return {k: [v[0][0]] for k, v in batch.items()}
         elif self.cfg.trl_mode == "all":
 
             def trl_func(batch):
-                # We transofrm the per sample list to a batch of individual samples to have all templates individually
-                return {k: [x for x in v[0]] for k, v in batch.items()}
+                # We transform the per sample list to a batch of individual samples to have all templates individually
+                return {k: v[0] for k, v in batch.items()}
 
         else:
             raise ValueError(f"Invalid trl_mode: {self.cfg.trl_mode}. Must be one of 'single' or 'all'.")

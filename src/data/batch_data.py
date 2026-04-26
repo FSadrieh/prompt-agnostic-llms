@@ -78,7 +78,7 @@ def make_batch_function(
     For generation we need left padded input_ids, the raw labels and the attention mask.
     """
 
-    def _padding_helper(to_pad: list[torch.tensor], pad_token_id: int, pad_right=True) -> torch.tensor:
+    def _padding_helper(to_pad: list[torch.Tensor], pad_token_id: int, pad_right=True) -> torch.tensor:
         max_len = max(len(t) for t in to_pad)
         if pad_right:
             padded = [torch.nn.functional.pad(t, (0, max_len - t.shape[0]), value=pad_token_id) for t in to_pad]

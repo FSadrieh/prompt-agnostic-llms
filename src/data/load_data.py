@@ -102,7 +102,7 @@ def _get_collator(batch_size_per_gpu: int, rank: int, template_idx: int | None, 
         return collated_batch
 
     def collate(
-        examples: tuple[dict[str, list[dict[str, list[list[int | str]]]]]],
+        examples: list[dict[str, list[dict[str, list[list[int | str]]]]]],
     ) -> list[dict[str, torch.Tensor | str]]:
         """Collate function for single template batches data mode. Returns a list of batches, one per template."""
         collated_batch = []
@@ -111,7 +111,7 @@ def _get_collator(batch_size_per_gpu: int, rank: int, template_idx: int | None, 
         return collated_batch
 
     def collate_single_template(
-        examples: tuple[dict[str, list[dict[str, list[list[int | str]]]]]],
+        examples: list[dict[str, list[dict[str, list[list[int | str]]]]]],
     ) -> list[dict[str, torch.Tensor | str]]:
         """Collate function for single template batches data mode. Returns a single batch for the specified template index."""
         # Ensure template_idx is within dataset bounds. If we have dataset with less templates we will take the last template.
