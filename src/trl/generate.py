@@ -10,10 +10,9 @@ from print_on_steroids import logger
 from tqdm import tqdm
 from transformers import AutoModelForCausalLM, AutoProcessor, AutoTokenizer, pipeline, set_seed
 from transformers.pipelines.pt_utils import KeyDataset
-from utils import wait_for_debugger
 
 
-def generate_loop(model_name: str, mode: str):
+def generate_loop(model_name: str, mode: str, start_idx: int):
     logger.info(f"Generating with args: MODEL={model_name} MODE={mode}")
     output_dir = f"/sc/projects/sci-aisc/prompt-agnostic-llms/artifacts/trl/trl-{mode}-{model_name}"
     if os.path.exists(f"{output_dir}/generation_results.json"):
@@ -50,11 +49,31 @@ def generate_loop(model_name: str, mode: str):
 
     val_datasets = split_val_dataset_by_dataset_id(val_dataset)
     predictions = {}
-    for dataset_id, val_dataset in val_datasets.items():
+    for idx, val_dataset in enumerate(val_datasets.items()):
+        dataset_id, val_dataset = val_dataset
+        if idx < start_idx:
+            logger.info(
+                f"Skipping dataset {idx+1}/{len(val_datasets)}: {dataset_id} as it is before the"
+                f" specified start index {start_idx}."
+            )
+            continue
+        logger.info(f"Processing dataset {idx+1}/{len(val_datasets)} with ID {dataset_id} and {len(val_dataset)} samples.")
+        if os.path.exists(f"{output_dir}/generation_results_{dataset_id}.json"):
+            logger.info(
+                f"Generation results for dataset ID {dataset_id} already exist at {output_dir}/"
+                "generation_results_{dataset_id}.json. "
+                "Please remove them before running evaluation again to avoid overwriting."
+            )
+            with open(f"{output_dir}/generation_results_{dataset_id.replace('/', '_')}.json", "r", encoding="utf-8") as f:
+                predictions[dataset_id] = json.load(f)
+            continue
         label_length = get_label_length(val_dataset, process)
         generation_kwargs["max_new_tokens"] = label_length + assistant_start_len
         predictions[dataset_id] = defaultdict(dict)
-        val_dataset = val_dataset.select(range(min(8, len(val_dataset)))) if args.debug else val_dataset
+        logger.info(
+            f"Generating for dataset ID {dataset_id} with {len(val_dataset)} samples and"
+            f" max_new_tokens={generation_kwargs['max_new_tokens']}."
+        )
         for idx, out in enumerate(
             tqdm(
                 pipe(KeyDataset(val_dataset, "prompt"), **generation_kwargs, num_workers=8, return_tensors=True),
@@ -74,7 +93,7 @@ def generate_loop(model_name: str, mode: str):
             }
 
         with open(
-            f"{output_dir}/generation_results_{dataset_id}.json",
+            f"{output_dir}/generation_results_{dataset_id.replace('/', '_')}.json",
             "w",
             encoding="utf-8",
         ) as f:
@@ -145,7 +164,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Train or evaluate TRL models.")
     parser.add_argument("mode", choices=["single", "all"])
     parser.add_argument("model", choices=["Qwen-1B", "Llama-1B", "Gemma-31B"])
-    parser.add_argument("--debug", action="store_true")
+    parser.add_argument("--start_idx", type=int, default=0)
     return parser.parse_args()
 
 
@@ -153,6 +172,4 @@ if __name__ == "__main__":
     args = parse_args()
     set_seed(42)
     os.environ["HF_HOME"] = "/sc/projects/sci-aisc/prompt-agnostic-llms/.cache"
-    if args.debug:
-        wait_for_debugger(True)
-    generate_loop(args.model, args.mode)
+    generate_loop(args.model, args.mode, args.start_idx)

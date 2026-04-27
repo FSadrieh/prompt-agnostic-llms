@@ -132,7 +132,7 @@ def tokenize_dataset(
         os.makedirs(tokenized_dataset_path, exist_ok=True)
         logger.error(f"Error processing dataset {dataset_id}: {e}")
         log_error(tokenized_dataset_path, e)
-        raise e
+        raise
 
 
 def make_tokenize_function(
