@@ -26,6 +26,8 @@ TARGET_COLUMNS = [
     "rougeL",
 ]
 
+ROUGE = ROUGEScore(rouge_keys=("rougeL",))
+
 
 def _as_text(value: Any) -> str:
     if value is None:
@@ -42,9 +44,9 @@ def _as_text(value: Any) -> str:
 
 
 def _rouge_l_f1(prediction: str, label: str) -> float:
-    rouge = ROUGEScore(rouge_keys=("rougeL",))
-    rouge.update(preds=prediction, target=label)
-    return rouge.compute()["rougeL_fmeasure"].item()
+    ROUGE.reset()
+    ROUGE.update(preds=prediction, target=label)
+    return ROUGE.compute()["rougeL_fmeasure"].item()
 
 
 def _compute_em(prediction: str, label: str) -> int:
