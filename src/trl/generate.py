@@ -58,10 +58,10 @@ def generate_loop(model_name: str, mode: str, start_idx: int):
             )
             continue
         logger.info(f"Processing dataset {idx+1}/{len(val_datasets)} with ID {dataset_id} and {len(val_dataset)} samples.")
-        if os.path.exists(f"{output_dir}/generation_results_{dataset_id}.json"):
+        if os.path.exists(f"{output_dir}/generation_results_{dataset_id.replace('/', '_')}.json"):
             logger.info(
                 f"Generation results for dataset ID {dataset_id} already exist at {output_dir}/"
-                "generation_results_{dataset_id}.json. "
+                f"generation_results_{dataset_id.replace('/', '_')}.json. "
                 "Please remove them before running evaluation again to avoid overwriting."
             )
             with open(f"{output_dir}/generation_results_{dataset_id.replace('/', '_')}.json", "r", encoding="utf-8") as f:
@@ -97,7 +97,7 @@ def generate_loop(model_name: str, mode: str, start_idx: int):
             "w",
             encoding="utf-8",
         ) as f:
-            json.dump(predictions, f, indent=4)
+            json.dump(predictions[dataset_id], f, indent=4)
 
     with open(
         f"{output_dir}/generation_results.json",
