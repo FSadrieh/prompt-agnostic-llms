@@ -61,15 +61,33 @@ def get_model_cfg(model_name: str, project_dir: str) -> dict:
         "Qwen-1B": {
             "tokenizer": {
                 "_component_": "torchtune.models.qwen3.qwen3_tokenizer",
-                "path": f"{model_dir}/Qwen3-1.7B/vocab.json",
-                "merges_file": f"{model_dir}/Qwen3-1.7B/merges.txt",
+                "path": f"{model_dir}/Qwen3-1.7B-Base/vocab.json",
+                "merges_file": f"{model_dir}/Qwen3-1.7B-Base/merges.txt",
+                "max_seq_len": None,
+            },
+            "model": {  # Tune only knows the instruct model for Qwen
+                "_component_": "torchtune.models.qwen3.qwen3_1_7b_instruct",
+            },
+            "checkpointer": {
+                "checkpoint_dir": f"{model_dir}/Qwen3-1.7B-Base",
+                "checkpoint_files": [
+                    "model.safetensors",
+                ],
+                "model_type": "QWEN3",
+            },
+        },
+        "Qwen-1B-Instruct": {
+            "tokenizer": {
+                "_component_": "torchtune.models.qwen3.qwen3_tokenizer",
+                "path": f"{model_dir}/Qwen3-1.7B-Instruct/vocab.json",
+                "merges_file": f"{model_dir}/Qwen3-1.7B-Instruct/merges.txt",
                 "max_seq_len": None,
             },
             "model": {
                 "_component_": "torchtune.models.qwen3.qwen3_1_7b_instruct",
             },
             "checkpointer": {
-                "checkpoint_dir": f"{model_dir}/Qwen3-1.7B",
+                "checkpoint_dir": f"{model_dir}/Qwen3-1.7B-Instruct",
                 "checkpoint_files": [
                     "model-00001-of-00002.safetensors",
                     "model-00002-of-00002.safetensors",

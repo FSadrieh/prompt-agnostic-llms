@@ -44,6 +44,8 @@ class Gradients:
         self._trim_mode = trim_mode
         self._aggregate = self.set_gradient_aggregation(gradient_aggregation_type, shard_size)
 
+        self._log_grad_func = self._metrics.get_log_gradient_metrics_func()
+
         self._clip_grad_norm = clip_grad_norm
         self._grad_scaler = training.scale_grads_
 
@@ -155,7 +157,7 @@ class Gradients:
                 self._local_grads += aggregated_grads
             del aggregated_grads
 
-        self._metrics.log_gradient_metrics(grads_per_template, agg_metrics)
+        self._log_grad_func(grads_per_template, agg_metrics)
 
     def set_gradient_aggregation(
         self,

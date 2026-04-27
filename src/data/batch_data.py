@@ -1,23 +1,20 @@
 import torch
 from datasets import Dataset
 from print_on_steroids import logger
-from transformers import PreTrainedTokenizerFast
 
-from src.data.utils import log_done, log_error
+from src.data.tokenizer import BaseTokenizer
+from src.data.utils import get_template_name_from_template_id, log_done, log_error
 
 
 class Batcher:
     """Batches the tokenized dataset according to the specified data mode."""
 
-    def __init__(self, tokenizer: PreTrainedTokenizerFast, preprocessing_workers: int, seed: int):
-        self.tokenizer = tokenizer
+    def __init__(self, tokenizer: BaseTokenizer, preprocessing_workers: int, seed: int):
         self.preprocessing_workers = preprocessing_workers
         self.seed = seed
-        # Set the pad token id. For Llama we use <|finetune_right_pad_id|> as pad token, for Qwen we use <|fim_pad|>.
-        try:
-            self.pad_token_id = tokenizer.special_tokens["<|finetune_right_pad_id|>"]
-        except KeyError:
-            self.pad_token_id = tokenizer.special_tokens["<|fim_pad|>"]
+        self._finetune_pad_token_id = tokenizer.finetune_pad_id
+        self._label_pad_token_id = -100
+        self._generation_pad_token_id = tokenizer.pad_id
 
     def batch_data(
         self,
@@ -33,17 +30,20 @@ class Batcher:
         )
         dataset = tokenized_dataset.map(
             make_batch_function(
-                self.tokenizer,
-                is_training,
-                self.pad_token_id,
                 batch_size,
+                self._finetune_pad_token_id,
+                self._label_pad_token_id,
+                self._generation_pad_token_id,
+                is_training,
             ),
             batched=True,
             batch_size=batch_size,  # Keep it this way to only need to flush once
             remove_columns=tokenized_dataset.column_names,
             num_proc=batch_preprocessing_workers,
             desc="Batching dataset",
+            load_from_cache_file=False,
         )
+        dataset.cleanup_cache_files()
         logger.info(
             f"Finished batching dataset. It has {len(dataset)} batches."
             f" Theoretically it should have around {len(tokenized_dataset) / batch_size} batches."
@@ -60,10 +60,11 @@ class Batcher:
 
 
 def make_batch_function(
-    tokenizer: PreTrainedTokenizerFast,
-    is_training: bool,
-    pad_token_id: int,
     min_batch_size: int,
+    finetune_pad_token_id: int,
+    label_pad_token_id: int,
+    generation_pad_token_id: int,
+    is_training: bool,
 ):
     """
     Return the preprocessing function for the dataset.
@@ -77,12 +78,12 @@ def make_batch_function(
     For generation we need left padded input_ids, the raw labels and the attention mask.
     """
 
-    def _padding_helper(to_pad: list[torch.tensor], pad_right=True, pad_id: int = tokenizer.pad_id) -> torch.tensor:
+    def _padding_helper(to_pad: list[torch.Tensor], pad_token_id: int, pad_right=True) -> torch.tensor:
         max_len = max(len(t) for t in to_pad)
         if pad_right:
-            padded = [torch.nn.functional.pad(t, (0, max_len - t.shape[0]), value=pad_id) for t in to_pad]
+            padded = [torch.nn.functional.pad(t, (0, max_len - t.shape[0]), value=pad_token_id) for t in to_pad]
         else:
-            padded = [torch.nn.functional.pad(t, (max_len - t.shape[0], 0), value=pad_id) for t in to_pad]
+            padded = [torch.nn.functional.pad(t, (max_len - t.shape[0], 0), value=pad_token_id) for t in to_pad]
         return torch.stack(padded)
 
     def _make_labels(example_tokens: list[int], example_prompt: list[int]) -> tuple[torch.tensor, torch.tensor]:
@@ -113,19 +114,27 @@ def make_batch_function(
         # We find the maximum length in the batch and pad the input
         batch["tokens"] = _padding_helper(
             batch["tokens"],
+            pad_token_id=finetune_pad_token_id,
             pad_right=True,
-            pad_id=pad_token_id,
         )
         batch["labels"] = _padding_helper(
             batch["labels"],
+            pad_token_id=label_pad_token_id,
             pad_right=True,
-            pad_id=-100,
         )
-        batch["attention_mask"] = batch["tokens"].ne(pad_token_id)
+        batch["attention_mask"] = batch["tokens"].ne(finetune_pad_token_id)
 
         if not is_training:
-            batch["prompt"] = _padding_helper(batch["prompt"], pad_right=False).long()
-            batch["generation_label"] = _padding_helper(batch["generation_label"], pad_right=True).long()
+            batch["prompt"] = _padding_helper(
+                batch["prompt"],
+                pad_token_id=generation_pad_token_id,
+                pad_right=False,
+            ).long()
+            batch["generation_label"] = _padding_helper(
+                batch["generation_label"],
+                pad_token_id=generation_pad_token_id,
+                pad_right=True,
+            ).long()
 
         return batch
 
@@ -148,11 +157,12 @@ def make_batch_function(
         """
         # batches is a list of all single template batches
         single_template_batches = {
-            template_name: {
+            get_template_name_from_template_id(template_name): {
                 "tokens": [],
                 "labels": [],
                 "prompt": [],
                 "generation_label": [],
+                "templates": [],
             }
             for template_name in examples["templates"][0]
         }
@@ -167,22 +177,25 @@ def make_batch_function(
             # We put each template in its own batch
             for example_tokens, example_prompt, example_template in zip(sample_tokens, sample_prompt, sample_templates):
                 try:
-                    single_template_batches[example_template]["tokens"].append(torch.tensor(example_tokens))
+                    # We encode the dataset name and example_id in the template name.
+                    # We need to extract the template name before we can group by it
+                    template = get_template_name_from_template_id(example_template)
+                    single_template_batches[template]["tokens"].append(torch.tensor(example_tokens))
                     label, generation_label = _make_labels(example_tokens, example_prompt)
-                    single_template_batches[example_template]["labels"].append(label)
+                    single_template_batches[template]["labels"].append(label)
+                    single_template_batches[template]["templates"].append(example_template)
                     if not is_training:
-                        single_template_batches[example_template]["prompt"].append(torch.tensor(example_prompt))
-                        single_template_batches[example_template]["generation_label"].append(generation_label)
+                        single_template_batches[template]["prompt"].append(torch.tensor(example_prompt))
+                        single_template_batches[template]["generation_label"].append(generation_label)
                 except KeyError:
                     # We make sure each batch has only one dataset. As we only want full batches we skip the whole batch
                     return {"batches": []}
 
         # Flush the batch
         template_batches = []
-        for template_name, single_template_batch in single_template_batches.items():
+        for single_template_batch in single_template_batches.values():
             if len(single_template_batch["tokens"]) < min_batch_size:
                 return {"batches": []}
-            single_template_batch["templates"] = [template_name] * len(single_template_batch["tokens"])
             template_batches.append(_flush_batch(single_template_batch))
 
         # The brackets are important to tell the map function that the template_batches belong together in one bigger batch

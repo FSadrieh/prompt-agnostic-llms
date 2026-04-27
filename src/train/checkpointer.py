@@ -85,19 +85,16 @@ class Checkpointer:
             if os.path.exists(os.path.join(checkpoint_dir, "metrics.json")):
                 with open(os.path.join(checkpoint_dir, "metrics.json"), "r") as f:
                     metrics = json.load(f)
-                checkpoint_performance.append((checkpoint_dir, metrics.get("val/acc_mean_across_datasets", 0)))
+                checkpoint_performance.append((checkpoint_dir, metrics.get(self._cfg.checkpoint_selection_metric, 0)))
         if os.path.exists(os.path.join(self._output_dir, "config.json")):
             with open(os.path.join(self._output_dir, "metrics.json"), "r") as f:
                 metrics = json.load(f)
-            checkpoint_performance.append((self._output_dir, metrics.get("val/acc_mean_across_datasets", 0)))
+            checkpoint_performance.append((self._output_dir, metrics.get(self._cfg.checkpoint_selection_metric, 0)))
         if checkpoint_performance:
             # We load the checkpoint with the best performance on the validation set
             selected_checkpoint = max(checkpoint_performance, key=lambda x: x[1])[0]
             return selected_checkpoint
-        else:
-            raise ValueError(
-                f"No checkpoint directories with metrics found in {self._output_dir}. Cannot load best checkpoint."
-            )
+        raise ValueError(f"No checkpoint directories with metrics found in {self._output_dir}. Cannot load best checkpoint.")
 
     def save_checkpoint(
         self,
@@ -128,10 +125,15 @@ class Checkpointer:
         # After saving the checkpoint, we can safely update the current checkpoint directory
         self.current_checkpoint_dir = self._output_dir + f"/step_{global_step}"
 
-    def save_checkpoint_metrics(self, log_dict: dict[str, Any]) -> None:
+    def save_checkpoint_metrics(self, log_dict: dict[str, Any], prediction_data: dict[str, Any], val_mode: str) -> None:
         """
         Saves the current metrics to a checkpoint. This is useful for keeping track of the best checkpoint.
         """
-        if self.current_checkpoint_dir != self._base_checkpoint:
-            with open(os.path.join(self.current_checkpoint_dir, "metrics.json"), "w") as f:
+        if self.current_checkpoint_dir != self._base_checkpoint or val_mode == "test":
+            metric_filename = "metrics.json" if val_mode != "test" else "test_metrics.json"
+            prediction_data_filename = "prediction_data.json" if val_mode != "test" else "test_prediction_data.json"
+            self._logger.info(f"Saving checkpoint metrics to {self.current_checkpoint_dir} for val_mode {val_mode}")
+            with open(os.path.join(self.current_checkpoint_dir, metric_filename), "w") as f:
                 json.dump(log_dict, f)
+            with open(os.path.join(self.current_checkpoint_dir, prediction_data_filename), "w") as f:
+                json.dump(prediction_data, f)

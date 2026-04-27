@@ -15,6 +15,8 @@ def get_dataloaders(
     test_on_val_data: bool,
     world_size: int,
     rank: int,
+    template_idx: int | None,
+    overlapping_val: bool,
 ) -> dict[str, StatefulDataLoader | None]:
     """Function to get the dataloaders for training, validation and testing.
 
@@ -25,8 +27,13 @@ def get_dataloaders(
         run_test (bool): Whether to only load the test dataloader.
         batch_sizes (dict[str, int]): Batch sizes for train, validation and test.
         test_on_val_data (bool): Whether to use validation data for testing.
+        world_size (int): Number of GPUs used for training.
+        rank (int): Rank of the current GPU.
+        template_idx (int | None): If not None, the index of the template to use for training.
+        overlapping_val (bool): Whether to use overlapping validation data for validation.
     Returns:
-        dict[str, StatefulDataLoader | None]: Dictionary containing the train, validation and test dataloaders.
+        dict[str, StatefulDataLoader | None]: Dictionary containing the train, validation, overlapping_val,
+        and test dataloaders.
 
     Hint: You must first prepare the data using the prepare_data.py script before using this function.
     """
@@ -39,10 +46,12 @@ def get_dataloaders(
 
     if not run_test:
         splits = ["train", "validation"]
+        if overlapping_val:
+            splits.append("overlapping_val")
     else:
         splits = ["validation"] if test_on_val_data else ["test"]
 
-    dataloaders = {"train": None, "validation": None, "test": None}
+    dataloaders = {"train": None, "validation": None, "overlapping_val": None, "test": None}
 
     for split in splits:
         assert (
@@ -59,7 +68,7 @@ def get_dataloaders(
         dataloaders[split] = StatefulDataLoader(
             dataset=dataset,
             batch_size=1,
-            collate_fn=_get_collator(batch_size_per_gpu, rank),
+            collate_fn=_get_collator(batch_size_per_gpu, rank, template_idx, split == "train"),
             drop_last=False,
         )
 
@@ -77,7 +86,7 @@ def _get_dataset(dataset_args: dict) -> None:
         raise OSError("Could not load processed dataset! Make sure to prepare it.") from exc
 
 
-def _get_collator(batch_size_per_gpu: int, rank: int):
+def _get_collator(batch_size_per_gpu: int, rank: int, template_idx: int | None, is_train: bool):
     def _collate_single_template_batch(
         batch: dict[str, list[list[int | str]]],
     ) -> dict[str, torch.Tensor | list[str]]:
@@ -93,12 +102,23 @@ def _get_collator(batch_size_per_gpu: int, rank: int):
         return collated_batch
 
     def collate(
-        examples: tuple[dict[str, list[dict[str, list[list[int | str]]]]]],
+        examples: list[dict[str, list[dict[str, list[list[int | str]]]]]],
     ) -> list[dict[str, torch.Tensor | str]]:
         """Collate function for single template batches data mode. Returns a list of batches, one per template."""
         collated_batch = []
         for example in examples[0]["batches"]:
             collated_batch.append(_collate_single_template_batch(example))
         return collated_batch
+
+    def collate_single_template(
+        examples: list[dict[str, list[dict[str, list[list[int | str]]]]]],
+    ) -> list[dict[str, torch.Tensor | str]]:
+        """Collate function for single template batches data mode. Returns a single batch for the specified template index."""
+        # Ensure template_idx is within dataset bounds. If we have dataset with less templates we will take the last template.
+        idx = max(min(template_idx, len(examples[0]["batches"]) - 1), 0)
+        return [_collate_single_template_batch(examples[0]["batches"][idx])]
+
+    if template_idx is not None and is_train:
+        return collate_single_template
 
     return collate

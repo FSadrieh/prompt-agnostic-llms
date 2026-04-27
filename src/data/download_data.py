@@ -15,6 +15,8 @@ def get_dataset(
     subset: str | None,
     hf_split: str,
     is_old_dataset: bool,
+    override: bool,
+    trl_mode: str | None,
 ) -> tuple[Dataset | None, list[tuple[str, TemplateCollection]] | None, int | None, bool, bool]:
     """
     Try to load a dataset first from batched then tokenized cache, then from raw dataset cache,
@@ -27,6 +29,7 @@ def get_dataset(
         subset (str | None): The subset of the dataset, if applicable.
         hf_split (str): The split of the dataset on HuggingFace.
         is_old_dataset (bool): Whether to load the dataset with the old version of datasets.
+        override (bool): Whether to override already prepared datasets.
     Returns:
         dataset (Dataset | None): The loaded dataset. Can be already tokenized or raw, depending on what is available.
         templates ( list[tuple[str, TemplateCollection]] | None): The templates for the dataset (majority templates first).
@@ -37,30 +40,44 @@ def get_dataset(
         already_tokenized (bool): Whether the loaded dataset was already tokenized.
     """
 
-    # Step 1: Try to load batched dataset from disk
-    if check_done(individual_dataset_paths["batched"]):
-        batched_dataset = try_to_load_dataset(individual_dataset_paths["batched"], hf_split, f"Batched {hf_dataset_id}")
-        if batched_dataset:
-            return batched_dataset, None, None, True, True
+    def remove_done_marker(path: str):
+        logger.warning(f"Corrupted batched dataset at {path}.It has a DONE-marker but failed to load. Reprocessing...")
+        for marker_name in ["DONE.json", "ERROR.json"]:
+            marker_path = os.path.join(path, marker_name)
+            if os.path.exists(marker_path):
+                try:
+                    os.remove(marker_path)
+                except Exception as e:
+                    logger.warning(f"Failed to remove {marker_name} marker at {path}: {e}")
 
-        logger.warning(
-            f"Corrupted batched dataset at {individual_dataset_paths['batched']}."
-            "It has a DONE-marker but failed to load. Rebatching..."
-        )
-        # Delete corrupted done marker
-        os.remove(os.path.join(individual_dataset_paths["batched"], "DONE"))
+    if trl_mode is None:
+        # Step 1: Try to load batched dataset from disk
+        if check_done(individual_dataset_paths["batched"]):
+            batched_dataset = try_to_load_dataset(individual_dataset_paths["batched"], hf_split, f"Batched {hf_dataset_id}")
+            if batched_dataset and not override:
+                return batched_dataset, None, None, True, True
+            remove_done_marker(individual_dataset_paths["batched"])
 
-    # Step 2: Try to load tokenized dataset from disk
-    if check_done(individual_dataset_paths["tokenized"]):
-        tokenized_dataset = try_to_load_dataset(
-            individual_dataset_paths["tokenized"],
-            hf_split,
-            f"Tokenized {hf_dataset_id}",
-        )
-        assert (
-            tokenized_dataset
-        ), f"Corrupted tokenized dataset at {individual_dataset_paths['tokenized']}. It has a DONE-marker but failed to load."
-        return tokenized_dataset, None, None, False, True
+        # Step 2: Try to load tokenized dataset from disk
+        if check_done(individual_dataset_paths["tokenized"]):
+            tokenized_dataset = try_to_load_dataset(
+                individual_dataset_paths["tokenized"],
+                hf_split,
+                f"Tokenized {hf_dataset_id}",
+            )
+            if tokenized_dataset and not override:
+                return tokenized_dataset, None, None, False, True
+            remove_done_marker(individual_dataset_paths["tokenized"])
+    else:
+        if check_done(individual_dataset_paths["trl"]):
+            trl_dataset = try_to_load_dataset(
+                individual_dataset_paths["trl"],
+                hf_split,
+                f"TRL {hf_dataset_id}",
+            )
+            if trl_dataset and not override:
+                return trl_dataset, None, None, False, True
+            remove_done_marker(individual_dataset_paths["trl"])
 
     # Step 2: Try to load raw dataset from centralized cache
     raw_dataset_path = individual_dataset_paths["raw"]
@@ -69,9 +86,8 @@ def get_dataset(
     templates_path = os.path.join(raw_dataset_path, "templates.pkl")
     if check_done(raw_dataset_path):
         raw_dataset = try_to_load_dataset(raw_dataset_path, hf_split, f"Raw {hf_dataset_id}")
-        assert (
-            raw_dataset
-        ), f"Corrupted raw dataset at {individual_dataset_paths['raw']}. It has a DONE-marker but failed to load."
+        if not raw_dataset:
+            remove_done_marker(raw_dataset_path)
         try:
             with open(templates_path, "rb") as f:
                 template_info = pickle.load(f)

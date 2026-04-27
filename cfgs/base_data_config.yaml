@@ -7,39 +7,44 @@ model_name: null
 
 ### Shared config
 project_dir: /sc/projects/sci-aisc/prompt-agnostic-llms
-preprocessing_workers: 64
+preprocessing_workers: 32
 seed: 42
 debug: False
 
 splits:
   - train
   - validation
+  - overlapping_val
   - test
 
 train_batch_size: 16
-batch_size_val: 32
-batch_size_test: 32
+val_batch_size: 32
+test_batch_size: 32
 
 ### Individual datasets config
 should_prepare_individual_datasets: False # Whether to prepare the individual datasets.
 launch_sbatch: True # Whether to use a slurm array for the preprocessing. Much faster!
 only_get_status: False # Gives the status of the preprocessing without launching new jobs.
+override_dataset: False # Whether to override already prepared datasets. Currently only keeps the raw datasets
 
 
 ### Merged dataset config
-dataset_name: full
+dataset_name: full_limited
 
 individual_dataset_list: all # Name of a dictionary in src/data/dataset_definition.py that specifies which dataset to merge
 
 
 # Only merge parts of the datasets
-limit_batches_per_dataset_split: # Set to a positive integer to limit the number of batches per dataset. Only applied after shuffling.
-  - 700 # train
-  - 64 # validation
-  - 64 # test
+limit_samples_per_dataset_split: # Set to a positive integer to limit the number of samples per dataset. Only applied after shuffling.
+  - 8192 # train
+  - 2048 # validation
+  - 2048 # overlapping_val
+  - 2048 # test
 
 # Template mode for data preprocessing
 #   1. majority: We only use the majority templates.
 #   2. other: We only use the other templates.
 #   3. all: We use all templates.
 template_mode: all
+
+trl_mode: null # Select between "single" (train with one template) and "all" (train with all templates)

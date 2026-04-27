@@ -9,7 +9,6 @@ import sys
 import time
 from typing import Any, Optional, Union
 
-import debugpy
 import torch
 from omegaconf import DictConfig
 from torch import nn
@@ -31,10 +30,12 @@ from torchtune.training.quantization import convert_to_float8_training
 from tqdm import tqdm
 
 from src.data.load_data import get_dataloaders
+from src.data.tokenizer import BaseTokenizer, get_tokenizer
 from src.train.checkpointer import Checkpointer
 from src.train.gradients import FakeGradients, Gradients
 from src.train.metrics import Metrics
 from src.train.models import merge_model_config
+from src.utils import wait_for_debugger
 
 
 class FullFinetuneRecipeDistributed(FTRecipeInterface):
@@ -198,6 +199,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._eval_batches = cfg.get("eval_batches", 0)
         self._run_test = cfg.get("run_test", False)
         self.test_on_val_data = cfg.test_on_val_data
+        self._overlapping_val = cfg.overlapping_val
 
         generator_args = {
             "do_sample": cfg.generation.get("do_sample", False),
@@ -216,6 +218,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self._log_peak_memory_stats,
             generator_args,
             self._checkpointer,
+            cfg.template_idx,
         )
 
         # ==================== Gradients ========================
@@ -278,7 +281,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             ac_mode=cfg.get("ac_mode", None),
             ac_option=cfg.get("ac_option", None),
         )
-        tokenizer = config.instantiate(cfg.tokenizer)
+        tokenizer: BaseTokenizer = get_tokenizer(cfg.tokenizer)
 
         if cfg.get("resize_token_embeddings", False):
             resize_token_embeddings(self._model, tokenizer.vocab_size)
@@ -304,26 +307,33 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         ### OWN CODE ####
         # ==================== CUSTOM DATA CONFIGURATION ====================
-        tokenizer_name = cfg.tokenizer._component_.split(".")[-1]
         batch_sizes = {
-            "train": cfg.batch_size,
-            "validation": cfg.get("batch_size_val", cfg.batch_size),
-            "test": cfg.get("batch_size_test", cfg.batch_size),
+            "train": cfg.train_batch_size,
+            "validation": cfg.val_batch_size,
+            "overlapping_val": cfg.val_batch_size,
+            "test": cfg.test_batch_size,
         }
 
-        self._dataloader, self._val_dataloader, self._test_dataloader = get_dataloaders(
+        dataloaders = get_dataloaders(
             self._data_location,
             self._dataset_name,
-            tokenizer_name,
+            tokenizer.name,
             cfg.run_test,
             batch_sizes,
             self.test_on_val_data,
             self.world_size,
             self.rank,
-        ).values()
+            cfg.template_idx,
+            self._overlapping_val,
+        )
+        self._dataloader, self._val_dataloader, self._overlapping_val_dataloader, self._test_dataloader = (
+            dataloaders["train"],
+            dataloaders["validation"],
+            dataloaders["overlapping_val"],
+            dataloaders["test"],
+        )
 
         # ==================== Setup Helper classes ====================
-        tokenizer.pad_id = tokenizer.eos_id
         self._metrics.setup(
             self._model_module.tok_embeddings.weight.shape[0],  # vocab size
             tokenizer,
@@ -380,7 +390,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         Returns:
             lr_scheduler (Optional[Optimizer]): The learning rate scheduler.
         """
-        if cfg_lr_scheduler is None:
+        if cfg_lr_scheduler is None or cfg_lr_scheduler.get("_component_", None) is None:
             if self._is_rank_zero:
                 self._logger.info("No learning rate scheduler configured. Using constant learning rate.")
             return None
@@ -568,7 +578,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         """
 
         for single_template_batch in template_grouped_batches:
-            template = single_template_batch.pop("templates", None)[0]
+            templates = single_template_batch.pop("templates", None)
             utils.batch_to_device(single_template_batch, self._device)
             # Calculate the number of unmasked tokens in the current batch
             current_num_tokens = (single_template_batch["labels"] != self._loss_fn.ignore_index).sum()
@@ -584,7 +594,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 self.global_step,
                 batch_idx,
                 single_template_batch,
-                template,
+                templates,
                 logits,
                 current_loss,
                 current_num_tokens,
@@ -597,21 +607,26 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._gradients.aggregate_gradients(is_train)
         self._metrics.log_batch_metrics(self.global_step, batch_idx)
 
-    def validate(self, is_test: bool = False, test_on_val_data: bool = True) -> dict[str, float]:
+    def validate(self, val_mode: str, test_on_val_data: bool = True) -> dict[str, float]:
         """
         Run validation loop and return average validation loss.
 
         The validation loop includes teacher forcing loss and gradient computation; and generation.
         """
         self._model.eval()
-        self._metrics.setup_validation_metrics(is_test)
+        self._metrics.setup_validation_metrics(val_mode)
 
-        dataloader = self._test_dataloader if is_test and not test_on_val_data else self._val_dataloader
+        if val_mode == "test" and not test_on_val_data:
+            dataloader = self._test_dataloader
+        elif val_mode == "overlapping_val":
+            dataloader = self._overlapping_val_dataloader
+        else:
+            dataloader = self._val_dataloader
 
         for batch_idx, template_grouped_batches in tqdm(
             enumerate(dataloader),
             disable=not self._is_rank_zero,
-            desc="Validating" if not is_test else "Testing",
+            desc=f"Running validation with {val_mode}",
             total=self._eval_batches if self._eval_batches > 0 else len(dataloader),
         ):
             if batch_idx >= self._eval_batches and self._eval_batches > 0:
@@ -635,13 +650,15 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._profiler.start()
 
         if self._run_test:
-            self.validate(is_test=True, test_on_val_data=self.test_on_val_data)
+            self.validate("test", test_on_val_data=self.test_on_val_data)
             self._profiler.stop()
             return
 
         # Validate before training starts
         if self._run_val_every_n_steps is not None:
-            self.validate()
+            self.validate("val")
+            if self._overlapping_val:
+                self.validate("overlapping_val")
 
         self._metrics.setup_training_metrics()
 
@@ -706,7 +723,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                             curr_epoch,
                             self.global_step,
                         )
-                        self.validate()
+                        self.validate("val")
+                        if self._overlapping_val:
+                            self.validate("overlapping_val")
 
                 if ((idx + 1) // self._gradient_accumulation_steps) == self.max_steps_per_epoch:
                     break
@@ -740,16 +759,6 @@ def get_rank() -> int:
             return 0
     else:
         return torch.distributed.get_rank()
-
-
-def wait_for_debugger(is_rank_zero: bool):
-    port = 56789
-    if is_rank_zero:
-        debugpy.listen(("0.0.0.0", port))
-        print(
-            f"Waiting for client to attach on port {port}... NOTE: if using docker, you need to forward the port with -p {port}:{port}."  # noqa: E501
-        )
-        debugpy.wait_for_client()
 
 
 @config.parse

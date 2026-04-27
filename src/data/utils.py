@@ -24,6 +24,7 @@ def get_individual_dataset_paths(
     )
     return {
         "raw": os.path.join(dataset_folder, "raw"),
+        "trl": os.path.join(dataset_folder, "trl"),
         "tokenized": os.path.join(dataset_folder, "tokenized", tokenizer_name),
         "batched": os.path.join(dataset_folder, "batched", tokenizer_name, str(batch_size)),
         "properties": os.path.join(dataset_folder, "dataset_properties.json"),
@@ -36,13 +37,14 @@ def get_processed_dataset_path(
     tokenizer_name: str,
     split: str,
     batch_size: int,
+    trl_mode: str | None = None,
 ) -> str:
     """Returns the path for the final processed dataset.
     It follows the structure: data/<dataset_name>/<tokenizer_name>_<split>_<batch_size>"""
     return os.path.join(
         data_location,
         dataset_name,
-        f"{tokenizer_name}_{split}_{batch_size}",
+        f"{tokenizer_name}_{split}_{batch_size}" if trl_mode is None else f"{split}_trl_{trl_mode}",
     )
 
 
@@ -141,3 +143,9 @@ def read_properties(properties_path: str) -> dict:
     with open(properties_path, "r") as f:
         properties = json.load(f)
     return properties
+
+
+def get_template_name_from_template_id(template_id: str) -> str:
+    """Extract the template name from the template id. The template id has the format
+    {dataset_id}_{subset};{template_name};{example_id}"""
+    return template_id.split(";")[1]

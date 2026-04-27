@@ -21,20 +21,20 @@ from src.train.models import merge_model_config
 def get_batch_sizes(cfg: DictConfig) -> dict[str, int]:
     return {
         "train": int(cfg.train_batch_size),
-        "validation": int(cfg.batch_size_val),
-        "test": int(cfg.batch_size_test),
+        "validation": int(cfg.val_batch_size),
+        "test": int(cfg.test_batch_size),
     }
 
 
 def get_split_limit_batches(cfg: DictConfig, split_index: int, split: str) -> Optional[int]:
-    limits = cfg.get("limit_batches_per_dataset_split")
+    limits = cfg.get("limit_samples_per_dataset_split")
     if limits is None:
         return None
 
     try:
         raw_limit = limits[split_index]
     except (IndexError, TypeError):
-        logger.warning(f"No limit_batches_per_dataset_split value configured for split {split}.")
+        logger.warning(f"No limit_samples_per_dataset_split value configured for split {split}.")
         return None
 
     if raw_limit is None:
@@ -43,7 +43,7 @@ def get_split_limit_batches(cfg: DictConfig, split_index: int, split: str) -> Op
     try:
         limit = int(raw_limit)
     except (TypeError, ValueError):
-        logger.warning(f"Invalid limit_batches_per_dataset_split value {raw_limit} for split {split}.")
+        logger.warning(f"Invalid limit_samples_per_dataset_split value {raw_limit} for split {split}.")
         return None
 
     if limit <= 0:

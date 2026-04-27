@@ -1,4 +1,5 @@
 import time
+from collections import deque
 
 import torch
 from torchmetrics import Accuracy
@@ -6,8 +7,9 @@ from torchmetrics.text import BLEUScore, Perplexity, ROUGEScore, SQuAD
 from torchtune import training
 
 import wandb
+from src.data.tokenizer import BaseTokenizer
 from src.train.checkpointer import Checkpointer
-from src.train.generate import Generator, populate_sample_table
+from src.train.generate import Generator
 
 
 class Metrics:
@@ -25,6 +27,7 @@ class Metrics:
         log_peak_memory_stats: bool,
         generator_args: dict,
         checkpointer: Checkpointer,
+        template_idx: int | None,
     ):
         self._device = device
         self._dtype = dtype
@@ -44,6 +47,7 @@ class Metrics:
             dist_sync_on_step=True,
         ).to(self._device)
         self._rouge = ROUGEScore(
+            rouge_keys=("rougeL",),
             dist_sync_on_step=True,
         ).to(self._device)
         self._bleu = BLEUScore(
@@ -54,6 +58,7 @@ class Metrics:
         self._gradient_metrics = {}
         self._running_metrics = {}
         self._running_metrics_per_template = {}
+        self._loss_window = deque(maxlen=50)
 
         # Generator args
         self._generator = Generator(**generator_args)
@@ -73,13 +78,13 @@ class Metrics:
         self._samples_in_sample_table = 2
 
         self._should_calculate_val_metrics = False
-        self._is_test = False
+        self._is_single_training = template_idx is not None
 
-    def setup(self, num_classes: int, tokenizer, metric_logger):
+    def setup(self, num_classes: int, tokenizer: BaseTokenizer, metric_logger):
         self._num_classes = num_classes
         self._acc = self._initialize_acc()
-        self._tokenizer = tokenizer
         self._metric_logger = metric_logger
+        self._tokenizer = tokenizer
 
         self._generator.setup_tokenizer(tokenizer)
 
@@ -90,17 +95,21 @@ class Metrics:
         global_step: int,
         batch_idx: int,
         single_template_batch: dict[str, torch.Tensor],
-        template: str,
+        templates: list[str],
         logits: torch.Tensor,
         current_loss: torch.Tensor,
         current_num_tokens: int,
     ) -> None:
+        dataset_name, template_name, _ = templates[0].split(";")
+        dataset_template = f"{dataset_name};{template_name}"
         # Should only be used for metric calculation as we detached
-        self._single_batch_metrics["loss"][template] = current_loss.detach().clone()
-        self._single_batch_metrics["num_tokens"][template] = current_num_tokens
+        self._single_batch_metrics["loss"][dataset_template] = current_loss.detach().clone()
+        self._single_batch_metrics["num_tokens"][dataset_template] = current_num_tokens
 
         if self._should_calculate_val_metrics:
-            self._log_validation_single_batch(global_step, batch_idx, single_template_batch, template, logits)
+            self._log_validation_single_batch(
+                global_step, batch_idx, single_template_batch, templates, dataset_template, logits
+            )
 
     def log_batch_metrics(self, global_step: int, batch_idx: int) -> None:
         current_metrics = calculate_single_template_batches_losses(
@@ -119,15 +128,19 @@ class Metrics:
         self._running_metrics = {}
         self._initialize_single_batch_metrics()
         self._t0 = time.perf_counter()
+        self._loss_window.clear()
 
     def log_step_metrics(self, global_step: int, grad_norm: float | None, lr: float) -> None:
         # We collect the metrics to rank 0 and log from there
         total_metrics = calculate_total_metrics(self._running_metrics)
+        current_loss = float(total_metrics["loss"].item())
+        self._loss_window.append(current_loss)
 
         if self._is_rank_zero:
             time_per_step = time.perf_counter() - self._t0
             log_dict = {
                 "train/loss": total_metrics["loss"],
+                "train/loss_ma50": sum(self._loss_window) / len(self._loss_window),
                 "lr": lr,
                 "tokens_per_second_per_gpu": (total_metrics["num_tokens"]) / (time_per_step * self._world_size),
             }
@@ -148,7 +161,7 @@ class Metrics:
 
     # VALIDATION METRICS
 
-    def setup_validation_metrics(self, is_test: bool):
+    def setup_validation_metrics(self, val_mode: str):
         for m in (self._acc, self._bleu, self._squad, self._rouge, self._ppl):
             m.reset()
         self._generator.setup_model(self._checkpointer.current_checkpoint_dir)
@@ -156,17 +169,19 @@ class Metrics:
         self._initialize_single_batch_metrics()
         self._running_metrics_per_template = {}
         self._should_calculate_val_metrics = True
-        self._is_test = is_test
+        self._val_mode = val_mode
         self._acc_per_template = {}
         self._rougeL_per_template = {}
         self._sample_table_data = {}
+        self._prediction_data = {}
 
     def _log_validation_single_batch(
         self,
         global_step: int,
         batch_idx: int,
         single_template_batch: dict[str, torch.Tensor],
-        template: str,
+        templates: list[str],
+        dataset_template: str,
         logits: torch.Tensor,
     ):
         labels = single_template_batch["labels"]
@@ -181,50 +196,65 @@ class Metrics:
             preds=predictions[mask],
             target=labels.view(-1)[mask],
         )
-        if template not in self._acc_per_template:
-            self._acc_per_template[template] = self._initialize_acc()
-        self._acc_per_template[template].update(
+        if dataset_template not in self._acc_per_template:
+            self._acc_per_template[dataset_template] = self._initialize_acc()
+        self._acc_per_template[dataset_template].update(
             preds=predictions[mask],
             target=labels.view(-1)[mask],
         )
 
-        self._log_generation_metrics(global_step, batch_idx, single_template_batch, template)
+        self._log_generation_metrics(global_step, batch_idx, single_template_batch, templates, dataset_template)
 
     def _log_generation_metrics(
         self,
         global_step: int,
         batch_idx: int,
         single_template_batch: dict[str, torch.Tensor],
-        template_name: str,
+        templates: list[str],
+        dataset_template: str,
     ):
         prompts = single_template_batch["prompt"]
         labels = single_template_batch["generation_label"]
         pred_text, label_text, predictions = self._generator.generate(prompts, labels, labels.shape[1])
+        for i, template in enumerate(templates):
+            dataset_name, template_name, example_id = template.split(";")
+            self._prediction_data.setdefault(dataset_name, {}).setdefault(template_name, {})[example_id] = {
+                "response": pred_text[i],
+                "label": label_text[i],
+            }
         # Get it into the squad format
         squad_label = [{"id": str(i), "answers": {"text": [text], "answer_start": [0]}} for i, text in enumerate(label_text)]
         squad_pred = [{"id": str(i), "prediction_text": text} for i, text in enumerate(pred_text)]
 
         self._squad.update(preds=squad_pred, target=squad_label)
-        self._single_batch_metrics["em"][template_name] = sum(
+        self._single_batch_metrics["em"][dataset_template] = sum(
             pred_text[i].lower() == label_text[i].lower() for i in range(len(label_text))
         ) / len(label_text)
         for i, pred in enumerate(pred_text):
             self._bleu.update(preds=[pred], target=[[label_text[i]]])
         self._rouge.update(preds=pred_text, target=label_text)
-        if template_name not in self._rougeL_per_template:
-            self._rougeL_per_template[template_name] = ROUGEScore(dist_sync_on_step=True).to(self._device)
-        self._rougeL_per_template[template_name].update(preds=pred_text, target=label_text)
-
-        if batch_idx == 0 and self._is_rank_zero:
-            self._sample_table_data[template_name] = populate_sample_table(
-                self._tokenizer,
-                global_step,
-                predictions[: self._samples_in_sample_table],
-                template_name,
-                prompts[: self._samples_in_sample_table],
-                pred_text[: self._samples_in_sample_table],
-                label_text[: self._samples_in_sample_table],
+        if dataset_template not in self._rougeL_per_template:
+            self._rougeL_per_template[dataset_template] = ROUGEScore(rouge_keys=("rougeL",), dist_sync_on_step=True).to(
+                self._device
             )
+        self._rougeL_per_template[dataset_template].update(preds=pred_text, target=label_text)
+
+        if batch_idx == 0 and self._is_rank_zero and self._val_mode != "overlapping_val":
+            pred_texts = pred_text[: self._samples_in_sample_table]
+            label_texts = label_text[: self._samples_in_sample_table]
+            prompt_texts = [self._tokenizer.decode(prompt.tolist()) for prompt in prompts[: self._samples_in_sample_table]]
+            em_scores = [int(pred.lower() == label.lower()) for pred, label in zip(pred_texts, label_texts)]
+            pred_text_with_st = [
+                self._tokenizer.decode_with_special_tokens(pred.tolist())
+                for pred in predictions[: self._samples_in_sample_table]
+            ]
+
+            self._sample_table_data[dataset_template] = [
+                (global_step, dataset_template, prompt, pred, pred_with_st, label, em)
+                for prompt, pred, pred_with_st, label, em in zip(
+                    prompt_texts, pred_texts, pred_text_with_st, label_texts, em_scores
+                )
+            ]
 
     def _log_validation_batch(
         self,
@@ -247,7 +277,9 @@ class Metrics:
             _add_to_metric("num_tokens", num_tokens)
 
         # Fill and log the sample table
-        if self._is_rank_zero and wandb.run is not None and batch_idx == 0:
+        if (
+            self._is_rank_zero and wandb.run is not None and batch_idx == 0 and self._val_mode != "overlapping_val"
+        ):  # TODO: How does this work with overlapping_val??
             for i in range(self._samples_in_sample_table):
                 for rows in self._sample_table_data.values():
                     self._sample_table.add_data(*rows[i])
@@ -263,74 +295,81 @@ class Metrics:
         metrics = calculate_total_metrics(self._running_metrics)
         squad_metrics = self._squad.compute()
         # Validation metrics
-        prefix = "test" if self._is_test else "val"
         log_dict = {
-            f"{prefix}/accuracy": self._acc.compute().item(),
-            f"{prefix}/ppl": self._ppl.compute().item(),
+            f"{self._val_mode}/accuracy": self._acc.compute().item(),
+            f"{self._val_mode}/ppl": self._ppl.compute().item(),
             # Generation metrics
-            f"{prefix}/exact_match": squad_metrics["exact_match"].item(),
-            f"{prefix}/f1": squad_metrics["f1"].item(),
-            f"{prefix}/bleu": self._bleu.compute().item(),
-            f"{prefix}/rougeL": self._rouge.compute()["rougeL_fmeasure"].item(),
+            f"{self._val_mode}/exact_match": squad_metrics["exact_match"].item(),
+            f"{self._val_mode}/f1": squad_metrics["f1"].item(),
+            f"{self._val_mode}/bleu": self._bleu.compute().item(),
+            f"{self._val_mode}/rougeL": self._rouge.compute()["rougeL_fmeasure"].item(),
         }
         for key, value in metrics.items():
             if key not in ["num_tokens"]:
-                log_dict[f"{prefix}/{key}"] = value.item()
+                log_dict[f"{self._val_mode}/{key}"] = value.item()
 
         # Normalize and log template metrics
         normalized_metrics_per_template, metrics_per_dataset = normalize_per_template_metrics(
-            self._running_metrics_per_template, prefix
+            self._running_metrics_per_template, self._val_mode
         )
         log_dict.update(normalized_metrics_per_template)
         log_dict.update(metrics_per_dataset)
         # The accuracy per template is calculated differently as we use the torchmetrics accumulators directly
         # self.acc_per_template has all templates over all datasets.
         for template, accuracy_metric in self._acc_per_template.items():
-            log_dict[f"per_template/{prefix}_acc_{template}"] = accuracy_metric.compute().item()
+            log_dict[f"per_template/{self._val_mode}_acc_{template}"] = accuracy_metric.compute().item()
 
         rougeL_per_dataset = {}
-        for template, rougeL_metric in self._rougeL_per_template.items():
+        for dataset_template, rougeL_metric in self._rougeL_per_template.items():
             rougeL = rougeL_metric.compute()["rougeL_fmeasure"].item()
-            dataset_name, template_name = template.split(";")
+            dataset_name, template_name = dataset_template.split(";")
             rougeL_per_dataset.setdefault(dataset_name, {})[template_name] = rougeL
-            log_dict[f"per_template/{prefix}_rougeL_{template}"] = rougeL
+            log_dict[f"per_template/{self._val_mode}_rougeL_{dataset_template}"] = rougeL
 
         em_per_dataset = {}
-        per_template_em_prefix = f"per_template/{prefix}_em_"
+        per_template_em_prefix = f"per_template/{self._val_mode}_em_"
         for metric_name, em in normalized_metrics_per_template.items():
             if not metric_name.startswith(per_template_em_prefix):
                 continue
             dataset_name, template_name = metric_name[len(per_template_em_prefix) :].split(";")
             em_per_dataset.setdefault(dataset_name, {})[template_name] = em
 
-        log_dict.update(self._log_per_dataset_metrics(prefix, em_per_dataset, "em"))
-        log_dict.update(self._log_per_dataset_metrics(prefix, rougeL_per_dataset, "rougeL"))
+        log_dict.update(self._log_per_dataset_metrics(em_per_dataset, "em"))
+        log_dict.update(self._log_per_dataset_metrics(rougeL_per_dataset, "rougeL"))
 
+        # Synchronize the prediction data accross ranks
+        all_predictions = [None for _ in range(self._world_size)]
+        torch.distributed.all_gather_object(all_predictions, self._prediction_data)
         if self._is_rank_zero:
+            merged_prediction_data = {}
+            for prediction_data in all_predictions:
+                for dataset_name, templates in prediction_data.items():
+                    for template_name, examples in templates.items():
+                        for example_id, data in examples.items():
+                            merged_prediction_data.setdefault(dataset_name, {}).setdefault(template_name, {})[example_id] = data
+
             self._metric_logger.log_dict(
                 log_dict,
                 step=global_step,
             )
             self._user_logger.info(log_dict)
+            self._checkpointer.save_checkpoint_metrics(log_dict, merged_prediction_data, self._val_mode)
 
         self._should_calculate_val_metrics = False
         self._running_metrics = {}
         self._running_metrics_per_template = {}
 
-        if self._is_rank_zero:
-            self._checkpointer.save_checkpoint_metrics(log_dict)
         return log_dict
 
-    def _log_per_dataset_metrics(
-        self, prefix: str, metric_per_dataset: dict[str, dict[str, float]], metric_name: str
-    ) -> dict[str, float]:
+    def _log_per_dataset_metrics(self, metric_per_dataset: dict[str, dict[str, float]], metric_name: str) -> dict[str, float]:
         """Main metrics:
-        - Average metric over all templates in one dataset: This doesnt need to be the same as metric computed
+        - Average metric over all templates in one dataset: This doesn't need to be the same as metric computed
               from the overall acc metric as that one is token weighted and this one is template weighted
         - Standard deviation of that metric
         - Max metric difference between templates in the same dataset to get a sense of worst case performance
               drop across templates in the same dataset
-        - Worst template performance to get a sense of how bad it can be on some templates in the same dataset"""
+        - Worst template performance to get a sense of how bad it can be on some templates in the same dataset
+        """
         log_dict = {}
         dataset_metrics = []
         dataset_metric_stds = []
@@ -342,50 +381,63 @@ class Metrics:
             dataset_metric_std = dataset_metric_variance**0.5
             max_metric_diff = max(metrics.values()) - min(metrics.values())
             min_performance = min(metrics.values())
-            log_dict[f"per_dataset/{prefix}_{metric_name}_{dataset_name}"] = dataset_metric
-            log_dict[f"per_dataset/{prefix}_{metric_name}_std_{dataset_name}"] = dataset_metric_std
-            log_dict[f"per_dataset/{prefix}_{metric_name}_max_diff_{dataset_name}"] = max_metric_diff
-            log_dict[f"per_dataset/{prefix}_{metric_name}_worst_template_{dataset_name}"] = min_performance
+            log_dict[f"per_dataset/{self._val_mode}_{metric_name}_mean_{dataset_name}"] = dataset_metric
+            log_dict[f"per_dataset/{self._val_mode}_{metric_name}_std_{dataset_name}"] = dataset_metric_std
+            log_dict[f"per_dataset/{self._val_mode}_{metric_name}_max_diff_{dataset_name}"] = max_metric_diff
+            log_dict[f"per_dataset/{self._val_mode}_{metric_name}_worst_template_{dataset_name}"] = min_performance
             dataset_metrics.append(dataset_metric)
             dataset_metric_stds.append(dataset_metric_std)
             max_metric_diffs.append(max_metric_diff)
             worst_metric_per_template.append(min_performance)
 
-        log_dict[f"{prefix}/{metric_name}_mean_across_datasets"] = sum(dataset_metrics) / len(dataset_metrics)
-        log_dict[f"{prefix}/{metric_name}_std_mean_across_datasets"] = sum(dataset_metric_stds) / len(dataset_metric_stds)
-        log_dict[f"{prefix}/{metric_name}_max_diff_mean_across_datasets"] = sum(max_metric_diffs) / len(max_metric_diffs)
-        log_dict[f"{prefix}/{metric_name}_worst_template_mean_across_datasets"] = sum(worst_metric_per_template) / len(
+        log_dict[f"{self._val_mode}/{metric_name}_mean_across_datasets"] = sum(dataset_metrics) / len(dataset_metrics)
+        log_dict[f"{self._val_mode}/{metric_name}_std_mean_across_datasets"] = sum(dataset_metric_stds) / len(
+            dataset_metric_stds
+        )
+        log_dict[f"{self._val_mode}/{metric_name}_max_diff_mean_across_datasets"] = sum(max_metric_diffs) / len(
+            max_metric_diffs
+        )
+        log_dict[f"{self._val_mode}/{metric_name}_worst_template_mean_across_datasets"] = sum(worst_metric_per_template) / len(
             worst_metric_per_template
         )
         return log_dict
 
-    # GRADIENT METRICS
-    def log_gradient_metrics(self, grads_per_template: torch.Tensor, agg_metrics: dict[str, float]) -> None:
-        self._gradient_metrics = {}
-        # Metrics over all gradients
-        mean_grad = grads_per_template.mean(dim=0, keepdim=True)
-        grad_norms = grads_per_template.norm(dim=1)
-        self._gradient_metrics["grad/norms_mean"] = grad_norms.mean().item()
-        self._gradient_metrics["grad/norms_std"] = grad_norms.std().item()
-        del grad_norms
-        cos_sims = torch.nn.functional.cosine_similarity(grads_per_template, mean_grad, dim=1)
-        self._gradient_metrics["grad/cos_sims_mean"] = cos_sims.mean().item()
-        self._gradient_metrics["grad/cos_sims_std"] = cos_sims.std().item()
-        del cos_sims
-        l2_dists = torch.norm(grads_per_template - mean_grad, dim=1)
-        self._gradient_metrics["grad/l2_dists_mean"] = l2_dists.mean().item()
-        self._gradient_metrics["grad/l2_dists_std"] = l2_dists.std().item()
-        del l2_dists
-        self._gradient_metrics["grad/variance"] = grads_per_template.var(dim=0).mean().item()
+    # GRADIENT METRICS #TODO: Refactor would be nice
+    def get_log_gradient_metrics_func(self):
+        def log_gradient_metrics(grads_per_template: torch.Tensor, agg_metrics: dict[str, float]) -> None:
+            self._gradient_metrics = {}
+            # Metrics over all gradients
+            mean_grad = grads_per_template.mean(dim=0, keepdim=True)
+            grad_norms = grads_per_template.norm(dim=1)
+            self._gradient_metrics["grad/norms_mean"] = grad_norms.mean().item()
+            self._gradient_metrics["grad/norms_std"] = grad_norms.std().item()
+            del grad_norms
+            cos_sims = torch.nn.functional.cosine_similarity(grads_per_template, mean_grad, dim=1)
+            self._gradient_metrics["grad/cos_sims_mean"] = cos_sims.mean().item()
+            self._gradient_metrics["grad/cos_sims_std"] = cos_sims.std().item()
+            del cos_sims
+            l2_dists = torch.norm(grads_per_template - mean_grad, dim=1)
+            self._gradient_metrics["grad/l2_dists_mean"] = l2_dists.mean().item()
+            self._gradient_metrics["grad/l2_dists_std"] = l2_dists.std().item()
+            del l2_dists
+            self._gradient_metrics["grad/variance"] = grads_per_template.var(dim=0).mean().item()
 
-        # Metrics over gradients per parameter
-        self._gradient_metrics["grad/zero_gradient_pct"] = (
-            1.0 - (grads_per_template != 0).to(grads_per_template.dtype).sum() / grads_per_template.numel()
-        )
+            # Metrics over gradients per parameter
+            self._gradient_metrics["grad/zero_gradient_pct"] = (
+                1.0 - (grads_per_template != 0).to(grads_per_template.dtype).sum() / grads_per_template.numel()
+            )
 
-        # We normalize the gradient metrics by the number of evaluations so we add a counter
-        self._gradient_metrics["grad_metrics_count"] = 1.0
-        self._gradient_metrics.update(agg_metrics)
+            # We normalize the gradient metrics by the number of evaluations so we add a counter
+            self._gradient_metrics["grad_metrics_count"] = 1.0
+            self._gradient_metrics.update(agg_metrics)
+
+        def single_gradient_metrics(grads_per_template: torch.Tensor, agg_metrics: dict[str, float]) -> None:
+            """It does not make sense to calculate gradients between gradients if we only have one."""
+            self._gradient_metrics = {}
+            self._gradient_metrics["grad_metrics_count"] = 1.0
+            self._gradient_metrics.update(agg_metrics)
+
+        return single_gradient_metrics if self._is_single_training else log_gradient_metrics
 
     # HELPERS
     def _initialize_acc(self):
@@ -462,7 +514,7 @@ def calculate_total_metrics(
 
 
 def normalize_per_template_metrics(
-    running_single_batch_metrics: dict[str, dict[str, torch.Tensor]], prefix: str
+    running_single_batch_metrics: dict[str, dict[str, torch.Tensor]], val_mode: str
 ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
     """
     Reduce the per template metrics to rank 0. Then normalize by total number of tokens.
@@ -471,7 +523,7 @@ def normalize_per_template_metrics(
 
     Args:
         running_single_batch_metrics: dict[str, dict[str, torch.Tensor]]: Running metrics per template.
-        prefix: str: Prefix to be used in the normalized metric keys.
+        val_mode: str: The validation mode (e.g. "val", "overlapping_val", "test") to use in the metric names.
     Returns:
         normalized_single_batch_metrics: dict[str, torch.Tensor]: Normalized metrics per template.
         metrics_per_dataset: dict[str, torch.Tensor]: Average normalized metrics per dataset.
@@ -483,9 +535,9 @@ def normalize_per_template_metrics(
         metric_value: torch.Tensor = running_single_batch_metrics[metric_key][template]
         torch.distributed.reduce(metric_value, dst=0)
         normalized_metric = (metric_value / num_tokens).item() if num_tokens > 0 else float("inf")
-        normalized_single_batch_metrics[f"per_template/{prefix}_{metric_key}_{template}"] = normalized_metric
+        normalized_single_batch_metrics[f"per_template/{val_mode}_{metric_key}_{template}"] = normalized_metric
         dataset_name = template.split(";")[0]
-        metrics_per_dataset.setdefault(f"per_dataset/{prefix}_{metric_key}_{dataset_name}", []).append(normalized_metric)
+        metrics_per_dataset.setdefault(f"per_dataset/{val_mode}_{metric_key}_{dataset_name}", []).append(normalized_metric)
 
     for template, num_tokens in running_single_batch_metrics["num_tokens"].items():
         torch.distributed.reduce(num_tokens, dst=0)
