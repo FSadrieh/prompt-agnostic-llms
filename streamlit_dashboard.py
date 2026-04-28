@@ -114,6 +114,29 @@ def _overview_table(df: pd.DataFrame, metric: str) -> pd.DataFrame:
         std_across_datasets=(metric, "std"),
     )
     overview["std_across_datasets"] = overview["std_across_datasets"].fillna(0.0)
+
+    per_run_dataset_template = df.groupby(["run", "dataset", "template"], as_index=False)[metric].mean()
+    best_template = (
+        per_run_dataset_template.sort_values(by=["run", "dataset", metric], ascending=[True, True, False])
+        .groupby(["run", "dataset"], as_index=False)
+        .first()
+        .rename(columns={"template": "best_template", metric: "best_metric"})
+    )
+    worst_template = (
+        per_run_dataset_template.sort_values(by=["run", "dataset", metric], ascending=[True, True, True])
+        .groupby(["run", "dataset"], as_index=False)
+        .first()
+        .rename(columns={"template": "worst_template", metric: "worst_metric"})
+    )
+
+    template_summary = best_template.merge(worst_template, on=["run", "dataset"], how="outer")
+
+    per_run_templates = template_summary.groupby("run", as_index=False).agg(
+        best_template_mean=("best_metric", "mean"),
+        worst_template_mean=("worst_metric", "mean"),
+    )
+
+    overview = overview.merge(per_run_templates, on="run", how="left")
     return pd.DataFrame(overview).sort_values(by=["metric_mean"], ascending=False)
 
 
@@ -123,6 +146,7 @@ def _robustness_by_run_dataset(df: pd.DataFrame, metric: str) -> pd.DataFrame:
         mean_metric=(metric, "mean"),
         std_across_templates=(metric, "std"),
         min_across_templates=(metric, "min"),
+        max_across_templates=(metric, "max"),
     )
     robustness["std_across_templates"] = robustness["std_across_templates"].fillna(0.0)
     return pd.DataFrame(robustness)
@@ -206,8 +230,28 @@ def main() -> None:
             )
 
             robustness = _robustness_by_run_dataset(work_df, metric)
-            st.subheader("Robustness Summary per (run, dataset)")
-            st.dataframe(robustness.sort_values(["run", "dataset"]), use_container_width=True, hide_index=True)
+            st.subheader("Robustness (std/min/max across templates)")
+            _show_heatmap(
+                robustness,
+                x_col="dataset",
+                y_col="run",
+                metric="std_across_templates",
+                title="Template variability: std across templates",
+            )
+            _show_heatmap(
+                robustness,
+                x_col="dataset",
+                y_col="run",
+                metric="min_across_templates",
+                title="Worst template performance: min across templates",
+            )
+            _show_heatmap(
+                robustness,
+                x_col="dataset",
+                y_col="run",
+                metric="max_across_templates",
+                title="Best template performance: max across templates",
+            )
         else:
             template_df = cast(pd.DataFrame, work_df[work_df["template"] == template])
             _show_heatmap(
