@@ -204,7 +204,6 @@ def _write_readme(output_dir: Path) -> Path:
         "## Local usage\n"
         "1. Copy the folder (or zip) to your laptop.\n"
         "2. Run the dashboard: `streamlit run streamlit_dashboard.py`\n"
-        "3. In sidebar, choose `Downloaded bundle` and set the path to this folder.\n",
         encoding="utf-8",
     )
     return readme
