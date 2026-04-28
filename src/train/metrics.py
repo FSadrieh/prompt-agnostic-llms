@@ -216,11 +216,13 @@ class Metrics:
         prompts = single_template_batch["prompt"]
         labels = single_template_batch["generation_label"]
         pred_text, label_text, predictions = self._generator.generate(prompts, labels, labels.shape[1])
+        prompt_texts = [self._tokenizer.decode(prompt.tolist()) for prompt in prompts]
         for i, template in enumerate(templates):
             dataset_name, template_name, example_id = template.split(";")
             self._prediction_data.setdefault(dataset_name, {}).setdefault(template_name, {})[example_id] = {
                 "response": pred_text[i],
                 "label": label_text[i],
+                "prompt": prompt_texts[i],
             }
         # Get it into the squad format
         squad_label = [{"id": str(i), "answers": {"text": [text], "answer_start": [0]}} for i, text in enumerate(label_text)]

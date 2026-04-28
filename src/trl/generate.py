@@ -88,6 +88,7 @@ def generate_loop(model_name: str, mode: str, start_idx: int):
             response = response.split(eot_token, 1)[0]
             sample_dataset_id, template_name, example_id = sample["templates"][0].split(";")
             predictions[sample_dataset_id][template_name][int(example_id)] = {
+                "prompt": " ".join([msg["content"] for msg in sample["prompt"]]),
                 "response": response,
                 "label": sample["completion"][0]["content"],
             }
