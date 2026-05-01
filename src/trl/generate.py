@@ -14,12 +14,13 @@ from transformers.pipelines.pt_utils import KeyDataset
 
 
 class Generator:
-    def __init__(self, model_name: str, mode: str, shard: bool, start_idx: int):
+    def __init__(self, model_name: str, mode: str, shard: bool, start_idx: int, get_status: bool):
         logger.info(f"Generating with args: MODEL={model_name} MODE={mode}, SHARD={shard}, START_IDX={start_idx}")
 
         self.model_name = model_name
         self.mode = mode
         self.shard = shard
+        self.get_status = get_status
         self.start_idx = start_idx
         self.predictions = {}
 
@@ -34,7 +35,8 @@ class Generator:
             f"/sc/projects/sci-aisc/prompt-agnostic-llms/data/full_limited/validation_trl_{mode}/"
         )
 
-        self.setup_model()
+        if not self.get_status:
+            self.setup_model()
 
         self.split_val_dataset_by_dataset_id()
 
@@ -106,7 +108,7 @@ class Generator:
                 "role": "system",
                 "content": "You are a helpful assistant for answering questions.\n"
                 "Answer the question as concisely as possible. Do not present your reasoning process, "
-                "just give the final answer.\n For example if the question asks if a certain statement is true or false, "
+                "just give the final answer.\nFor example if the question asks if a certain statement is true or false, "
                 "just answer with 'true' or 'false' without any further explanation.",
             }
         ]
@@ -132,10 +134,9 @@ class Generator:
             json.dump(predictions, f, indent=4)
 
     def generate_loop(self):
+        unprepared_datasets = []
         for idx, val_dataset in enumerate(self.datasets.items()):
             dataset_id, val_dataset = val_dataset
-            self.predictions[dataset_id] = defaultdict(dict)
-            default_output_dir = f"{self.output_dir}/generation_results_{dataset_id.replace('/', '_')}.json"
             if idx < self.start_idx:
                 logger.info(
                     f"Skipping dataset {idx+1}/{len(self.datasets)}: {dataset_id} as it is before the"
@@ -143,9 +144,17 @@ class Generator:
                 )
                 continue
             logger.info(f"Processing dataset {idx+1}/{len(self.datasets)} with ID {dataset_id} and {len(val_dataset)} samples.")
+
+            self.predictions[dataset_id] = defaultdict(dict)
+            default_output_dir = f"{self.output_dir}/generation_results_{dataset_id.replace('/', '_')}.json"
+
             if os.path.exists(default_output_dir):
+                logger.info(f"Loading existing predictions from {default_output_dir}")
                 with open(default_output_dir, "r", encoding="utf-8") as f:
                     self.predictions[dataset_id] = json.load(f)
+                continue
+            if self.get_status:
+                unprepared_datasets.append((idx, dataset_id))
                 continue
             if self.shard:
                 # Shard the dataset in 1_000 blocks and generate for each block separately.
@@ -156,18 +165,24 @@ class Generator:
                             shard_predictions = json.load(f)
                         for template_name, examples in shard_predictions.items():
                             for example_id, pred in examples.items():
-                                self.predictions[dataset_id][template_name][example_id] = pred
+                                self.predictions[dataset_id][template_name][int(example_id)] = pred
                         continue
                     logger.info(
-                        f"Generating for shard {i//1000 + 1} of {len(val_dataset)//1000 + 1} for dataset ID {dataset_id}."
+                        f"Generating for shard {i//1000 + 1} of {(len(val_dataset) + 999) // 1000} for dataset ID {dataset_id}."
                     )
                     self.generate_chunk(
                         dataset_id, val_dataset.select(range(i, min(i + 1000, len(val_dataset)))), shard_output_dir
                     )
+                self.write_predictions(self.predictions[dataset_id], default_output_dir)
             else:
                 self.generate_chunk(dataset_id, val_dataset, default_output_dir)
 
-        self.write_predictions(self.predictions, f"{self.output_dir}/generation_results.json")
+        if self.get_status:
+            for idx, dataset_id in unprepared_datasets:
+                logger.info(f"{dataset_id} with id: {idx} is not processed")
+            logger.info(f"{len(unprepared_datasets)}/{len(self.datasets)} are unprocessed")
+        elif self.start_idx == 0:
+            self.write_predictions(self.predictions, f"{self.output_dir}/generation_results.json")
 
     def generate_chunk(self, dataset_id: str, val_dataset: Dataset, output_dir: str):
         label_length = self.get_label_length(val_dataset)
@@ -203,7 +218,8 @@ def parse_args():
     parser.add_argument("mode", choices=["single", "all"])
     parser.add_argument("model", choices=["Qwen-1B", "Llama-1B", "Gemma-31B"])
     parser.add_argument("--shard", action="store_true")
-    parser.add_argument("--start_idx", type=int, default=0)
+    parser.add_argument("--get-status", action="store_true")
+    parser.add_argument("--start-idx", type=int, default=0)
     return parser.parse_args()
 
 
@@ -211,5 +227,5 @@ if __name__ == "__main__":
     args = parse_args()
     set_seed(42)
     os.environ["HF_HOME"] = "/sc/projects/sci-aisc/prompt-agnostic-llms/.cache"
-    generator = Generator(args.model, args.mode, args.shard, args.start_idx)
+    generator = Generator(args.model, args.mode, args.shard, args.start_idx, args.get_status)
     generator.generate_loop()

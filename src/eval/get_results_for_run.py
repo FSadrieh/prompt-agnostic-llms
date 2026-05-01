@@ -1,0 +1,149 @@
+from __future__ import annotations
+
+import argparse
+import json
+from collections import defaultdict
+from glob import glob
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+from torchmetrics.text import ROUGEScore
+from tqdm import tqdm
+
+DEFAULT_ARTIFACTS_ROOT = "/sc/projects/sci-aisc/prompt-agnostic-llms/artifacts"
+DEFAULT_RESULTS_ROOT = "/sc/projects/sci-aisc/prompt-agnostic-llms/results"
+
+ROUGE = ROUGEScore(rouge_keys=("rougeL",))
+
+
+def _rouge_l_f1(prediction: str, label: str) -> float:
+    ROUGE.reset()
+    ROUGE.update(preds=prediction, target=label)
+    return ROUGE.compute()["rougeL_fmeasure"].item()
+
+
+def _calculate_scores(payload: dict[str, Any], run_name: str) -> tuple[dict[str, Any], pd.DataFrame]:
+    records = []
+    for dataset_id, template_map in tqdm(payload.items()):
+        for template_name, examples in template_map.items():
+            for example_id, sample in examples.items():
+                em = int(sample["response"].lower() == sample["label"].lower())
+                rouge_l = _rouge_l_f1(sample["response"], sample["label"])
+                payload[dataset_id][template_name][example_id]["em"] = em
+                payload[dataset_id][template_name][example_id]["rougeL"] = rouge_l
+                records.append(
+                    {
+                        "run": run_name,
+                        "dataset": dataset_id,
+                        "template": template_name,
+                        "example_id": int(example_id),
+                        "em": em,
+                        "rougeL": rouge_l,
+                        "prediction": sample["response"],
+                        "label": sample["label"],
+                        "prompt": sample.get("prompt", ""),
+                    }
+                )
+    return payload, pd.DataFrame(records)
+
+
+def _dataset_stats(template_means: pd.DataFrame, example_scores: pd.DataFrame, metric: str) -> dict:
+    vals = template_means[metric]
+    worst_name, best_name = vals.idxmin(), vals.idxmax()
+    worst_case = example_scores.groupby("example_id")[metric].min().mean()
+    best_case = example_scores.groupby("example_id")[metric].max().mean()
+    return {
+        "avg": round(vals.mean(), 6),
+        "std": round(vals.std(ddof=0), 6),
+        "worst_template": {"name": worst_name, "score": round(vals[worst_name], 6)},
+        "best_template": {"name": best_name, "score": round(vals[best_name], 6)},
+        "expected_worst_case": round(worst_case, 6),
+        "expected_best_case": round(best_case, 6),
+    }
+
+
+def _compute_summary(df: pd.DataFrame) -> dict:
+    template_means = df.groupby(["dataset", "template"])[["em", "rougeL"]].mean()
+
+    # Dataset level
+    per_dataset: dict[str, Any] = {}
+    for dataset in df["dataset"].unique():
+        ds_template_means = template_means.loc[dataset]
+        ds_examples = df[df["dataset"] == dataset]
+        per_dataset[dataset] = {metric: _dataset_stats(ds_template_means, ds_examples, metric) for metric in ["em", "rougeL"]}
+
+    # Template level: (dataset, template) -> avg per metric
+    per_template: dict[str, Any] = {}
+    for (dataset, template), row in template_means.iterrows():
+        per_template.setdefault(dataset, {})[template] = {
+            "em": round(row["em"], 6),
+            "rougeL": round(row["rougeL"], 6),
+        }
+
+    overall = defaultdict(dict)
+    metrics = list(per_dataset[next(iter(per_dataset))].keys())
+    aggregations = list(per_dataset[next(iter(per_dataset))][metrics[0]].keys())
+    for metric in metrics:
+        for aggregation in aggregations:
+            agg_scores = []
+            for dataset_score in per_dataset.values():
+                score = dataset_score[metric][aggregation]
+                agg_scores.append(score["score"]) if isinstance(score, dict) else agg_scores.append(score)
+            overall[metric][aggregation] = round(sum(agg_scores) / len(agg_scores), 6)
+
+    return {"overall": overall, "per_dataset": per_dataset, "per_template": per_template}
+
+
+def get_generation_results(run_name: str, model_name: str) -> tuple[dict[str, Any], Path]:
+    if "trl" in run_name:
+        root_dir = f"{DEFAULT_ARTIFACTS_ROOT}/trl/{run_name}"
+        file = Path(root_dir) / "generation_results.json"
+    else:
+        root_dir = f"{DEFAULT_ARTIFACTS_ROOT}/{model_name}/{run_name}"
+        file = Path(glob(str(Path(root_dir) / "*/test_prediction_data.json"))[0])
+    if file.exists():
+        with open(file, "r", encoding="utf-8") as f:
+            return json.load(f), file
+    raise FileNotFoundError(
+        f"No generation results found for run '{run_name}' in model '{model_name}' at expected path: {file}"
+    )
+
+
+def build_results(run_name: str, model_name: str, override: bool = False) -> tuple[pd.DataFrame, dict]:
+    out_dir = Path(DEFAULT_RESULTS_ROOT) / run_name
+    parquet_path = out_dir / "scores.parquet"
+    if parquet_path.exists() and not override:
+        raise FileExistsError(f"{parquet_path} already exists. Pass --override to overwrite.")
+
+    generation_results, source_file = get_generation_results(run_name, model_name)
+    enriched_payload, df = _calculate_scores(generation_results, run_name)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(parquet_path, index=False)
+
+    summary = _compute_summary(df)
+    with open(out_dir / "summary.json", "w", encoding="utf-8") as f:
+        json.dump(summary, f, indent=4)
+
+    with open(source_file, "w", encoding="utf-8") as f:
+        json.dump(enriched_payload, f, indent=4)
+
+    return df, summary
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Get results for a specific run.")
+    parser.add_argument("run_name", type=str)
+    parser.add_argument("model_name", type=str)
+    parser.add_argument("--override", action="store_true", help="Overwrite existing results if present.")
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    build_results(args.run_name, args.model_name, override=args.override)
+
+
+if __name__ == "__main__":
+    main()
