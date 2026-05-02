@@ -377,20 +377,24 @@ class Metrics:
         dataset_metric_stds = []
         max_metric_diffs = []
         worst_metric_per_template = []
+        best_metric_per_template = []
         for dataset_name, metrics in metric_per_dataset.items():
             dataset_metric = sum(metrics.values()) / len(metrics)
             dataset_metric_variance = sum((metric - dataset_metric) ** 2 for metric in metrics.values()) / len(metrics)
             dataset_metric_std = dataset_metric_variance**0.5
-            max_metric_diff = max(metrics.values()) - min(metrics.values())
             min_performance = min(metrics.values())
+            max_performance = max(metrics.values())
+            max_metric_diff = max_performance - min_performance
             log_dict[f"per_dataset/{self._val_mode}_{metric_name}_mean_{dataset_name}"] = dataset_metric
             log_dict[f"per_dataset/{self._val_mode}_{metric_name}_std_{dataset_name}"] = dataset_metric_std
             log_dict[f"per_dataset/{self._val_mode}_{metric_name}_max_diff_{dataset_name}"] = max_metric_diff
             log_dict[f"per_dataset/{self._val_mode}_{metric_name}_worst_template_{dataset_name}"] = min_performance
+            log_dict[f"per_dataset/{self._val_mode}_{metric_name}_best_template_{dataset_name}"] = max_performance
             dataset_metrics.append(dataset_metric)
             dataset_metric_stds.append(dataset_metric_std)
             max_metric_diffs.append(max_metric_diff)
             worst_metric_per_template.append(min_performance)
+            best_metric_per_template.append(max_performance)
 
         log_dict[f"{self._val_mode}/{metric_name}_mean_across_datasets"] = sum(dataset_metrics) / len(dataset_metrics)
         log_dict[f"{self._val_mode}/{metric_name}_std_mean_across_datasets"] = sum(dataset_metric_stds) / len(
@@ -401,6 +405,9 @@ class Metrics:
         )
         log_dict[f"{self._val_mode}/{metric_name}_worst_template_mean_across_datasets"] = sum(worst_metric_per_template) / len(
             worst_metric_per_template
+        )
+        log_dict[f"{self._val_mode}/{metric_name}_best_template_mean_across_datasets"] = sum(best_metric_per_template) / len(
+            best_metric_per_template
         )
         return log_dict
 

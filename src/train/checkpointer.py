@@ -73,10 +73,6 @@ class Checkpointer:
 
         checkpoint_dirs = glob(os.path.join(self._output_dir, "step_*"))
         if self._cfg.checkpoint_type == "last":
-            # We check if the final checkpoint exists otherwise we load the checkpoint with the most global steps.
-            if os.path.exists(os.path.join(self._output_dir, "config.json")):
-                return self._output_dir
-
             return max(checkpoint_dirs, key=lambda x: int(x.split("step_")[-1]))
 
         # Otherwise we try to load the best checkpoint
@@ -86,13 +82,14 @@ class Checkpointer:
                 with open(os.path.join(checkpoint_dir, "metrics.json"), "r") as f:
                     metrics = json.load(f)
                 checkpoint_performance.append((checkpoint_dir, metrics.get(self._cfg.checkpoint_selection_metric, 0)))
-        if os.path.exists(os.path.join(self._output_dir, "config.json")):
-            with open(os.path.join(self._output_dir, "metrics.json"), "r") as f:
-                metrics = json.load(f)
-            checkpoint_performance.append((self._output_dir, metrics.get(self._cfg.checkpoint_selection_metric, 0)))
         if checkpoint_performance:
             # We load the checkpoint with the best performance on the validation set
-            selected_checkpoint = max(checkpoint_performance, key=lambda x: x[1])[0]
+            if self._cfg.checkpoint_selection_comparator == "greater":
+                selected_checkpoint = max(checkpoint_performance, key=lambda x: x[1])[0]
+            elif self._cfg.checkpoint_selection_comparator == "less":
+                selected_checkpoint = min(checkpoint_performance, key=lambda x: x[1])[0]
+            else:
+                raise ValueError(f"Invalid checkpoint selection comparator: {self._cfg.checkpoint_selection_comparator}.")
             return selected_checkpoint
         raise ValueError(f"No checkpoint directories with metrics found in {self._output_dir}. Cannot load best checkpoint.")
 
