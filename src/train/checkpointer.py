@@ -92,7 +92,10 @@ class Checkpointer:
             checkpoint_performance.append((self._output_dir, metrics.get(self._cfg.checkpoint_selection_metric, 0)))
         if checkpoint_performance:
             # We load the checkpoint with the best performance on the validation set
-            selected_checkpoint = max(checkpoint_performance, key=lambda x: x[1])[0]
+            if self._cfg.checkpoint_selection_comparator == "greater":
+                selected_checkpoint = max(checkpoint_performance, key=lambda x: x[1])[0]
+            else:
+                selected_checkpoint = min(checkpoint_performance, key=lambda x: x[1])[0]
             return selected_checkpoint
         raise ValueError(f"No checkpoint directories with metrics found in {self._output_dir}. Cannot load best checkpoint.")
 

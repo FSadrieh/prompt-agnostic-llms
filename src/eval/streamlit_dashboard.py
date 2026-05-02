@@ -38,7 +38,7 @@ def _overview_df(summaries: dict[str, dict], metric: str) -> pd.DataFrame:
             {
                 "run": run,
                 "metric_mean": o["avg"],
-                "std_across_datasets": o["std"],
+                "avg_template_std": o["std"],
                 "best_template_mean": o["best_template"],
                 "worst_template_mean": o["worst_template"],
             }

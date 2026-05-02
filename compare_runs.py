@@ -46,22 +46,35 @@ def load_runs(run_names: list[str], model_name: str | None, override: bool) -> d
 
 def prepare_paired_data(merged_scores: pd.DataFrame, metric: str, aggregate: str) -> pd.DataFrame:
     """
-    1) Average over templates (fixed)
+    1) Reduce templates → one score per (run, dataset, example), matching the summary statistic exactly
     2) Align runs (paired per example)
+
+    For best_template/worst_template: pick the single template with the highest/lowest mean per
+    (run, dataset), then use its per-example scores — identical to what the summary table reports.
     """
-    # Aggregate templates → one score per (run, dataset, example)
-    agg_method = {
-        "avg": "mean",
-        "best_template": "max",
-        "worst_template": "min",
-    }
-    per_template_aggregated_scores = (
-        merged_scores.groupby(["run", "dataset", "example_id"])[metric].agg(agg_method[aggregate]).reset_index()
-    )
-    expected_n = len(per_template_aggregated_scores) // 2
+    if aggregate in ("best_template", "worst_template"):
+        template_means = (
+            merged_scores.groupby(["run", "dataset", "template"])[metric]
+            .mean()
+            .reset_index()
+            .rename(columns={metric: "template_mean"})
+        )
+        pick = "idxmax" if aggregate == "best_template" else "idxmin"
+        selected_idx = getattr(template_means.groupby(["run", "dataset"])["template_mean"], pick)()
+        selected_templates = template_means.loc[selected_idx, ["run", "dataset", "template"]]
+        per_example_scores = (
+            merged_scores.merge(selected_templates, on=["run", "dataset", "template"])
+            .groupby(["run", "dataset", "example_id"])[metric]
+            .mean()
+            .reset_index()
+        )
+    else:
+        per_example_scores = merged_scores.groupby(["run", "dataset", "example_id"])[metric].mean().reset_index()
+
+    expected_n = len(per_example_scores) // 2
 
     pivoted = (
-        per_template_aggregated_scores.pivot(
+        per_example_scores.pivot(
             index=["dataset", "example_id"],
             columns="run",
             values=metric,
@@ -70,7 +83,7 @@ def prepare_paired_data(merged_scores: pd.DataFrame, metric: str, aggregate: str
         .reset_index()
     )
 
-    if len(pivoted) != expected_n:
+    if len(pivoted) != expected_n or len(pivoted) == 0:
         warnings.warn(
             f"Paired pivot dropped {expected_n - len(pivoted)} of {expected_n} expected examples "
             "because they are missing in at least one run."
@@ -118,7 +131,7 @@ def bootstrap_macro_diff(
 
 
 def _build_markdown_table(summary_df: pd.DataFrame, metric: str, best_groups: dict[str, set[str]]) -> str:
-    headers = ["Run", "avg ± std", "best template", "worst template"]
+    headers = ["Run", "avg", "template std", "best template", "worst template"]
     sorted_runs = summary_df[f"{metric}_avg"].sort_values(ascending=False).index.tolist()
 
     data_rows = []
@@ -128,11 +141,12 @@ def _build_markdown_table(summary_df: pd.DataFrame, metric: str, best_groups: di
         best = summary_df.loc[run_name, f"{metric}_best_template"]
         worst = summary_df.loc[run_name, f"{metric}_worst_template"]
 
-        avg_cell = f"**{avg:.4f}** ± {std:.4f}" if run_name in best_groups["avg"] else f"{avg:.4f} ± {std:.4f}"
+        avg_cell = f"**{avg:.4f}**" if run_name in best_groups["avg"] else f"{avg:.4f}"
+        std_cell = f"{std:.4f}"
         best_cell = f"**{best:.4f}**" if run_name in best_groups["best_template"] else f"{best:.4f}"
         worst_cell = f"**{worst:.4f}**" if run_name in best_groups["worst_template"] else f"{worst:.4f}"
 
-        data_rows.append([run_name, avg_cell, best_cell, worst_cell])
+        data_rows.append([run_name, avg_cell, std_cell, best_cell, worst_cell])
 
     lines = [
         "| " + " | ".join(headers) + " |",
