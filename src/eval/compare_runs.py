@@ -9,9 +9,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from get_results_for_run import DEFAULT_RESULTS_ROOT, build_results
 from tqdm import tqdm
-
-from src.eval.get_results_for_run import DEFAULT_RESULTS_ROOT, build_results
 
 METRICS = ["em", "rougeL"]
 

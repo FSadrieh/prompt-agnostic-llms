@@ -17,6 +17,7 @@ def get_dataset(
     is_old_dataset: bool,
     override: bool,
     trl_mode: str | None,
+    coin_mode: bool,
 ) -> tuple[Dataset | None, list[tuple[str, TemplateCollection]] | None, int | None, bool, bool]:
     """
     Try to load a dataset first from batched then tokenized cache, then from raw dataset cache,
@@ -51,12 +52,19 @@ def get_dataset(
                     logger.warning(f"Failed to remove {marker_name} marker at {path}: {e}")
 
     if trl_mode is None:
-        # Step 1: Try to load batched dataset from disk
-        if check_done(individual_dataset_paths["batched"]):
-            batched_dataset = try_to_load_dataset(individual_dataset_paths["batched"], hf_split, f"Batched {hf_dataset_id}")
-            if batched_dataset and not override:
-                return batched_dataset, None, None, True, True
-            remove_done_marker(individual_dataset_paths["batched"])
+        if coin_mode:
+            # Step 1: Try to load the coin batched dataset from disk
+            if check_done(individual_dataset_paths["coin"]):
+                batched_dataset = try_to_load_dataset(individual_dataset_paths["coin"], hf_split, f"Coin {hf_dataset_id}")
+                if batched_dataset and not override:
+                    return batched_dataset, None, None, True, True
+        else:
+            # Step 1: Try to load normally batched dataset from disk
+            if check_done(individual_dataset_paths["batched"]):
+                batched_dataset = try_to_load_dataset(individual_dataset_paths["batched"], hf_split, f"Batched {hf_dataset_id}")
+                if batched_dataset and not override:
+                    return batched_dataset, None, None, True, True
+                remove_done_marker(individual_dataset_paths["batched"])
 
         # Step 2: Try to load tokenized dataset from disk
         if check_done(individual_dataset_paths["tokenized"]):

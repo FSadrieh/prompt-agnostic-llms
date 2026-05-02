@@ -3,6 +3,7 @@ import os
 import socket
 import time
 
+import torch
 from datasets import Dataset
 from print_on_steroids import logger
 
@@ -27,6 +28,7 @@ def get_individual_dataset_paths(
         "trl": os.path.join(dataset_folder, "trl"),
         "tokenized": os.path.join(dataset_folder, "tokenized", tokenizer_name),
         "batched": os.path.join(dataset_folder, "batched", tokenizer_name, str(batch_size)),
+        "coin": os.path.join(dataset_folder, "coin", tokenizer_name, str(batch_size)),
         "properties": os.path.join(dataset_folder, "dataset_properties.json"),
     }
 
@@ -38,14 +40,20 @@ def get_processed_dataset_path(
     split: str,
     batch_size: int,
     trl_mode: str | None = None,
+    coin_mode: bool = False,
 ) -> str:
     """Returns the path for the final processed dataset.
     It follows the structure: data/<dataset_name>/<tokenizer_name>_<split>_<batch_size>"""
-    return os.path.join(
+    base_path = os.path.join(
         data_location,
         dataset_name,
-        f"{tokenizer_name}_{split}_{batch_size}" if trl_mode is None else f"{split}_trl_{trl_mode}",
+        f"{tokenizer_name}_{split}",
     )
+    if trl_mode is not None:
+        return base_path + f"_trl_{trl_mode}"
+    if coin_mode:
+        return base_path + "_coin"
+    return base_path + f"_{batch_size}"
 
 
 def try_to_load_dataset(data_path: str, split: str, processing_step: str) -> Dataset | None:
@@ -149,3 +157,53 @@ def get_template_name_from_template_id(template_id: str) -> str:
     """Extract the template name from the template id. The template id has the format
     {dataset_id}_{subset};{template_name};{example_id}"""
     return template_id.split(";")[1]
+
+
+def apply_template_mode(
+    dataset: Dataset, num_majority_templates: int, template_mode: str, preprocessing_workers: int
+) -> Dataset:
+    if template_mode == "majority":
+
+        def filter_func(examples):
+            if "batches" in examples:
+                return {"batches": examples["batches"][:num_majority_templates]}
+            return {k: v[:num_majority_templates] for k, v in examples.items()}
+
+    elif template_mode == "other":
+
+        def filter_func(examples):
+            if "batches" in examples:
+                return {"batches": examples["batches"][num_majority_templates:]}
+            return {k: [v[num_majority_templates:]] for k, v in examples.items()}
+
+    else:
+        raise ValueError(f"Invalid template_mode: {template_mode}. Must be one of 'majority' or 'other'.")
+
+    return dataset.map(
+        filter_func,
+        batched=False,
+        num_proc=preprocessing_workers,
+        desc=f"Applying template mode {template_mode}",
+        load_from_cache_file=False,
+    )
+
+
+def make_labels(example_tokens: list[int], example_prompt: list[int]) -> tuple[torch.tensor, torch.tensor]:
+    """Makes the label and generation label.
+    Both labels only cover the assistant response and the eot token. For the training label we need to set the rest to -100.
+    """
+    generation_label = example_tokens[len(example_prompt) : -1]
+    # We alo need to shift the labels one to the left, because the model needs to predict the next token.
+    # Therefore we add a -100 at the end of the label. The 2 is for the eos token and for the left shift
+    label = torch.tensor([-100] * (len(example_prompt) - 1) + generation_label + [-100] * 2)
+
+    return label, torch.tensor(generation_label)
+
+
+def padding_helper(to_pad: list[torch.Tensor], pad_token_id: int, pad_right=True) -> torch.tensor:
+    max_len = max(len(t) for t in to_pad)
+    if pad_right:
+        padded = [torch.nn.functional.pad(t, (0, max_len - t.shape[0]), value=pad_token_id) for t in to_pad]
+    else:
+        padded = [torch.nn.functional.pad(t, (max_len - t.shape[0], 0), value=pad_token_id) for t in to_pad]
+    return torch.stack(padded)

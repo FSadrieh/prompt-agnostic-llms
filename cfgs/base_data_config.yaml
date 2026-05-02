@@ -48,3 +48,4 @@ limit_samples_per_dataset_split: # Set to a positive integer to limit the number
 template_mode: all
 
 trl_mode: null # Select between "single" (train with one template) and "all" (train with all templates)
+coin_mode: False
