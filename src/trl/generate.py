@@ -25,7 +25,7 @@ class Generator:
         self.predictions = {}
 
         self.output_dir = f"/sc/projects/sci-aisc/prompt-agnostic-llms/artifacts/trl/trl-{mode}-{model_name}"
-        if os.path.exists(f"{self.output_dir}/generation_results.json"):
+        if os.path.exists(f"{self.output_dir}/generation_results.json") and not self.get_status:
             raise ValueError(
                 f"Generation results already exist at {self.output_dir}/generation_results.json."
                 "Please remove them before running evaluation again to avoid overwriting."

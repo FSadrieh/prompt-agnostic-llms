@@ -22,7 +22,6 @@ def load_run(run_name: str, model_name: str | None, override: bool = False) -> t
     summary = run_dir / "summary.json"
 
     if not (parquet.exists() and summary.exists()) or override:
-        print(model_name, run_name)
         if model_name is None:
             raise ValueError(
                 f"Results for run '{run_name}' not found at {parquet} and {summary}."
@@ -53,8 +52,8 @@ def prepare_paired_data(merged_scores: pd.DataFrame, metric: str, aggregate: str
     # Aggregate templates → one score per (run, dataset, example)
     agg_method = {
         "avg": "mean",
-        "best_template": "min",
-        "worst_template": "max",
+        "best_template": "max",
+        "worst_template": "min",
     }
     per_template_aggregated_scores = (
         merged_scores.groupby(["run", "dataset", "example_id"])[metric].agg(agg_method[aggregate]).reset_index()
@@ -199,7 +198,7 @@ def get_bootstrap_results(runs: dict[str, tuple[pd.DataFrame, dict]], n_bootstra
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Compare multiple runs. Each run is specified as 'run_name:model_name'.")
+    parser = argparse.ArgumentParser(description="Compare multiple runs. Each run is specified as 'run_name'.")
     parser.add_argument(
         "runs",
         nargs="+",

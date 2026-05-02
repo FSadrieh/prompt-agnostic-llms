@@ -101,13 +101,15 @@ def get_generation_results(run_name: str, model_name: str) -> tuple[dict[str, An
         file = Path(root_dir) / "generation_results.json"
     else:
         root_dir = f"{DEFAULT_ARTIFACTS_ROOT}/{model_name}/{run_name}"
-        file = Path(glob(str(Path(root_dir) / "*/test_prediction_data.json"))[0])
-    if file.exists():
-        with open(file, "r", encoding="utf-8") as f:
-            return json.load(f), file
-    raise FileNotFoundError(
-        f"No generation results found for run '{run_name}' in model '{model_name}' at expected path: {file}"
-    )
+        matches = glob(str(Path(root_dir) / "*/test_prediction_data.json"))
+        if not matches:
+            raise FileNotFoundError(
+                f"No test prediction data found for run '{run_name}' in model '{model_name}' at expected path: {root_dir}"
+            )
+        file = Path(matches[0])
+
+    with open(file, "r", encoding="utf-8") as f:
+        return json.load(f), file
 
 
 def build_results(run_name: str, model_name: str, override: bool = False) -> tuple[pd.DataFrame, dict]:
@@ -127,7 +129,7 @@ def build_results(run_name: str, model_name: str, override: bool = False) -> tup
         json.dump(summary, f, indent=4)
 
     with open(source_file, "w", encoding="utf-8") as f:
-        json.dump(enriched_payload, f, indent=4)
+        json.dump(enriched_payload, f)
 
     return df, summary
 
