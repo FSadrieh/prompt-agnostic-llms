@@ -198,8 +198,6 @@ def get_bootstrap_results(runs: dict[str, tuple[pd.DataFrame, dict]], n_bootstra
                 )
                 if not best_is_better:
                     best_group.add(other_run)
-                else:
-                    break  # runs are sorted by stat; if best > other_run, it is also > all remaining
 
             best_groups[stat] = best_group
 

@@ -115,7 +115,8 @@ def get_generation_results(run_name: str, model_name: str) -> tuple[dict[str, An
 def build_results(run_name: str, model_name: str, override: bool = False) -> tuple[pd.DataFrame, dict]:
     out_dir = Path(DEFAULT_RESULTS_ROOT) / run_name
     parquet_path = out_dir / "scores.parquet"
-    if parquet_path.exists() and not override:
+    summary_path = out_dir / "summary.json"
+    if parquet_path.exists() and summary_path.exists() and not override:
         raise FileExistsError(f"{parquet_path} already exists. Pass --override to overwrite.")
 
     generation_results, source_file = get_generation_results(run_name, model_name)
@@ -125,7 +126,7 @@ def build_results(run_name: str, model_name: str, override: bool = False) -> tup
     df.to_parquet(parquet_path, index=False)
 
     summary = _compute_summary(df)
-    with open(out_dir / "summary.json", "w", encoding="utf-8") as f:
+    with open(summary_path, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=4)
 
     with open(source_file, "w", encoding="utf-8") as f:
