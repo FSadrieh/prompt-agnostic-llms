@@ -1,7 +1,9 @@
+import os
+
 import torch
 from datasets import Dataset
 
-from src.data.utils import apply_template_mode, log_done, make_labels, padding_helper
+from src.data.utils import apply_template_mode, log_done, log_error, make_labels, padding_helper
 
 
 def prepare_coin_data(
@@ -15,7 +17,12 @@ def prepare_coin_data(
     label_pad_token_id: int,
 ) -> Dataset:
     """Prepares the dataset for CoIN training by creating batches of samples and their corresponding negative samples."""
+    os.makedirs(coin_dataset_path, exist_ok=True)
     if num_majority_templates < 3:
+        log_error(
+            coin_dataset_path,
+            ValueError(f"num_majority_templates must be at least 3 for CoIN training, but got {num_majority_templates}."),
+        )
         raise ValueError(f"num_majority_templates must be at least 3 for CoIN training, but got {num_majority_templates}.")
 
     # 1. Step; Filter all non-majority templates
@@ -107,9 +114,12 @@ def coin_batching_function(batch_size: int, finetune_pad_token_id: int, label_pa
                         # Since we can check that batch_size is divisible by 4, we can directly flush the batch when
                         # we reach the batch size. We also do not flush in the end to avoid having incomplete batches
                         if len(tokens) == batch_size:
+                            tokens = padding_helper(tokens, pad_token_id=finetune_pad_token_id, pad_right=True)
+                            attention_mask = tokens.ne(finetune_pad_token_id)
                             batches.append(
                                 {
-                                    "tokens": padding_helper(tokens, pad_token_id=finetune_pad_token_id, pad_right=True),
+                                    "tokens": tokens,
+                                    "attention_mask": attention_mask,
                                     "labels": padding_helper(labels, pad_token_id=label_pad_token_id, pad_right=True),
                                 }
                             )

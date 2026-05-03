@@ -79,7 +79,7 @@ class DataPreparer:
         if cfg.coin_mode and cfg.trl_mode is not None:
             raise ValueError("coin_mode and trl_mode cannot be used together. Please choose one of them.")
 
-        if cfg.coin_mode and cfg.template_mode != "majority" or cfg.train_batch_size % 4 != 0:
+        if cfg.coin_mode and (cfg.template_mode != "majority" or cfg.train_batch_size % 4 != 0):
             raise ValueError(
                 "coin_mode requires template_mode to be 'majority' and train_batch_size to be divisible by 4."
                 f"Found template_mode={cfg.template_mode} and train_batch_size={cfg.train_batch_size}."
@@ -129,6 +129,7 @@ class DataPreparer:
                     DATASETS[self.cfg.individual_dataset_list][split],
                     self.batch_sizes[split],
                     self.limit_samples_per_dataset_split[split],
+                    split,
                 )
             )
 
@@ -203,6 +204,18 @@ class DataPreparer:
             else:
                 dataset_path = dataset_paths["batched"]
             if not check_done(dataset_path):
+                if self.cfg.coin_mode and split == "train":
+                    try:
+                        error = check_error(dataset_paths["coin"])
+                        if error and "num_majority_templates must be at least 3 for CoIN training, but got" in error["error"]:
+                            logger.warning(
+                                f"Skipping {hf_dataset_id} subset: {subset} split: {hf_split} for CoIN dataset. {error}"
+                            )
+                            continue
+                    except Exception as e_inner:
+                        logger.error(
+                            f"Failed to check error log for {hf_dataset_id} subset: {subset} split: {hf_split}: {e_inner}"
+                        )
                 unfinished_datasets.append((hf_dataset_id, subset, hf_split, is_old_dataset))
                 if self.cfg.get("only_get_status", False):
                     error = check_error(dataset_path)
@@ -290,6 +303,7 @@ class DataPreparer:
         datasets: list[tuple[str, str | None, str, bool]],
         batch_size: int,
         limit_samples_per_dataset: int | None,
+        split: str,
     ) -> list[Dataset]:
         dataset_list = []
         for hf_dataset_id, subset, hf_split, __ in tqdm(datasets, desc="Loading individual datasets"):
@@ -315,14 +329,32 @@ class DataPreparer:
                         f"The dataset ({hf_dataset_id};{subset};{hf_split}) has only {num_templates - num_majority_templates} "
                         "other templates. You cannot use template_mode 'other' for this dataset."
                     )
+                path = (
+                    individual_dataset_paths["coin"]
+                    if self.cfg.coin_mode and split == "train"
+                    else individual_dataset_paths["batched"]
+                )
                 dataset = try_to_load_dataset(
-                    individual_dataset_paths["batched"],
+                    path,
                     hf_split,
                     f"Batched {hf_dataset_id}",
                 )
                 if not dataset:
                     raise ValueError("Batched dataset not found.")
             except Exception as e:
+                # We expect some datasets to fail for the coin dataset if they do not have enough majority templates
+                if self.cfg.coin_mode and split == "train":
+                    try:
+                        error = check_error(individual_dataset_paths["coin"])
+                        if error and "num_majority_templates must be at least 3 for CoIN training, but got" in error["error"]:
+                            logger.warning(
+                                f"Skipping {hf_dataset_id} subset: {subset} split: {hf_split} for CoIN dataset. {error}"
+                            )
+                            continue
+                    except Exception as e_inner:
+                        logger.error(
+                            f"Failed to check error log for {hf_dataset_id} subset: {subset} split: {hf_split}: {e_inner}"
+                        )
                 raise ValueError(
                     f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}. "
                     "Make sure to prepare all individual datasets first."
@@ -344,7 +376,7 @@ class DataPreparer:
                     )
                 )
             # Filter the dataset based on the template_mode
-            if self.cfg.template_mode != "all":
+            if self.cfg.template_mode != "all" and split == "train" and not self.cfg.coin_mode:
                 dataset = apply_template_mode(
                     dataset, num_majority_templates, self.cfg.template_mode, self.cfg.preprocessing_workers
                 )
