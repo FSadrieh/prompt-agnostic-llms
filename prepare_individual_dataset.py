@@ -6,7 +6,7 @@ from print_on_steroids import logger
 from torchtune import config
 
 from src.data.batch_data import Batcher
-from src.data.CoIN import prepare_coin_data
+from src.data.coin import prepare_coin_data
 from src.data.download_data import get_dataset
 from src.data.tokenizer import BaseTokenizer, get_tokenizer, tokenize_dataset
 from src.data.trl import prepare_individual_dataset_for_trl

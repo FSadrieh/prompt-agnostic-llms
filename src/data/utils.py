@@ -51,9 +51,8 @@ def get_processed_dataset_path(
     )
     if trl_mode is not None:
         return base_path + f"_trl_{trl_mode}"
-    if coin_mode:
-        return base_path + "_coin"
-    return base_path + f"_{batch_size}"
+    base_path += f"_{batch_size}"
+    return base_path + "_coin" if coin_mode else base_path
 
 
 def try_to_load_dataset(data_path: str, split: str, processing_step: str) -> Dataset | None:
@@ -174,7 +173,7 @@ def apply_template_mode(
         def filter_func(examples):
             if "batches" in examples:
                 return {"batches": examples["batches"][num_majority_templates:]}
-            return {k: [v[num_majority_templates:]] for k, v in examples.items()}
+            return {k: v[num_majority_templates:] for k, v in examples.items()}
 
     else:
         raise ValueError(f"Invalid template_mode: {template_mode}. Must be one of 'majority' or 'other'.")
@@ -188,19 +187,19 @@ def apply_template_mode(
     )
 
 
-def make_labels(example_tokens: list[int], example_prompt: list[int]) -> tuple[torch.tensor, torch.tensor]:
+def make_labels(example_tokens: list[int], example_prompt: list[int]) -> tuple[torch.Tensor, torch.Tensor]:
     """Makes the label and generation label.
     Both labels only cover the assistant response and the eot token. For the training label we need to set the rest to -100.
     """
     generation_label = example_tokens[len(example_prompt) : -1]
-    # We alo need to shift the labels one to the left, because the model needs to predict the next token.
+    # We also need to shift the labels one to the left, because the model needs to predict the next token.
     # Therefore we add a -100 at the end of the label. The 2 is for the eos token and for the left shift
     label = torch.tensor([-100] * (len(example_prompt) - 1) + generation_label + [-100] * 2)
 
     return label, torch.tensor(generation_label)
 
 
-def padding_helper(to_pad: list[torch.Tensor], pad_token_id: int, pad_right=True) -> torch.tensor:
+def padding_helper(to_pad: list[torch.Tensor], pad_token_id: int, pad_right=True) -> torch.Tensor:
     max_len = max(len(t) for t in to_pad)
     if pad_right:
         padded = [torch.nn.functional.pad(t, (0, max_len - t.shape[0]), value=pad_token_id) for t in to_pad]

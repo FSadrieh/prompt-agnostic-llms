@@ -58,6 +58,7 @@ def get_dataset(
                 batched_dataset = try_to_load_dataset(individual_dataset_paths["coin"], hf_split, f"Coin {hf_dataset_id}")
                 if batched_dataset and not override:
                     return batched_dataset, None, None, True, True
+                remove_done_marker(individual_dataset_paths["coin"])
         else:
             # Step 1: Try to load normally batched dataset from disk
             if check_done(individual_dataset_paths["batched"]):

@@ -79,8 +79,11 @@ class DataPreparer:
         if cfg.coin_mode and cfg.trl_mode is not None:
             raise ValueError("coin_mode and trl_mode cannot be used together. Please choose one of them.")
 
-        if cfg.coin_mode and cfg.template_mode != "majority":
-            raise ValueError("coin_mode requires template_mode to be 'majority'." f"Found template_mode={cfg.template_mode}.")
+        if cfg.coin_mode and cfg.template_mode != "majority" or cfg.train_batch_size % 4 != 0:
+            raise ValueError(
+                "coin_mode requires template_mode to be 'majority' and train_batch_size to be divisible by 4."
+                f"Found template_mode={cfg.template_mode} and train_batch_size={cfg.train_batch_size}."
+            )
 
     def prepare_data(self, split: str):
         """Prepares the data for the given split by tokenizing and preprocessing it."""
@@ -327,6 +330,11 @@ class DataPreparer:
             # Limit the number of batches if specified in the config for more similar dataset lengths
             if limit_samples_per_dataset is not None and limit_samples_per_dataset > 0:
                 limit_batches_per_dataset = limit_samples_per_dataset // batch_size
+                if limit_batches_per_dataset == 0:
+                    raise ValueError(
+                        f"limit_samples_per_dataset={limit_samples_per_dataset} is too low for batch_size={batch_size}. "
+                        "It should be at least equal to the batch size to have any effect."
+                    )
                 dataset = dataset.select(
                     range(
                         min(

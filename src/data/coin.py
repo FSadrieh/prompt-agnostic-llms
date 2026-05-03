@@ -13,7 +13,7 @@ def prepare_coin_data(
     seed: int,
     finetune_pad_token_id: int,
     label_pad_token_id: int,
-) -> dict[tuple, Dataset]:
+) -> Dataset:
     """Prepares the dataset for CoIN training by creating batches of samples and their corresponding negative samples."""
     if num_majority_templates < 3:
         raise ValueError(f"num_majority_templates must be at least 3 for CoIN training, but got {num_majority_templates}.")
@@ -104,6 +104,8 @@ def coin_batching_function(batch_size: int, finetune_pad_token_id: int, label_pa
                                 torch.tensor(labels_2[i + 2]),
                             ]
                         )
+                        # Since we can check that batch_size is divisible by 4, we can directly flush the batch when
+                        # we reach the batch size. We also do not flush in the end to avoid having incomplete batches
                         if len(tokens) == batch_size:
                             batches.append(
                                 {
