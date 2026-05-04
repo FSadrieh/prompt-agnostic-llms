@@ -18,10 +18,17 @@ class CoinTrainer(FullFinetuneRecipeDistributed):
         self._coin_mode = True
         self.temperature = 0.05
         self.contrastive_loss_ratio = 1000.0
+        self._grad_scaler = training.scale_grads_
+        self._clip_grad_norm = cfg.get("clip_grad_norm", None)
+
+    def setup(self, cfg: DictConfig) -> None:
+        super().setup(cfg)
+        if self._compile_scale_grads:
+            self._grad_scaler = torch.compile(self._grad_scaler, backend=self._compile_backend)
 
     def _coin_step(self, batch: dict[str, torch.Tensor]) -> tuple[float, int]:
         utils.batch_to_device(batch, self._device)
-        attention_mask = batch["tokens"].ne(128004)  # TODO: Rerun the data to not hardcode here
+        attention_mask = batch["attention_mask"]
         seq_len = attention_mask.size(1)
         causal_mask = torch.tril(torch.ones((seq_len, seq_len), device=attention_mask.device)).bool()
         attention_mask = attention_mask[:, None, :] & causal_mask
@@ -37,8 +44,8 @@ class CoinTrainer(FullFinetuneRecipeDistributed):
 
     def _coin_loss(self, hidden_states: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
         loss = torch.tensor(0.0, device=hidden_states.device)
-        batches_hidden_states = hidden_states.chunk(4, dim=0)
-        batches_labels = labels.chunk(4, dim=0)
+        batches_hidden_states = hidden_states.split(4, dim=0)
+        batches_labels = labels.split(4, dim=0)
         for batch_hidden_states, batch_labels in zip(batches_hidden_states, batches_labels):
             original_hidden_states, paraphrased_hidden_states = batch_hidden_states.chunk(2, dim=0)
             pooled_original_hidden_states = original_hidden_states[
@@ -115,7 +122,6 @@ class CoinTrainer(FullFinetuneRecipeDistributed):
                     self._grad_scaler(
                         list(self._model.parameters()),
                         self.world_size / running_num_tokens,
-                        False if self.parallel_dims.tp_enabled else None,
                     )
 
                     if self._clip_grad_norm is not None:
@@ -136,15 +142,12 @@ class CoinTrainer(FullFinetuneRecipeDistributed):
                     pbar.update(1)
                     pbar.set_description(f"{curr_epoch + 1}|{self.global_step}|Loss: {loss_to_log}")
 
-                    if self.global_step % self._log_every_n_steps == 0 and self._is_rank_zero:
+                    if self._is_rank_zero:
                         time_per_step = time.perf_counter() - t0
                         log_dict = {
                             "loss": loss_to_log,
-                            "lr": get_lr(
-                                (self._optimizer if not self._optimizer_in_bwd else self._optim_ckpt_wrapper),
-                            ),
-                            "tokens_per_second_per_gpu": (num_tokens / self.parallel_dims.non_data_parallel_size)
-                            / (time_per_step * self.world_size),
+                            "lr": get_lr(self._optimizer),
+                            "tokens_per_second_per_gpu": num_tokens / (time_per_step * self.world_size),
                         }
                         if self._log_peak_memory_stats:
                             log_dict.update(training.get_memory_stats(device=self._device))
@@ -190,6 +193,11 @@ class CoinTrainer(FullFinetuneRecipeDistributed):
             )
 
         self._profiler.stop()
+
+        if self._run_test_after_training:
+            checkpoint_dict = self._checkpointer.prepare_for_post_training_test()
+            self._model_module.load_state_dict(checkpoint_dict[training.MODEL_KEY])
+            self.validate("test", test_on_val_data=self.test_on_val_data)
 
 
 @config.parse
