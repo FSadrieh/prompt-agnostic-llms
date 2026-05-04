@@ -16,6 +16,11 @@ dataset_name: full_limited
 seed: 42
 train_step_batch_size: 64
 train_micro_batch_size: 8
+gradient_accumulation_steps: 2
+
+# Model Arguments
+instruct: False # If True, uses the instruct version
+lora: False # If True, uses LoRA fine-tuning.
 
 # Validation
 run_val_every_n_steps: 1_000  # Change to an integer to enable validation every N steps
@@ -74,7 +79,6 @@ template_idx: null
 
 epochs: 1
 max_steps_per_epoch: null
-gradient_accumulation_steps: 2  # Use to increase effective batch size
 evaluate_gradients_in_val: True  # If True, computes gradients in validation and logs them.
 # Environment
 device: cuda
