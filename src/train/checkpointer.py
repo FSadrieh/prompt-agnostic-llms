@@ -133,8 +133,10 @@ class Checkpointer:
         self.current_checkpoint_dir = checkpoint_dir
         orig_dir = self._checkpoint_client._cfg.checkpointer.checkpoint_dir
         self._checkpoint_client._cfg.checkpointer.checkpoint_dir = checkpoint_dir
-        checkpoint_dict = self._checkpoint_client.load_base_checkpoint()
-        self._checkpoint_client._cfg.checkpointer.checkpoint_dir = orig_dir
+        try:
+            checkpoint_dict = self._checkpoint_client.load_base_checkpoint()
+        finally:
+            self._checkpoint_client._cfg.checkpointer.checkpoint_dir = orig_dir
         return checkpoint_dict
 
     def save_checkpoint_metrics(self, log_dict: dict[str, Any], prediction_data: dict[str, Any], val_mode: str) -> None:

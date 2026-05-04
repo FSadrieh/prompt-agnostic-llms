@@ -114,7 +114,7 @@ class CoinTrainer(FullFinetuneRecipeDistributed):
 
                 if (idx + 1) % self._gradient_accumulation_steps == 0:
                     # Get total number of tokens across all ranks to normalize gradients
-                    torch.distributed.all_reduce(num_tokens)
+                    torch.distributed.all_reduce(running_num_tokens)
                     # This will ensure that the logged loss matches what we're optimizing
                     torch.distributed.all_reduce(running_loss)
 

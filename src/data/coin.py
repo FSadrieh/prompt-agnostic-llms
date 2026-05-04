@@ -113,14 +113,16 @@ def coin_batching_function(batch_size: int, finetune_pad_token_id: int, label_pa
                         )
                         # Since we can check that batch_size is divisible by 4, we can directly flush the batch when
                         # we reach the batch size. We also do not flush in the end to avoid having incomplete batches
+                        # We need to pad left as we take the pooled hidden state of the last token,
+                        # so we want to make sure that the last token is not a pad token
                         if len(tokens) == batch_size:
-                            tokens = padding_helper(tokens, pad_token_id=finetune_pad_token_id, pad_right=True)
+                            tokens = padding_helper(tokens, pad_token_id=finetune_pad_token_id, pad_right=False)
                             attention_mask = tokens.ne(finetune_pad_token_id)
                             batches.append(
                                 {
                                     "tokens": tokens,
                                     "attention_mask": attention_mask,
-                                    "labels": padding_helper(labels, pad_token_id=label_pad_token_id, pad_right=True),
+                                    "labels": padding_helper(labels, pad_token_id=label_pad_token_id, pad_right=False),
                                 }
                             )
                             tokens = []
