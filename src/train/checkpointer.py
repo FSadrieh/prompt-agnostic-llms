@@ -122,6 +122,23 @@ class Checkpointer:
         # After saving the checkpoint, we can safely update the current checkpoint directory
         self.current_checkpoint_dir = self._output_dir + f"/step_{global_step}"
 
+    def prepare_for_post_training_test(self) -> dict[str, Any]:
+        """Selects the best/last checkpoint and loads it for post-training testing.
+
+        Updates current_checkpoint_dir so that save_checkpoint_metrics writes to the right place.
+        Returns the checkpoint dict (same format as load_checkpoint).
+        """
+        checkpoint_dir = self.find_checkpoint_dir()
+        self._logger.info(f"Post-training test: loading checkpoint from {checkpoint_dir}")
+        self.current_checkpoint_dir = checkpoint_dir
+        orig_dir = self._checkpoint_client._cfg.checkpointer.checkpoint_dir
+        self._checkpoint_client._cfg.checkpointer.checkpoint_dir = checkpoint_dir
+        try:
+            checkpoint_dict = self._checkpoint_client.load_base_checkpoint()
+        finally:
+            self._checkpoint_client._cfg.checkpointer.checkpoint_dir = orig_dir
+        return checkpoint_dict
+
     def save_checkpoint_metrics(self, log_dict: dict[str, Any], prediction_data: dict[str, Any], val_mode: str) -> None:
         """
         Saves the current metrics to a checkpoint. This is useful for keeping track of the best checkpoint.

@@ -16,7 +16,6 @@ from torch.distributed import destroy_process_group, init_process_group
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.optim import Optimizer
 from torchtune import config, modules, training, utils
-from torchtune.modules.embedding_utils import resize_token_embeddings
 from torchtune.modules.loss import SFTLoss
 from torchtune.recipe_interfaces import FTRecipeInterface
 from torchtune.training import (
@@ -198,6 +197,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._run_val_every_n_steps = cfg.get("run_val_every_n_steps", None)
         self._eval_batches = cfg.get("eval_batches", 0)
         self._run_test = cfg.get("run_test", False)
+        self._run_test_after_training = cfg.get("run_test_after_training", False)
         self.test_on_val_data = cfg.test_on_val_data
         self._overlapping_val = cfg.overlapping_val
 
@@ -236,6 +236,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             cfg.get("shard_size", 1),
             cfg.get("clip_grad_norm", None),
         )
+
+        # Baselines
+        self._coin_mode = False
 
     @property
     def _model_module(self) -> nn.Module:
@@ -283,9 +286,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         )
         tokenizer: BaseTokenizer = get_tokenizer(cfg.tokenizer)
 
-        if cfg.get("resize_token_embeddings", False):
-            resize_token_embeddings(self._model, tokenizer.vocab_size)
-
         # ==================== OPTIMIZER SETUP ====================
         self._setup_optimizer(
             cfg_optimizer=cfg.optimizer,
@@ -307,8 +307,17 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         ### OWN CODE ####
         # ==================== CUSTOM DATA CONFIGURATION ====================
+        # We ensure that the accumulation and batch sizes stay in sync when updating one of them
+        if cfg.train_step_batch_size != cfg.train_micro_batch_size * self.world_size * self._gradient_accumulation_steps:
+            raise ValueError(
+                f"train_step_batch_size must be equal to train_micro_batch_size*number of GPUs*gradient_accumulation_steps. "
+                f"Got train_step_batch_size={cfg.train_step_batch_size}, train_micro_batch_size={cfg.train_micro_batch_size}, "
+                f"number of GPUs={self.world_size} and gradient_accumulation_steps={self._gradient_accumulation_steps}."
+            )
+        # This is the batch size used for the data loader, which is the micro_batch_size accross ranks
+        self._train_batch_size = cfg.train_micro_batch_size * self.world_size
         batch_sizes = {
-            "train": cfg.train_batch_size,
+            "train": self._train_batch_size,
             "validation": cfg.val_batch_size,
             "overlapping_val": cfg.val_batch_size,
             "test": cfg.test_batch_size,
@@ -325,6 +334,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self.rank,
             cfg.template_idx,
             self._overlapping_val,
+            self._coin_mode,
         )
         self._dataloader, self._val_dataloader, self._overlapping_val_dataloader, self._test_dataloader = (
             dataloaders["train"],
@@ -665,16 +675,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         for curr_epoch in range(self.total_epochs):
             pbar = tqdm(total=self._steps_per_epoch, disable=not self._is_rank_zero)
             for idx, batch in enumerate(self._dataloader):
-                # Start tracking CUDA memory for active steps for just the first epoch
-                if (
-                    self._is_rank_zero
-                    and curr_epoch == 0
-                    and self.profiler_profile_memory
-                    and idx == self.profiler_wait_steps + self.profiler_warmup_steps
-                    and self._device.type == "cuda"
-                ):
-                    torch.cuda.memory._record_memory_history()
-
                 self._step(batch, idx)
 
                 if (idx + 1) % self._gradient_accumulation_steps == 0:
@@ -697,16 +697,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
                     # Log per-step metrics
                     self._metrics.log_step_metrics(self.global_step, grad_norm, get_lr(self._optimizer))
-
-                    # Stop tracking CUDA memory now that active steps are complete
-                    if (
-                        self._is_rank_zero
-                        and curr_epoch == 0
-                        and self.profiler_profile_memory
-                        and idx == self.profiler_wait_steps + self.profiler_warmup_steps + self.profiler_active_steps
-                        and self._device.type == "cuda"
-                    ):
-                        torch.cuda.memory._record_memory_history(enabled=None)
 
                     # Step profiler
                     # Note that this is called within gradient accumulation block, hence
@@ -739,6 +729,11 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             )
 
         self._profiler.stop()
+
+        if self._run_test_after_training:
+            checkpoint_dict = self._checkpointer.prepare_for_post_training_test()
+            self._model_module.load_state_dict(checkpoint_dict[training.MODEL_KEY])
+            self.validate("test", test_on_val_data=self.test_on_val_data)
 
     def cleanup(self) -> None:
         if self._is_rank_zero:

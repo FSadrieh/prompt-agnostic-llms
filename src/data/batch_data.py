@@ -3,7 +3,7 @@ from datasets import Dataset
 from print_on_steroids import logger
 
 from src.data.tokenizer import BaseTokenizer
-from src.data.utils import get_template_name_from_template_id, log_done, log_error
+from src.data.utils import get_template_name_from_template_id, log_done, log_error, make_labels, padding_helper
 
 
 class Batcher:
@@ -12,8 +12,8 @@ class Batcher:
     def __init__(self, tokenizer: BaseTokenizer, preprocessing_workers: int, seed: int):
         self.preprocessing_workers = preprocessing_workers
         self.seed = seed
-        self._finetune_pad_token_id = tokenizer.finetune_pad_id
-        self._label_pad_token_id = -100
+        self.finetune_pad_token_id = tokenizer.finetune_pad_id
+        self.label_pad_token_id = -100
         self._generation_pad_token_id = tokenizer.pad_id
 
     def batch_data(
@@ -31,8 +31,8 @@ class Batcher:
         dataset = tokenized_dataset.map(
             make_batch_function(
                 batch_size,
-                self._finetune_pad_token_id,
-                self._label_pad_token_id,
+                self.finetune_pad_token_id,
+                self.label_pad_token_id,
                 self._generation_pad_token_id,
                 is_training,
             ),
@@ -78,25 +78,6 @@ def make_batch_function(
     For generation we need left padded input_ids, the raw labels and the attention mask.
     """
 
-    def _padding_helper(to_pad: list[torch.Tensor], pad_token_id: int, pad_right=True) -> torch.tensor:
-        max_len = max(len(t) for t in to_pad)
-        if pad_right:
-            padded = [torch.nn.functional.pad(t, (0, max_len - t.shape[0]), value=pad_token_id) for t in to_pad]
-        else:
-            padded = [torch.nn.functional.pad(t, (max_len - t.shape[0], 0), value=pad_token_id) for t in to_pad]
-        return torch.stack(padded)
-
-    def _make_labels(example_tokens: list[int], example_prompt: list[int]) -> tuple[torch.tensor, torch.tensor]:
-        """Makes the label and generation label.
-        Both labels only cover the assistant response and the eot token. For the training label we need to set the rest to -100.
-        """
-        generation_label = example_tokens[len(example_prompt) : -1]
-        # We alo need to shift the labels one to the left, because the model needs to predict the next token.
-        # Therefore we add a -100 at the end of the label. The 2 is for the eos token and for the left shift
-        label = torch.tensor([-100] * (len(example_prompt) - 1) + generation_label + [-100] * 2)
-
-        return label, torch.tensor(generation_label)
-
     def _flush_batch(batch: dict[str, list[torch.tensor]]) -> dict:
         """
         Takes all lists and makes one batch out of them. Converts the lists to tensors and pads them.
@@ -112,12 +93,12 @@ def make_batch_function(
                 The values are tensors of the corresponding batch data.
         """
         # We find the maximum length in the batch and pad the input
-        batch["tokens"] = _padding_helper(
+        batch["tokens"] = padding_helper(
             batch["tokens"],
             pad_token_id=finetune_pad_token_id,
             pad_right=True,
         )
-        batch["labels"] = _padding_helper(
+        batch["labels"] = padding_helper(
             batch["labels"],
             pad_token_id=label_pad_token_id,
             pad_right=True,
@@ -125,12 +106,12 @@ def make_batch_function(
         batch["attention_mask"] = batch["tokens"].ne(finetune_pad_token_id)
 
         if not is_training:
-            batch["prompt"] = _padding_helper(
+            batch["prompt"] = padding_helper(
                 batch["prompt"],
                 pad_token_id=generation_pad_token_id,
                 pad_right=False,
             ).long()
-            batch["generation_label"] = _padding_helper(
+            batch["generation_label"] = padding_helper(
                 batch["generation_label"],
                 pad_token_id=generation_pad_token_id,
                 pad_right=True,
@@ -181,7 +162,7 @@ def make_batch_function(
                     # We need to extract the template name before we can group by it
                     template = get_template_name_from_template_id(example_template)
                     single_template_batches[template]["tokens"].append(torch.tensor(example_tokens))
-                    label, generation_label = _make_labels(example_tokens, example_prompt)
+                    label, generation_label = make_labels(example_tokens, example_prompt)
                     single_template_batches[template]["labels"].append(label)
                     single_template_batches[template]["templates"].append(example_template)
                     if not is_training:

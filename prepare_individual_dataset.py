@@ -3,13 +3,14 @@ import time
 from datasets import Dataset
 from omegaconf import DictConfig
 from print_on_steroids import logger
-from promptsource.templates import TemplateCollection
 from torchtune import config
 
 from src.data.batch_data import Batcher
+from src.data.coin import prepare_coin_data
 from src.data.download_data import get_dataset
 from src.data.tokenizer import BaseTokenizer, get_tokenizer, tokenize_dataset
-from src.data.utils import get_individual_dataset_paths, log_done, write_properties
+from src.data.trl import prepare_individual_dataset_for_trl
+from src.data.utils import get_individual_dataset_paths, read_properties, write_properties
 from src.train.models import merge_model_config
 
 
@@ -26,6 +27,7 @@ def prepare(
     batch_size: int,
     override_dataset: bool,
     trl_mode: str | None,
+    coin_mode: bool,
     preprocessing_workers: int,
 ) -> Dataset:
     individual_dataset_paths = get_individual_dataset_paths(
@@ -40,12 +42,13 @@ def prepare(
         is_old_dataset,
         override_dataset,
         trl_mode,
+        coin_mode,
     )
     if not dataset:
         raise ValueError(f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}.")
 
     if trl_mode is not None:
-        return trl_prepare(
+        return prepare_individual_dataset_for_trl(
             dataset,
             hf_dataset_id,
             subset,
@@ -102,70 +105,48 @@ def prepare(
             },
         )
 
-    batched_dataset = batcher.batch_data(
-        tokenized_dataset,
-        individual_dataset_paths["batched"],
-        batch_size,
-        is_training,
-    )
-    write_properties(
-        individual_dataset_paths["properties"],
-        {
-            "batched": {
-                str(batch_size): {
+    if coin_mode and is_training:
+        properties = read_properties(individual_dataset_paths["properties"])
+        num_majority_templates = int(properties["raw"]["num_majority_templates"])
+        coin_dataset = prepare_coin_data(
+            tokenized_dataset,
+            individual_dataset_paths["coin"],
+            batch_size,
+            num_majority_templates,
+            preprocessing_workers,
+            batcher.seed,
+            batcher.finetune_pad_token_id,
+            batcher.label_pad_token_id,
+        )
+        write_properties(
+            individual_dataset_paths["properties"],
+            {
+                "coin": {
                     "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-                    "num_batches": len(batched_dataset),
+                    "num_batches": len(coin_dataset),
                 }
-            }
-        },
-    )
+            },
+        )
+        return coin_dataset
+    else:
+        batched_dataset = batcher.batch_data(
+            tokenized_dataset,
+            individual_dataset_paths["batched"],
+            batch_size,
+            is_training,
+        )
+        write_properties(
+            individual_dataset_paths["properties"],
+            {
+                "batched": {
+                    str(batch_size): {
+                        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                        "num_batches": len(batched_dataset),
+                    }
+                }
+            },
+        )
     return batched_dataset
-
-
-def trl_prepare(
-    dataset: Dataset,
-    hf_dataset_id: str,
-    subset: str | None,
-    already_formatted: bool,
-    templates: list[tuple[str, TemplateCollection]],
-    trl_path: str,
-    preprocessing_workers: int,
-) -> Dataset:
-    def trl_prompt_format(sample: dict) -> dict:
-        """Formats a sample for TRL training."""
-        sample = {k: v[0] if isinstance(v, list) else v for k, v in sample.items()}
-        result = {"templates": [], "prompt": [], "completion": []}
-
-        for template_name, template in templates:
-            prompt, label = template.apply(sample)
-            result["templates"].append(
-                [f"{hf_dataset_id}_{subset if subset else 'default'};{template_name};{sample['example_id']}"]
-            )
-            result["prompt"].append([{"role": "user", "content": prompt}])
-            result["completion"].append([{"role": "assistant", "content": label}])
-        # Add a list to keep template together
-        result = {k: [v] for k, v in result.items()}
-        return result
-
-    if already_formatted:
-        logger.info(f"Loaded formatted dataset for TRL from disk. It has {len(dataset)} samples.")
-        return dataset
-
-    if "example_id" in dataset.column_names:
-        dataset = dataset.remove_columns("example_id")
-    dataset = dataset.add_column("example_id", list(range(len(dataset))))
-    trl_dataset = dataset.map(
-        trl_prompt_format,
-        num_proc=preprocessing_workers,
-        batched=True,
-        batch_size=1,
-        remove_columns=dataset.column_names,
-        desc="Formatting dataset for TRL",
-    )
-    trl_dataset.save_to_disk(trl_path, num_proc=preprocessing_workers)
-    log_done(trl_path)
-    logger.info(f"Formatted dataset for TRL and saved to disk at {trl_path}.")
-    return trl_dataset
 
 
 @config.parse
@@ -196,6 +177,7 @@ def run(cfg: DictConfig) -> None:
         cfg.batch_size,
         cfg.override_dataset,
         cfg.trl_mode,
+        cfg.coin_mode,
         cfg.preprocessing_workers,
     )
 
