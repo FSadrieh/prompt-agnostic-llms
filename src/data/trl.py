@@ -94,7 +94,7 @@ def get_individual_trl_datasets(
             )
         dataset = _apply_trl_mode(dataset, trl_mode, preprocessing_workers)
         if trl_mode == "all":
-            # If we take all templates we need to shuffle after splitting tempaltes to avoid having all of them clsutered
+            # If we take all templates we need to shuffle after splitting templates to avoid having all of them clustered
             dataset = dataset.shuffle(seed=seed)
         dataset_list.append(dataset)
     return dataset_list

@@ -43,7 +43,7 @@ def get_processed_dataset_path(
     coin_mode: bool = False,
 ) -> str:
     """Returns the path for the final processed dataset.
-    It follows the structure: data/<dataset_name>/<tokenizer_name>_<split>_<batch_size>"""
+    It follows the base structure: data/<dataset_name>/<tokenizer_name>_<split>_<batch_size>"""
     base_path = os.path.join(
         data_location,
         dataset_name,

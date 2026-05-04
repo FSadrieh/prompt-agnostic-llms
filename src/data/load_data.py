@@ -131,11 +131,12 @@ def _get_collator(batch_size_per_gpu: int, rank: int, template_idx: int | None, 
         batch_end = min((rank + 1) * batch_size_per_gpu, len(batch["labels"]))
         return {k: torch.tensor(v[batch_start:batch_end]) for k, v in batch.items()}
 
-    if template_idx is not None and is_train:
-        return collate_single_template
-    if coin_mode and is_train:
+    if is_train:
+        if template_idx is not None and coin_mode:
+            raise ValueError("Both template_idx and coin_mode are set. Ignoring template_idx and using collate_for_coin.")
         if template_idx is not None:
-            logger.warning("Both coin_mode and template_idx are set. Ignoring template_idx and using collate_for_coin.")
-        return collate_for_coin
+            return collate_single_template
+        if coin_mode:
+            return collate_for_coin
 
     return collate
