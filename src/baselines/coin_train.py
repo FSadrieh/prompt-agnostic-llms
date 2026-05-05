@@ -172,6 +172,7 @@ class CoinTrainer(FullFinetuneRecipeDistributed):
                             self._dataloader.state_dict(),
                             curr_epoch,
                             self.global_step,
+                            self._adapter_config,
                         )
                         self.validate("val")
                         if self._overlapping_val:
@@ -190,6 +191,7 @@ class CoinTrainer(FullFinetuneRecipeDistributed):
                 self._dataloader.state_dict(),
                 curr_epoch,
                 self.global_step,
+                self._adapter_config,
             )
 
         self._profiler.stop()

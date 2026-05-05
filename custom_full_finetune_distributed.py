@@ -17,15 +17,20 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.optim import Optimizer
 from torchtune import config, modules, training, utils
 from torchtune.modules.loss import SFTLoss
+from torchtune.modules.peft import (
+    AdapterModule,
+    get_adapter_params,
+    get_lora_module_names,
+    set_trainable_params,
+    validate_missing_and_unexpected_for_lora,
+)
 from torchtune.recipe_interfaces import FTRecipeInterface
 from torchtune.training import (
     PROFILER_KEY,
     VALID_BACKENDS_FOR_MEMORY_STATS,
     DummyProfiler,
 )
-from torchtune.training.activations import apply_selective_activation_checkpointing
 from torchtune.training.lr_schedulers import get_lr
-from torchtune.training.quantization import convert_to_float8_training
 from tqdm import tqdm
 
 from src.data.load_data import get_dataloaders
@@ -137,8 +142,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # ==================== TRAINING CONFIGURATION ====================
         # Note we have removed optimizer_in_bwd support for this recipe
         self._gradient_accumulation_steps = cfg.gradient_accumulation_steps
-        self._enable_fp8_training = cfg.get("enable_fp8_training", False)
-        self._fp8_recipe_name = cfg.get("fp8_recipe_name", None)
+        self._use_lora = cfg.lora
+        self._adapter_config = None
 
         # ==================== ACTIVATION CHECKPOINTING/OFFLOADING ====================
         self._enable_activation_checkpointing = cfg.get("enable_activation_checkpointing", False)
@@ -281,8 +286,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             enable_activation_offloading=self._enable_activation_offloading,
             activation_offloading_use_streams=self._activation_offloading_use_streams,
             model_state_dict=checkpoint_dict[training.MODEL_KEY],
-            ac_mode=cfg.get("ac_mode", None),
-            ac_option=cfg.get("ac_option", None),
+            lora_weights_state_dict=checkpoint_dict.get(training.ADAPTER_KEY),
         )
         tokenizer: BaseTokenizer = get_tokenizer(cfg.tokenizer)
 
@@ -453,8 +457,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         enable_activation_offloading: bool,
         activation_offloading_use_streams: bool,
         model_state_dict: dict[str, Any],
-        ac_mode: Optional[str] = None,
-        ac_option: Optional[int] = None,
+        lora_weights_state_dict: Optional[dict[str, Any]] = None,
     ) -> nn.Module:
         """
         Model initialization has some important considerations:
@@ -473,40 +476,76 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         with training.set_default_dtype(self._dtype), self._device:
             model = config.instantiate(cfg_model)
 
+        if self._use_lora:
+            self._adapter_config = {
+                "r": cfg_model.lora_rank,
+                "lora_alpha": cfg_model.lora_alpha,
+                "target_modules": get_lora_module_names(
+                    list(cfg_model.lora_attn_modules),
+                    cfg_model.apply_lora_to_mlp,
+                    getattr(cfg_model, "apply_lora_to_output", False),
+                ),
+                "peft_type": "LORA",
+            }
+            set_trainable_params(model, get_adapter_params(model))
+
         if self._compile_model:
             training.compile_model(model, verbose=self._is_rank_zero)
 
-        if self._enable_fp8_training:
-            # Requires https://github.com/pytorch/pytorch/pull/148922
-            if torch.__version__ < "2.8.0.dev20250318":
-                raise RuntimeError("Float8 fine-tuning requires PyTorch 2.8.0.dev20250318 or later.")
-            model = convert_to_float8_training(model, self._fp8_recipe_name)
-
-        # We currently have two versions of activation checkpointing in this recipe
-        # for testing and BC purposes. ``enable_activation_checkpointing`` controls
-        # the older version of AC and this behavior is unchanged
-        # ac_mode and ac_option together control selective AC. This is only enabled
-        # when these are set AND ``enable_activation_checkpointing`` is set to False
-        # We'll clean this up as soon as testing of AC is complete
-        if (not enable_activation_checkpointing) and (ac_mode is not None):
-            apply_selective_activation_checkpointing(
-                model,
-                ac_mode,
-                ac_option,
-            )
-
-        # original activation checkpointing (full) - flip the condition above
-        if enable_activation_checkpointing and ac_mode is None:
+        if enable_activation_checkpointing:
             training.set_activation_checkpointing(model, auto_wrap_policy={modules.TransformerSelfAttentionLayer})
 
-        with training.set_default_dtype(self._dtype), self._device:
-            for m in model.modules():
-                # RoPE is not covered in state dict
-                if hasattr(m, "rope_init"):
-                    m.rope_init()
+        if self._use_lora:
+            if lora_weights_state_dict is not None:
+                lora_missing, lora_unexpected = training.load_from_full_model_state_dict(
+                    model,
+                    lora_weights_state_dict,
+                    self._device,
+                    cpu_offload=False,
+                )
+            else:
+                lora_missing, lora_unexpected = None, None
 
-        # Load the full checkpoint directly on every rank for a simple DDP setup.
-        model.load_state_dict(model_state_dict, strict=True)
+            with training.set_default_dtype(self._dtype), self._device:
+                for m in model.modules():
+                    if (isinstance(m, AdapterModule)) and lora_weights_state_dict is None:
+                        # lora may not be covered in state dict
+                        # if finetune for the 1st time
+                        m.to_empty(device=self._device)
+                        m.initialize_parameters()
+
+                    if hasattr(m, "rope_init"):
+                        m.rope_init()
+
+            base_missing, base_unexpected = training.load_from_full_model_state_dict(
+                model,
+                model_state_dict,
+                self._device,
+                cpu_offload=False,
+            )
+            for m in model.modules():
+                if hasattr(m, "initialize_dora_magnitude"):
+                    m.initialize_dora_magnitude()
+
+            validate_missing_and_unexpected_for_lora(
+                lora_attn_modules=list(cfg_model.lora_attn_modules),
+                apply_lora_to_mlp=cfg_model.apply_lora_to_mlp,
+                apply_lora_to_output=getattr(cfg_model, "apply_lora_to_output", False),
+                state_dict_keys=model.state_dict().keys(),
+                base_missing=base_missing,
+                base_unexpected=base_unexpected,
+                lora_missing=lora_missing,
+                lora_unexpected=lora_unexpected,
+            )
+        else:
+            with training.set_default_dtype(self._dtype), self._device:
+                for m in model.modules():
+                    # RoPE is not covered in state dict
+                    if hasattr(m, "rope_init"):
+                        m.rope_init()
+
+            # Load the full checkpoint directly on every rank for a simple DDP setup.
+            model.load_state_dict(model_state_dict, strict=True)
 
         # activation offloading
         self.activations_handling_ctx = training.get_act_offloading_ctx_manager(
@@ -536,7 +575,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         cfg_optimizer: DictConfig,
         opt_state_dict: Optional[dict[str, Any]] = None,
     ):
-        optimizer = config.instantiate(cfg_optimizer, self._model.parameters())
+        optimizer = config.instantiate(cfg_optimizer, [p for p in self._model.parameters() if p.requires_grad])
         if opt_state_dict:
             training.load_from_full_optimizer_state_dict(
                 self._model_module,
@@ -712,6 +751,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                             self._dataloader.state_dict(),
                             curr_epoch,
                             self.global_step,
+                            self._adapter_config,
                         )
                         self.validate("val")
                         if self._overlapping_val:
@@ -726,6 +766,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 self._dataloader.state_dict(),
                 curr_epoch,
                 self.global_step,
+                self._adapter_config,
             )
 
         self._profiler.stop()
