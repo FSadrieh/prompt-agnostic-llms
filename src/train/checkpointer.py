@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 from glob import glob
@@ -105,6 +106,7 @@ class Checkpointer:
         """
         Saves the current model and optimizer state to a checkpoint. Saves it based on the global step.
         """
+        adapter_config_copy = copy.deepcopy(adapter_config) if adapter_config is not None else None
         self._checkpoint_client.save_checkpoint(
             model=model,
             optimizer=optimizer,
@@ -118,7 +120,7 @@ class Checkpointer:
             ),
             epoch=epoch,
             dir_prefix="step",
-            adapter_config=adapter_config,
+            adapter_config=adapter_config_copy,
         )
         # After saving the checkpoint, we can safely update the current checkpoint directory
         self.current_checkpoint_dir = self._output_dir + f"/step_{global_step}"

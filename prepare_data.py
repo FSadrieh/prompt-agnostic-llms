@@ -88,7 +88,11 @@ class DataPreparer:
     def prepare_data(self, split: str):
         """Prepares the data for the given split by tokenizing and preprocessing it."""
 
-        if self.cfg.should_prepare_individual_datasets or self.only_get_status:
+        if self.cfg.coin_mode and split != "train":
+            logger.warning("CoIN mode is only applied to the training split.")
+            return
+
+        if self.cfg.prepare or self.only_get_status:
             # We prepare the underlying individual datasets
             self.prepare_individual_datasets(split)
             return

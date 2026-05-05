@@ -20,6 +20,7 @@ def get_model_cfg(model_name: str, project_dir: str, lora: bool, instruct: bool)
                 "_component_": "torchtune.models.llama3_2.lora_llama3_2_1b",
                 "lora_attn_modules": ["q_proj", "v_proj", "output_proj"],
                 "apply_lora_to_mlp": True,
+                "apply_lora_to_output": False,
                 "lora_rank": 64,  # higher increases accuracy and memory
                 "lora_alpha": 128,  # usually alpha=2*rank
                 "lora_dropout": 0.0,
@@ -46,8 +47,8 @@ def get_model_cfg(model_name: str, project_dir: str, lora: bool, instruct: bool)
                 "lora_attn_modules": ["q_proj", "v_proj", "output_proj"],
                 "apply_lora_to_mlp": True,
                 "apply_lora_to_output": False,
-                "lora_rank": 8,  # higher increases accuracy and memory
-                "lora_alpha": 16,  # usually alpha=2*rank
+                "lora_rank": 16,  # higher increases accuracy and memory
+                "lora_alpha": 32,  # usually alpha=2*rank
                 "lora_dropout": 0.0,
             }
             if lora
@@ -74,6 +75,8 @@ def get_model_cfg(model_name: str, project_dir: str, lora: bool, instruct: bool)
 
 def merge_model_config(base_cfg: DictConfig) -> DictConfig:
     """Merge base configuration with model-specific overrides."""
-    model_cfg = get_model_cfg(base_cfg.get("model_name"), base_cfg.get("project_dir"), base_cfg["lora"], base_cfg["instruct"])
+    model_cfg = get_model_cfg(
+        base_cfg.get("model_name"), base_cfg.get("project_dir"), base_cfg.get("lora", False), base_cfg.get("instruct", False)
+    )
     model_cfg = OmegaConf.create(model_cfg)
     return OmegaConf.merge(base_cfg, model_cfg)

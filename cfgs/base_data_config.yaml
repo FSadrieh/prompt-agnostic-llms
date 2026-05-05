@@ -14,7 +14,6 @@ debug: False
 splits:
   - train
   - validation
-  - overlapping_val
   - test
 
 train_batch_size: 16
@@ -22,7 +21,7 @@ val_batch_size: 32
 test_batch_size: 32
 
 ### Individual datasets config
-should_prepare_individual_datasets: False # Whether to prepare the individual datasets.
+prepare: False # Whether to prepare the individual datasets.
 launch_sbatch: True # Whether to use a slurm array for the preprocessing. Much faster!
 only_get_status: False # Gives the status of the preprocessing without launching new jobs.
 override_dataset: False # Whether to override already prepared datasets. Currently only keeps the raw datasets

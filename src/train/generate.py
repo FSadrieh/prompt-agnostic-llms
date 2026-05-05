@@ -29,7 +29,7 @@ class Generator:
         self._tokenizer = tokenizer
 
     def setup_model(self, checkpoint_dir: str):
-        self.model = AutoModelForCausalLM.from_pretrained(checkpoint_dir, torch_dtype=self._dtype).to(self._device)
+        self.model = AutoModelForCausalLM.from_pretrained(checkpoint_dir, dtype=self._dtype).to(self._device)
         self.model.config.pad_token_id = self._tokenizer.pad_id
         self.model.config.eos_token_id = self._tokenizer.eos_id
         self.model.eval()

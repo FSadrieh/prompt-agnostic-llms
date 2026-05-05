@@ -508,7 +508,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
             with training.set_default_dtype(self._dtype), self._device:
                 for m in model.modules():
-                    if (isinstance(m, AdapterModule)) and not lora_weights_state_dict:
+                    if (isinstance(m, AdapterModule)) and lora_weights_state_dict is None:
                         # lora may not be covered in state dict
                         # if finetune for the 1st time
                         m.to_empty(device=self._device)
@@ -575,7 +575,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         cfg_optimizer: DictConfig,
         opt_state_dict: Optional[dict[str, Any]] = None,
     ):
-        optimizer = config.instantiate(cfg_optimizer, self._model.parameters())
+        optimizer = config.instantiate(cfg_optimizer, [p for p in self._model.parameters() if p.requires_grad])
         if opt_state_dict:
             training.load_from_full_optimizer_state_dict(
                 self._model_module,
