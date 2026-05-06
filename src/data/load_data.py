@@ -16,6 +16,7 @@ def get_dataloaders(
     world_size: int,
     rank: int,
     template_idx: int | None,
+    single_mode: bool,
     overlapping_val: bool,
     coin_mode: bool,
 ) -> dict[str, StatefulDataLoader | None]:
@@ -43,6 +44,7 @@ def get_dataloaders(
         "data_location": data_location,
         "dataset_name": dataset_name,
         "tokenizer_name": tokenizer_name,
+        "single_mode": single_mode,
     }
 
     if not run_test:

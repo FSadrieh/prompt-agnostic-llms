@@ -28,35 +28,29 @@ def prepare(
     override_dataset: bool,
     trl_mode: str | None,
     coin_mode: bool,
+    single_mode: bool,
     preprocessing_workers: int,
+    limit: int,
 ) -> Dataset:
     individual_dataset_paths = get_individual_dataset_paths(
-        data_location, hf_dataset_id, subset, hf_split, tokenizer_name, batch_size
+        data_location, hf_dataset_id, subset, hf_split, tokenizer_name, batch_size, limit
     )
 
     dataset, templates, majority_template_count, already_batched, already_tokenized = get_dataset(
-        individual_dataset_paths,
-        hf_dataset_id,
-        subset,
-        hf_split,
-        is_old_dataset,
-        override_dataset,
-        trl_mode,
-        coin_mode,
+        individual_dataset_paths=individual_dataset_paths,
+        hf_dataset_id=hf_dataset_id,
+        subset=subset,
+        hf_split=hf_split,
+        is_old_dataset=is_old_dataset,
+        override=override_dataset,
+        trl_mode=trl_mode,
+        coin_mode=coin_mode,
+        single_mode=single_mode,
+        seed=batcher.seed,
+        limit=limit,
     )
     if not dataset:
         raise ValueError(f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}.")
-
-    if trl_mode is not None:
-        return prepare_individual_dataset_for_trl(
-            dataset,
-            hf_dataset_id,
-            subset,
-            already_tokenized,
-            templates,
-            individual_dataset_paths["trl"],
-            preprocessing_workers,
-        )
 
     if already_batched:
         logger.info(f"Loaded batched {hf_dataset_id} dataset from disk. It has {len(dataset)} batches.")
@@ -86,6 +80,18 @@ def prepare(
             },
             override=True,
         )
+
+        if trl_mode is not None:
+            return prepare_individual_dataset_for_trl(
+                dataset,
+                hf_dataset_id,
+                subset,
+                already_tokenized,
+                templates,
+                individual_dataset_paths["trl"],
+                preprocessing_workers,
+            )
+
         tokenized_dataset = tokenize_dataset(
             tokenizer,
             raw_dataset,
@@ -128,24 +134,33 @@ def prepare(
             },
         )
         return coin_dataset
-    else:
-        batched_dataset = batcher.batch_data(
+    if single_mode and is_training:
+        batched_dataset = batcher.batch_single_data(
             tokenized_dataset,
-            individual_dataset_paths["batched"],
+            individual_dataset_paths["single"],
             batch_size,
             is_training,
+            single_mode,
         )
-        write_properties(
-            individual_dataset_paths["properties"],
-            {
-                "batched": {
-                    str(batch_size): {
-                        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-                        "num_batches": len(batched_dataset),
-                    }
+        return batched_dataset
+
+    batched_dataset = batcher.batch_data(
+        tokenized_dataset,
+        individual_dataset_paths["batched"],
+        batch_size,
+        is_training,
+    )
+    write_properties(
+        individual_dataset_paths["properties"],
+        {
+            "batched": {
+                str(batch_size): {
+                    "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "num_batches": len(batched_dataset),
                 }
-            },
-        )
+            }
+        },
+    )
     return batched_dataset
 
 
@@ -165,20 +180,22 @@ def run(cfg: DictConfig) -> None:
     if isinstance(subset, int):
         subset = str(subset)
     return prepare(
-        tokenizer,
-        batcher,
-        cfg.data_location,
-        cfg.hf_dataset_id,
-        cfg.tokenizer_name,
-        cfg.is_training,
-        subset,
-        cfg.hf_split,
-        cfg.is_old_dataset,
-        cfg.batch_size,
-        cfg.override_dataset,
-        cfg.trl_mode,
-        cfg.coin_mode,
-        cfg.preprocessing_workers,
+        tokenizer=tokenizer,
+        batcher=batcher,
+        data_location=cfg.data_location,
+        hf_dataset_id=cfg.hf_dataset_id,
+        tokenizer_name=cfg.tokenizer_name,
+        is_training=cfg.is_training,
+        subset=subset,
+        hf_split=cfg.hf_split,
+        is_old_dataset=cfg.is_old_dataset,
+        batch_size=cfg.batch_size,
+        override_dataset=cfg.override_dataset,
+        trl_mode=cfg.trl_mode,
+        coin_mode=cfg.coin_mode,
+        single_mode=cfg.single_mode,
+        preprocessing_workers=cfg.preprocessing_workers,
+        limit=cfg.limit,
     )
 
 

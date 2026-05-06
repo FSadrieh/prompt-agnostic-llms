@@ -23,7 +23,7 @@ test_batch_size: 32
 ### Individual datasets config
 prepare: False # Whether to prepare the individual datasets.
 launch_sbatch: True # Whether to use a slurm array for the preprocessing. Much faster!
-only_get_status: False # Gives the status of the preprocessing without launching new jobs.
+get_status: False # Gives the status of the preprocessing without launching new jobs.
 override_dataset: False # Whether to override already prepared datasets. Currently only keeps the raw datasets
 
 
@@ -48,3 +48,4 @@ template_mode: all
 
 trl_mode: null # Select between "single" (train with one template) and "all" (train with all templates)
 coin_mode: False
+single_mode: False

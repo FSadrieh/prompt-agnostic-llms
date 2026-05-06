@@ -55,12 +55,12 @@ def prepare_individual_dataset_for_trl(
 def get_individual_trl_datasets(
     datasets: list[tuple[str, str | None, str, bool]],
     batch_size: int,
-    limit_samples_per_dataset: int | None,
     data_location: str,
     trl_mode: str,
     tokenizer_name: str,
     seed: int,
     preprocessing_workers: int,
+    limit: int | None,
 ) -> list[Dataset]:
     dataset_list = []
     for hf_dataset_id, subset, hf_split, __ in tqdm(datasets, desc="Loading individual datasets"):
@@ -71,6 +71,7 @@ def get_individual_trl_datasets(
             hf_split,
             tokenizer_name,
             batch_size,
+            limit=limit,
         )
         dataset = try_to_load_dataset(
             individual_dataset_paths["trl"],
@@ -81,16 +82,6 @@ def get_individual_trl_datasets(
             raise ValueError(
                 f"Failed to load TRL dataset {hf_dataset_id} with subset {subset} and split {hf_split}. "
                 "Make sure to prepare all individual datasets in TRL mode first."
-            )
-        dataset = dataset.shuffle(seed=seed)
-        if limit_samples_per_dataset is not None and limit_samples_per_dataset > 0:
-            dataset = dataset.select(
-                range(
-                    min(
-                        limit_samples_per_dataset,
-                        len(dataset),
-                    )
-                )
             )
         dataset = _apply_trl_mode(dataset, trl_mode, preprocessing_workers)
         if trl_mode == "all":

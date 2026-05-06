@@ -129,6 +129,11 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._data_location = os.path.join(cfg.project_dir, "data")
         self._dataset_name = cfg.dataset_name
 
+        # Baselines
+        self._coin_mode = False
+        self._template_idx = cfg.get("template_idx", None)
+        self._single_mode = cfg.get("single", False)
+
         # ==================== LOGGING CONFIGURATION ====================
         self._log_peak_memory_stats = cfg.get("log_peak_memory_stats", False)
         self._logger = utils.get_logger(cfg.log_level)
@@ -215,15 +220,15 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             "seed": self.seed,
         }
         self._metrics = Metrics(
-            self._device,
-            self._dtype,
-            self._is_rank_zero,
-            self.world_size,
-            self._logger,
-            self._log_peak_memory_stats,
-            generator_args,
-            self._checkpointer,
-            cfg.template_idx,
+            device=self._device,
+            dtype=self._dtype,
+            is_rank_zero=self._is_rank_zero,
+            world_size=self.world_size,
+            user_logger=self._logger,
+            log_peak_memory_stats=self._log_peak_memory_stats,
+            generator_args=generator_args,
+            checkpointer=self._checkpointer,
+            single_mode=self._single_mode or self._template_idx is not None,
         )
 
         # ==================== Gradients ========================
@@ -241,9 +246,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             cfg.get("shard_size", 1),
             cfg.get("clip_grad_norm", None),
         )
-
-        # Baselines
-        self._coin_mode = False
 
     @property
     def _model_module(self) -> nn.Module:
@@ -328,17 +330,18 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         }
 
         dataloaders = get_dataloaders(
-            self._data_location,
-            self._dataset_name,
-            tokenizer.name,
-            cfg.run_test,
-            batch_sizes,
-            self.test_on_val_data,
-            self.world_size,
-            self.rank,
-            cfg.template_idx,
-            self._overlapping_val,
-            self._coin_mode,
+            data_location=self._data_location,
+            dataset_name=self._dataset_name,
+            tokenizer_name=tokenizer.name,
+            run_test=cfg.run_test,
+            batch_sizes=batch_sizes,
+            test_on_val_data=self.test_on_val_data,
+            world_size=self.world_size,
+            rank=self.rank,
+            template_idx=self._template_idx,
+            single_mode=self._single_mode,
+            overlapping_val=self._overlapping_val,
+            coin_mode=self._coin_mode,
         )
         self._dataloader, self._val_dataloader, self._overlapping_val_dataloader, self._test_dataloader = (
             dataloaders["train"],

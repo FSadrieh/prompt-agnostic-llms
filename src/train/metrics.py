@@ -27,7 +27,7 @@ class Metrics:
         log_peak_memory_stats: bool,
         generator_args: dict,
         checkpointer: Checkpointer,
-        template_idx: int | None,
+        single_mode: bool,
     ):
         self._device = device
         self._dtype = dtype
@@ -78,7 +78,7 @@ class Metrics:
         self._samples_in_sample_table = 2
 
         self._should_calculate_val_metrics = False
-        self._is_single_training = template_idx is not None
+        self._is_single_training = single_mode
 
     def setup(self, num_classes: int, tokenizer: BaseTokenizer, metric_logger):
         self._num_classes = num_classes

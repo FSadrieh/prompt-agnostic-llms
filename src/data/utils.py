@@ -15,6 +15,7 @@ def get_individual_dataset_paths(
     split: str,
     tokenizer_name: str,
     batch_size: int,
+    limit: int | None,
 ) -> dict[str, str]:
     dataset_folder = os.path.join(
         data_location,
@@ -22,13 +23,16 @@ def get_individual_dataset_paths(
         hf_dataset_id,
         subset if subset else "default",
         split,
+        str(limit) if limit else "full",
     )
+
     return {
         "raw": os.path.join(dataset_folder, "raw"),
         "trl": os.path.join(dataset_folder, "trl"),
         "tokenized": os.path.join(dataset_folder, "tokenized", tokenizer_name),
         "batched": os.path.join(dataset_folder, "batched", tokenizer_name, str(batch_size)),
         "coin": os.path.join(dataset_folder, "coin", tokenizer_name, str(batch_size)),
+        "single": os.path.join(dataset_folder, "single", tokenizer_name, str(batch_size)),
         "properties": os.path.join(dataset_folder, "dataset_properties.json"),
     }
 
@@ -39,8 +43,9 @@ def get_processed_dataset_path(
     tokenizer_name: str,
     split: str,
     batch_size: int,
+    coin_mode: bool,
+    single_mode: bool,
     trl_mode: str | None = None,
-    coin_mode: bool = False,
 ) -> str:
     """Returns the path for the final processed dataset.
     It follows the base structure: data/<dataset_name>/<tokenizer_name>_<split>_<batch_size>"""
@@ -52,7 +57,11 @@ def get_processed_dataset_path(
     if trl_mode is not None:
         return base_path + f"_trl_{trl_mode}"
     base_path += f"_{batch_size}"
-    return base_path + "_coin" if coin_mode else base_path
+    if coin_mode:
+        return base_path + "_coin"
+    if single_mode:
+        return base_path + "_single"
+    return base_path
 
 
 def try_to_load_dataset(data_path: str, split: str, processing_step: str) -> Dataset | None:

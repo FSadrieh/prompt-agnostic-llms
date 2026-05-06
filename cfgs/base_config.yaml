@@ -76,6 +76,7 @@ trim_mode: dare # Select between 'random' (uniform), 'ties' (magnitude), and 'da
 # Data arguments
 # If template_idx is not None, only the specified template index will be used for training.
 template_idx: null
+single_mode: False # If True, only uses the first template for training. This is used for ablations.
 
 epochs: 1
 max_steps_per_epoch: null

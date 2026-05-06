@@ -1,10 +1,12 @@
 import os
 import pickle
 import subprocess
+from collections import defaultdict
 
 from datasets import Dataset, load_dataset
 from print_on_steroids import logger
 from promptsource.templates import DatasetTemplates, TemplateCollection
+from tqdm import tqdm
 
 from src.data.utils import check_done, log_done, try_to_load_dataset
 
@@ -18,6 +20,9 @@ def get_dataset(
     override: bool,
     trl_mode: str | None,
     coin_mode: bool,
+    single_mode: bool,
+    seed: int,
+    limit: int | None,
 ) -> tuple[Dataset | None, list[tuple[str, TemplateCollection]] | None, int | None, bool, bool]:
     """
     Try to load a dataset first from batched then tokenized cache, then from raw dataset cache,
@@ -40,57 +45,52 @@ def get_dataset(
         already_batched (bool): Whether the loaded dataset was already batched.
         already_tokenized (bool): Whether the loaded dataset was already tokenized.
     """
+    # Special dataset modes (TRL and COIN) have their own loading logic, so we check them first
+    if trl_mode:
+        trl_dataset = load(individual_dataset_paths["trl"], hf_dataset_id, hf_split, override)
+        if trl_dataset is not None:
+            return trl_dataset, None, None, True, True
 
-    def remove_done_marker(path: str):
-        logger.warning(f"Corrupted batched dataset at {path}.It has a DONE-marker but failed to load. Reprocessing...")
-        for marker_name in ["DONE.json", "ERROR.json"]:
-            marker_path = os.path.join(path, marker_name)
-            if os.path.exists(marker_path):
-                try:
-                    os.remove(marker_path)
-                except Exception as e:
-                    logger.warning(f"Failed to remove {marker_name} marker at {path}: {e}")
+    elif coin_mode:
+        coin_dataset = load(individual_dataset_paths["coin"], hf_dataset_id, hf_split, override)
+        if coin_dataset is not None:
+            return coin_dataset, None, None, True, True
 
-    if trl_mode is None:
-        if coin_mode:
-            # Step 1: Try to load the coin batched dataset from disk
-            if check_done(individual_dataset_paths["coin"]):
-                batched_dataset = try_to_load_dataset(individual_dataset_paths["coin"], hf_split, f"Coin {hf_dataset_id}")
-                if batched_dataset and not override:
-                    return batched_dataset, None, None, True, True
-                remove_done_marker(individual_dataset_paths["coin"])
-        else:
-            # Step 1: Try to load normally batched dataset from disk
-            if check_done(individual_dataset_paths["batched"]):
-                batched_dataset = try_to_load_dataset(individual_dataset_paths["batched"], hf_split, f"Batched {hf_dataset_id}")
-                if batched_dataset and not override:
-                    return batched_dataset, None, None, True, True
-                remove_done_marker(individual_dataset_paths["batched"])
-
-        # Step 2: Try to load tokenized dataset from disk
-        if check_done(individual_dataset_paths["tokenized"]):
-            tokenized_dataset = try_to_load_dataset(
-                individual_dataset_paths["tokenized"],
-                hf_split,
-                f"Tokenized {hf_dataset_id}",
-            )
-            if tokenized_dataset and not override:
-                return tokenized_dataset, None, None, False, True
-            remove_done_marker(individual_dataset_paths["tokenized"])
+    elif single_mode:
+        single_dataset = load(individual_dataset_paths["single"], hf_dataset_id, hf_split, override)
+        if single_dataset is not None:
+            return single_dataset, None, None, True, True
     else:
-        if check_done(individual_dataset_paths["trl"]):
-            trl_dataset = try_to_load_dataset(
-                individual_dataset_paths["trl"],
-                hf_split,
-                f"TRL {hf_dataset_id}",
-            )
-            if trl_dataset and not override:
-                return trl_dataset, None, None, False, True
-            remove_done_marker(individual_dataset_paths["trl"])
+        batched_dataset = load(individual_dataset_paths["batched"], hf_dataset_id, hf_split, override)
+        if batched_dataset is not None:
+            return batched_dataset, None, None, True, True
 
-    # Step 2: Try to load raw dataset from centralized cache
-    raw_dataset_path = individual_dataset_paths["raw"]
+    if not trl_mode:
+        tokenized_dataset = load(individual_dataset_paths["tokenized"], hf_dataset_id, hf_split, override)
+        if tokenized_dataset is not None:
+            return tokenized_dataset, None, None, False, True
 
+    return load_raw_dataset(individual_dataset_paths["raw"], hf_dataset_id, subset, hf_split, is_old_dataset, seed, limit)
+
+
+def load(path: str, hf_dataset_id: str, hf_split: str, override: bool) -> Dataset | None:
+    if check_done(path):
+        batched_dataset = try_to_load_dataset(path, hf_split, f"Coin {hf_dataset_id}")
+        if batched_dataset and not override:
+            return batched_dataset
+        remove_done_marker(path)
+    return None
+
+
+def load_raw_dataset(
+    raw_dataset_path: str,
+    hf_dataset_id: str,
+    subset: str | None,
+    hf_split: str,
+    is_old_dataset: bool,
+    seed: int,
+    limit: int | None,
+) -> tuple[Dataset | None, list[tuple[str, TemplateCollection]] | None, int | None, bool, bool]:
     # We also try to load the templates from the centralized cache
     templates_path = os.path.join(raw_dataset_path, "templates.pkl")
     if check_done(raw_dataset_path):
@@ -124,16 +124,24 @@ def get_dataset(
     logger.info(f"Downloaded {hf_dataset_id} dataset from the hub.")
 
     os.makedirs(raw_dataset_path, exist_ok=True)
+    # Limiting the size of the dataset
+    raw_dataset = raw_dataset.shuffle(seed=seed)
+    raw_dataset = limit_samples(raw_dataset, limit)
     raw_dataset.save_to_disk(raw_dataset_path)
     log_done(raw_dataset_path)
     logger.info(f"Saved raw {hf_dataset_id} dataset to centralized cache at {raw_dataset_path}.")
 
     # Step 4: Find majority label templates and save them
-    templates = DatasetTemplates(hf_dataset_id) if not subset else DatasetTemplates(f"{hf_dataset_id}/{subset}")
-    templates, majority_template_count = _find_majority_label(raw_dataset, templates, hf_dataset_id)
-    if majority_template_count < 2:
-        logger.warning(f"Only {majority_template_count} templates found for dataset {hf_dataset_id}. Skipping dataset.")
-        return None, None, None, False, False
+    # Prompt source expects samsum instead of the hf dataset id
+    template_dataset_id = hf_dataset_id if hf_dataset_id != "knkarthick/samsum" else "samsum"
+    templates = DatasetTemplates(template_dataset_id) if not subset else DatasetTemplates(f"{template_dataset_id}/{subset}")
+    templates, majority_template_count, bad_samples = _find_majority_label(raw_dataset, templates, hf_dataset_id)
+    if bad_samples:
+        raw_dataset = raw_dataset.select([i for i in range(len(raw_dataset)) if i not in bad_samples])
+        logger.warning(
+            f"Filtered out {len(bad_samples)} samples that could not be processed by any template for dataset {hf_dataset_id}."
+        )
+        raw_dataset.save_to_disk(raw_dataset_path)
 
     with open(templates_path, "wb") as f:
         pickle.dump(
@@ -195,54 +203,110 @@ def _handle_story_cloze(hf_split: str) -> Dataset:
     )
 
 
+def limit_samples(dataset: Dataset, limit: int) -> Dataset:
+    # Limit the number of samples if specified in the config for more similar dataset lengths
+    if limit is not None and limit > 0:
+        dataset = dataset.select(
+            range(
+                min(
+                    limit,
+                    len(dataset),
+                )
+            )
+        )
+    return dataset
+
+
+def remove_done_marker(path: str):
+    logger.warning(f"Corrupted batched dataset at {path}.It has a DONE-marker but failed to load. Reprocessing...")
+    for marker_name in ["DONE.json", "ERROR.json"]:
+        marker_path = os.path.join(path, marker_name)
+        if os.path.exists(marker_path):
+            try:
+                os.remove(marker_path)
+            except Exception as e:
+                logger.warning(f"Failed to remove {marker_name} marker at {path}: {e}")
+
+
 def _find_majority_label(
-    dataset: Dataset, templates: TemplateCollection, hf_dataset_id: str
-) -> tuple[list[tuple[str, TemplateCollection]], int]:
-    """Finds the templates that expects the majority label for a given sample. We check the first 100 samples.
-    We work with the assumption that if the labels are the same for the first 100 samples they are the same for all samples.
-    We return a sorted list of ALL templates where the first k are the majority templates and the rest are the others.
-    We also return k.
+    dataset: Dataset, templates: DatasetTemplates, hf_dataset_id: str
+) -> tuple[list[tuple[str, object]], int, list[int]]:
+    """Finds majority templates (those that agree on the same output for each sample) and bad templates/samples.
+
+    A template is "bad" if it fails on more than 10 samples and is dropped entirely.
+    A sample is "bad" if any good template fails on it and is removed from the dataset.
+    After filtering, every (good template, valid sample) pair is guaranteed to have a label,
+    which simplifies the majority search to a pure label-agreement check.
+
+    Returns:
+        - Sorted template list: majority templates first, then others (bad templates excluded)
+        - Count of majority templates
+        - List of bad sample indices to remove from the dataset
     """
-    samples = dataset.select(range(min(100, len(dataset))))
     template_list = list(templates.templates.items())
-    majority_templates = template_list
-    bad_templates = []
-    for sample in samples:
-        if not majority_templates:
-            return [], 0
-        templates_by_label = {}
+    n_samples = len(dataset)
+
+    # Phase 1: evaluate every (template, sample) pair
+    template_failures: dict[str, list[int]] = defaultdict(list)
+    template_labels: dict[str, dict[int, str]] = defaultdict(dict)
+
+    for idx, sample in tqdm(enumerate(dataset), desc=f"Evaluating templates for {hf_dataset_id}", total=n_samples):
         for template_id, template in template_list:
-            # We can skip bad templates directly
-            if (template_id, template) in bad_templates:
-                continue
             try:
                 _, label = template.apply(sample)
-                # If the label is empty or None the template is bad
-                if label is None or label == "":
-                    bad_templates.append((template_id, template))
-                    continue
+                if not label:
+                    template_failures[template_id].append(idx)
+                else:
+                    template_labels[template_id][idx] = label
             except Exception:
-                # If the template fails on the sample we consider it a bad template and skip it in the future
-                bad_templates.append((template_id, template))
-                continue
-            # The other templates are not interesting for the majority label, but we need to check that they are not bad
-            if (template_id, template) not in majority_templates:
-                continue
-            # Only for the templates that are still in the majority_templates we check the labels
-            templates_by_label.setdefault(label, []).append((template_id, template))
-        if not templates_by_label:
-            return [], 0
-        majority_label = max(templates_by_label, key=lambda k: len(templates_by_label[k]))
-        majority_templates = templates_by_label.pop(majority_label)
+                template_failures[template_id].append(idx)
+
+    # Phase 2: drop templates that fail on more than 10 samples
+    bad_template_ids = {tid for tid in template_failures if len(template_failures[tid]) > 10}
+    good_templates = [(tid, t) for tid, t in template_list if tid not in bad_template_ids]
+
+    if bad_template_ids:
+        logger.warning(f"Removed {len(bad_template_ids)} bad templates for {hf_dataset_id} (failed on >10 samples).")
+
+    if not good_templates:
+        logger.warning(f"No good templates found for {hf_dataset_id}.")
+        return [], 0, list(range(n_samples))
+
+    # Phase 3: remove any sample that fails on any good template
+    good_template_ids = {tid for tid, _ in good_templates}
+    bad_samples = [idx for idx in range(n_samples) if any(idx in template_failures[tid] for tid in good_template_ids)]
+    valid_indices = sorted(set(range(n_samples)) - set(bad_samples))
+
+    # Phase 4: greedy majority-template search
+    # Every candidate template is guaranteed to have a label for every valid sample,
+    # so we just group by label and keep the plurality group.
+    majority_candidates = list(good_templates)
+
+    for idx in valid_indices:
+        if not majority_candidates:
+            break
+
+        label_groups: dict[str, list[tuple]] = defaultdict(list)
+        for tid, t in majority_candidates:
+            label_groups[template_labels[tid][idx]].append((tid, t))
+
+        majority_label = max(label_groups, key=lambda k: len(label_groups[k]))
+        majority_candidates = label_groups[majority_label]
+
+    majority_templates = majority_candidates
+    majority_ids = {tid for tid, _ in majority_templates}
+    other_templates = [(tid, t) for tid, t in good_templates if tid not in majority_ids]
 
     logger.info(
-        f"Selected {len(majority_templates)} of {len(templates.templates)} as majority templates "
-        f"for dataset {hf_dataset_id}. {len(bad_templates)} templates dont work"
+        f"Selected {len(majority_templates)}/{len(template_list)} majority templates for {hf_dataset_id}. "
+        f"{len(bad_template_ids)} bad templates removed. {len(bad_samples)} bad samples to remove."
     )
-    # For logging purpose we return the first sample with a majority template applied
-    majority_example = majority_templates[0][1].apply(samples[0])
-    logger.info(f'A majority template gives: "{majority_example[0]}" -> "{majority_example[1]}"')
 
-    other_templates = list(set(template_list) - set(majority_templates) - set(bad_templates))
+    if majority_templates and valid_indices:
+        try:
+            ex = majority_templates[0][1].apply(dataset[valid_indices[0]])
+            logger.info(f'Majority template example: "{ex[0]}" -> "{ex[1]}"')
+        except Exception:
+            pass
 
-    return majority_templates + other_templates, len(majority_templates)
+    return majority_templates + other_templates, len(majority_templates), bad_samples

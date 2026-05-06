@@ -6,6 +6,86 @@
 DATASETS = {
     "all": {
         "train": [
+            # Paraphrase Identification
+            ("glue", "mrpc", "train", False),
+            ("glue", "qqp", "train", False),
+            ("paws", "labeled_final", "train", False),
+            # Closed-Book QA
+            ("ai2_arc", "ARC-Challenge", "train", False),
+            ("ai2_arc", "ARC-Easy", "train", False),
+            ("kilt_tasks", "hotpotqa", "train", False),
+            ("trivia_qa", "unfiltered", "train", False),
+            ("web_questions", None, "train", False),
+            ("wiki_qa", None, "train", False),
+            # Extractive QA
+            ("adversarial_qa", "dbidaf", "train", False),
+            ("adversarial_qa", "dbert", "train", False),
+            ("adversarial_qa", "droberta", "train", False),
+            ("duorc", "SelfRC", "train", False),
+            ("duorc", "ParaphraseRC", "train", False),
+            ("ropes", None, "train", False),
+            ("squad_v2", None, "train", False),
+            ("super_glue", "record", "train", False),
+            ("quoref", None, "train", True),
+            ("Zaid/coqa_expanded", None, "train", True),  # Replacing tydiqa as it is multi-lingual
+            # Multiple-Choice QA
+            ("cos_e", "v1.11", "train", False),
+            ("cosmos_qa", None, "train", True),
+            ("dream", None, "train", True),
+            ("openbookqa", "main", "train", False),
+            ("qasc", None, "train", False),
+            ("quail", None, "train", False),
+            ("quarel", None, "train", False),
+            ("quartz", None, "train", False),
+            ("race", "high", "train", False),
+            ("race", "middle", "train", False),
+            ("sciq", None, "train", False),
+            ("social_i_qa", None, "train", True),
+            ("super_glue", "boolq", "train", False),
+            ("super_glue", "multirc", "train", False),
+            ("riddle_sense", None, "train", True),  # Replacing wikihop as it is not downloadable from huggingface anymore
+            ("wiqa", None, "train", True),
+            ("piqa", None, "train", True),
+            # Sentiment
+            ("amazon_polarity", None, "train", False),
+            ("app_reviews", None, "train", False),
+            ("imdb", None, "train", False),
+            ("rotten_tomatoes", None, "train", False),
+            ("yelp_review_full", None, "train", False),
+            # Structure-to-Text
+            ("common_gen", None, "train", False),
+            ("wiki_bio", None, "train", True),
+            # Summarization
+            ("cnn_dailymail", "3.0.0", "train", False),
+            ("scitldr", "Abstract", "train", True),  # Replacing gigaword as it does not exist on huggingface anymore
+            ("multi_news", None, "train", True),
+            ("knkarthick/samsum", None, "train", False),
+            ("xsum", None, "train", True),
+            # Topic Classification
+            ("ag_news", None, "train", False),
+            ("dbpedia_14", None, "train", False),
+            ("trec", None, "train", True),
+        ],
+        "test": [
+            # Coreference Resolution
+            ("super_glue", "wsc.fixed", "validation", False),
+            ("winogrande", "winogrande_xl", "test", False),
+            # Natural Language Inference
+            ("super_glue", "cb", "validation", False),
+            ("super_glue", "rte", "validation", False),
+            ("anli", None, "test_r1", False),
+            ("anli", None, "test_r2", False),
+            ("anli", None, "test_r3", False),
+            # Sentence Completion
+            ("super_glue", "copa", "validation", False),
+            ("story_cloze", "2016", "test", False),
+            ("hellaswag", None, "test", False),
+            # Word Sense Disambiguation
+            ("super_glue", "wic", "validation", False),
+        ],
+    },
+    "old": {
+        "train": [
             ("Zaid/coqa_expanded", None, "train", True),
             ("Zaid/quac_expanded", None, "train", True),
             ("ade_corpus_v2", "Ade_corpus_v2_classification", "train", False),
