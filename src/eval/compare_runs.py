@@ -85,7 +85,7 @@ def prepare_paired_data(merged_scores: pd.DataFrame, metric: str, aggregate: str
     if len(pivoted) != expected_n or len(pivoted) == 0:
         warnings.warn(
             f"Paired pivot dropped {expected_n - len(pivoted)} of {expected_n} expected examples "
-            "because they are missing in at least one run."
+            f"because they are missing in at least one run. Runs: {pivoted.columns.tolist()}"
         )
 
     return pivoted
@@ -96,14 +96,15 @@ def bootstrap_macro_diff(
     run_A: str,
     run_B: str,
     n_bootstrap: int,
+    alpha: float = 0.05,
     desc: str = "",
-) -> tuple[bool, bool]:
+) -> bool:
     """
     Paired bootstrap:
     - resample examples within each dataset
     - compute dataset-level mean difference
     - macro-average across datasets
-    Returns (A_better, B_better).
+    One-sided test at alpha: returns whether run_A is better than run_B.
     """
     rng = np.random.default_rng(42)
     dataset_ids = paired_scores_per_example["dataset"].unique()
@@ -122,11 +123,11 @@ def bootstrap_macro_diff(
         bootstrap_diffs.append(np.mean(dataset_diffs))
 
     bootstrap_diffs = np.array(bootstrap_diffs)
-    # Pivotal (basic) bootstrap CI: corrects for bias in the bootstrap distribution
-    ci_lower = 2 * observed_diff - np.percentile(bootstrap_diffs, 97.5)
-    ci_upper = 2 * observed_diff - np.percentile(bootstrap_diffs, 2.5)
+    # Pivotal (basic) bootstrap CI: one-sided bound at 1 - alpha
+    upper_pct = 100 * (1 - alpha)
+    ci_lower = 2 * observed_diff - np.percentile(bootstrap_diffs, upper_pct)
 
-    return ci_lower > 0, ci_upper < 0
+    return ci_lower > 0
 
 
 def _build_markdown_table(summary_df: pd.DataFrame, metric: str, best_groups: dict[str, set[str]]) -> str:
@@ -188,7 +189,7 @@ def get_bootstrap_results(runs: dict[str, tuple[pd.DataFrame, dict]], n_bootstra
             for other_run in sorted_runs[1:]:
                 run_scores = merged_scores[merged_scores["run"].isin([best_run, other_run])]
                 paired_scores = prepare_paired_data(run_scores, metric, stat)
-                best_is_better, _ = bootstrap_macro_diff(
+                best_is_better = bootstrap_macro_diff(
                     paired_scores,
                     best_run,
                     other_run,

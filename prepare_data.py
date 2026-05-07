@@ -269,6 +269,7 @@ class DataPreparer:
             f"override_dataset={self.cfg.override_dataset} "
             f"coin_mode={self.cfg.coin_mode} "
             f"limit={self.limit_samples_per_dataset_split[split]} "
+            f"single_mode={self.cfg.single_mode}"
         )
         # Due to the null/None confusion
         if self.cfg.trl_mode is not None:
@@ -329,21 +330,17 @@ class DataPreparer:
                 properties = read_properties(individual_dataset_paths["properties"])
                 num_majority_templates = int(properties["raw"]["num_majority_templates"])
                 num_templates = int(properties["raw"]["num_templates"])
-                if num_majority_templates < 2:
-                    raise ValueError(
-                        f"The dataset ({hf_dataset_id};{subset};{hf_split}) has only {num_majority_templates} "
-                        " majority templates it should not have been prepared."
-                    )
                 if num_templates - num_majority_templates < 1 and self.cfg.template_mode == "other":
                     raise ValueError(
                         f"The dataset ({hf_dataset_id};{subset};{hf_split}) has only {num_templates - num_majority_templates} "
                         "other templates. You cannot use template_mode 'other' for this dataset."
                     )
-                path = (
-                    individual_dataset_paths["coin"]
-                    if self.cfg.coin_mode and split == "train"
-                    else individual_dataset_paths["batched"]
-                )
+                if self.cfg.coin_mode and split == "train":
+                    path = individual_dataset_paths["coin"]
+                elif self.cfg.single_mode and split == "train":
+                    path = individual_dataset_paths["single"]
+                else:
+                    path = individual_dataset_paths["batched"]
                 dataset = try_to_load_dataset(
                     path,
                     hf_split,

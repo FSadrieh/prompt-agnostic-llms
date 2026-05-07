@@ -58,6 +58,94 @@ class Batcher:
         log_done(batched_dataset_path)
         return dataset
 
+    def batch_single_data(
+        self,
+        tokenized_dataset: Dataset,
+        batched_dataset_path: str,
+        batch_size: int,
+        is_training: bool,
+    ) -> Dataset:
+        batch_preprocessing_workers = min(
+            self.preprocessing_workers,
+            max(1, len(tokenized_dataset) // batch_size // 50),
+        )
+        seperated_dataset = tokenized_dataset.map(
+            unpack_templates,
+            num_proc=batch_preprocessing_workers,
+            desc="Unpacking templates",
+            load_from_cache_file=False,
+            batched=True,
+            batch_size=1,
+        )
+        seperated_dataset = seperated_dataset.shuffle(seed=self.seed)
+        dataset = seperated_dataset.map(
+            make_single_batch_function(
+                batch_size,
+                self.finetune_pad_token_id,
+                self.label_pad_token_id,
+                self._generation_pad_token_id,
+                is_training,
+            ),
+            batched=True,
+            batch_size=batch_size,  # Keep it this way to only need to flush once
+            remove_columns=tokenized_dataset.column_names,
+            num_proc=batch_preprocessing_workers,
+            desc="Batching dataset",
+            load_from_cache_file=False,
+        )
+        dataset.save_to_disk(batched_dataset_path, num_proc=batch_preprocessing_workers)
+        log_done(batched_dataset_path)
+        return dataset
+
+
+def unpack_templates(examples: dict) -> dict:
+    """Explode each multi-template example into one row per template."""
+    tokens_out, prompt_out, templates_out = [], [], []
+    for sample_tokens, sample_prompt, sample_templates in zip(examples["tokens"], examples["prompt"], examples["templates"]):
+        for tok, prom, tmpl in zip(sample_tokens, sample_prompt, sample_templates):
+            tokens_out.append(tok)
+            prompt_out.append(prom)
+            templates_out.append(tmpl)
+    return {"tokens": tokens_out, "prompt": prompt_out, "templates": templates_out}
+
+
+def make_single_batch_function(
+    min_batch_size: int,
+    finetune_pad_token_id: int,
+    label_pad_token_id: int,
+    generation_pad_token_id: int,
+    is_training: bool,
+):
+    """Batch function for the single template data mode."""
+
+    def batch_function(examples):
+        single_template_batch = {
+            "tokens": [],
+            "labels": [],
+            "templates": [],
+        }
+
+        for example_tokens, example_prompt, example_template in zip(
+            examples["tokens"], examples["prompt"], examples["templates"]
+        ):
+            single_template_batch["tokens"].append(torch.tensor(example_tokens))
+            label, __ = make_labels(example_tokens, example_prompt)
+            single_template_batch["labels"].append(label)
+            single_template_batch["templates"].append(example_template)
+
+        if len(single_template_batch["tokens"]) < min_batch_size:
+            return {"batches": []}
+
+        return {
+            "batches": [
+                _flush_batch(
+                    single_template_batch, finetune_pad_token_id, label_pad_token_id, generation_pad_token_id, is_training
+                )
+            ]
+        }
+
+    return batch_function
+
 
 def make_batch_function(
     min_batch_size: int,
@@ -77,47 +165,6 @@ def make_batch_function(
     the attention mask is 1 everywhere for padding; and the sample count (how many examples for each sample are in the batch).
     For generation we need left padded input_ids, the raw labels and the attention mask.
     """
-
-    def _flush_batch(batch: dict[str, list[torch.tensor]]) -> dict:
-        """
-        Takes all lists and makes one batch out of them. Converts the lists to tensors and pads them.
-        Input:
-        - batch: dict including the following keys:
-            - tokens: list of tokenized examples (including prompt, label, eos and maybe right padding)
-            - prompt: list of tokenized prompts (including left padding)
-            - generation_label: list of tokenized generation labels (the part of the label that the model should generate)
-            - templates: list of templates for each example
-            - sample_count: list of how many examples for each sample in the batch (only needed for single_sample_batch)
-        Output:
-        - batch: dict with keys "tokens", "labels", "templates", "prompt" and "generation_label".
-                The values are tensors of the corresponding batch data.
-        """
-        # We find the maximum length in the batch and pad the input
-        batch["tokens"] = padding_helper(
-            batch["tokens"],
-            pad_token_id=finetune_pad_token_id,
-            pad_right=True,
-        )
-        batch["labels"] = padding_helper(
-            batch["labels"],
-            pad_token_id=label_pad_token_id,
-            pad_right=True,
-        )
-        batch["attention_mask"] = batch["tokens"].ne(finetune_pad_token_id)
-
-        if not is_training:
-            batch["prompt"] = padding_helper(
-                batch["prompt"],
-                pad_token_id=generation_pad_token_id,
-                pad_right=False,
-            ).long()
-            batch["generation_label"] = padding_helper(
-                batch["generation_label"],
-                pad_token_id=generation_pad_token_id,
-                pad_right=True,
-            ).long()
-
-        return batch
 
     def batch_function(examples):
         """
@@ -177,9 +224,61 @@ def make_batch_function(
         for single_template_batch in single_template_batches.values():
             if len(single_template_batch["tokens"]) < min_batch_size:
                 return {"batches": []}
-            template_batches.append(_flush_batch(single_template_batch))
+            template_batches.append(
+                _flush_batch(
+                    single_template_batch, finetune_pad_token_id, label_pad_token_id, generation_pad_token_id, is_training
+                )
+            )
 
         # The brackets are important to tell the map function that the template_batches belong together in one bigger batch
         return {"batches": [template_batches]}
 
     return batch_function
+
+
+def _flush_batch(
+    batch: dict[str, list[torch.tensor]],
+    finetune_pad_token_id: int,
+    label_pad_token_id: int,
+    generation_pad_token_id: int,
+    is_training: bool,
+) -> dict:
+    """
+    Takes all lists and makes one batch out of them. Converts the lists to tensors and pads them.
+    Input:
+    - batch: dict including the following keys:
+        - tokens: list of tokenized examples (including prompt, label, eos and maybe right padding)
+        - prompt: list of tokenized prompts (including left padding)
+        - generation_label: list of tokenized generation labels (the part of the label that the model should generate)
+        - templates: list of templates for each example
+        - sample_count: list of how many examples for each sample in the batch (only needed for single_sample_batch)
+    Output:
+    - batch: dict with keys "tokens", "labels", "templates", "prompt" and "generation_label".
+            The values are tensors of the corresponding batch data.
+    """
+    # We find the maximum length in the batch and pad the input
+    batch["tokens"] = padding_helper(
+        batch["tokens"],
+        pad_token_id=finetune_pad_token_id,
+        pad_right=True,
+    )
+    batch["labels"] = padding_helper(
+        batch["labels"],
+        pad_token_id=label_pad_token_id,
+        pad_right=True,
+    )
+    batch["attention_mask"] = batch["tokens"].ne(finetune_pad_token_id)
+
+    if not is_training:
+        batch["prompt"] = padding_helper(
+            batch["prompt"],
+            pad_token_id=generation_pad_token_id,
+            pad_right=False,
+        ).long()
+        batch["generation_label"] = padding_helper(
+            batch["generation_label"],
+            pad_token_id=generation_pad_token_id,
+            pad_right=True,
+        ).long()
+
+    return batch

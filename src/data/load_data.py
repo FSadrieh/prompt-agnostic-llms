@@ -44,7 +44,6 @@ def get_dataloaders(
         "data_location": data_location,
         "dataset_name": dataset_name,
         "tokenizer_name": tokenizer_name,
-        "single_mode": single_mode,
     }
 
     if not run_test:
@@ -69,12 +68,13 @@ def get_dataloaders(
                 "split": split,
                 "batch_size": batch_sizes[split],
                 "coin_mode": coin_mode and split == "train",
+                "single_mode": single_mode and split == "train",
             }
         )
         dataloaders[split] = StatefulDataLoader(
             dataset=dataset,
             batch_size=1,
-            collate_fn=_get_collator(batch_size_per_gpu, rank, template_idx, coin_mode, split == "train"),
+            collate_fn=_get_collator(batch_size_per_gpu, rank, template_idx, coin_mode, single_mode, split == "train"),
             drop_last=False,
         )
 
@@ -92,7 +92,9 @@ def _get_dataset(dataset_args: dict) -> None:
         raise OSError("Could not load processed dataset! Make sure to prepare it.") from exc
 
 
-def _get_collator(batch_size_per_gpu: int, rank: int, template_idx: int | None, coin_mode: bool, is_train: bool):
+def _get_collator(
+    batch_size_per_gpu: int, rank: int, template_idx: int | None, coin_mode: bool, single_mode: bool, is_train: bool
+):
     def _collate_single_template_batch(
         batch: dict[str, list[list[int | str]]],
     ) -> dict[str, torch.Tensor | list[str]]:
@@ -116,7 +118,13 @@ def _get_collator(batch_size_per_gpu: int, rank: int, template_idx: int | None, 
             collated_batch.append(_collate_single_template_batch(example))
         return collated_batch
 
-    def collate_single_template(
+    def collate_single_mode(
+        examples: list[dict[str, dict[str, list[list[int | str]]]]],
+    ) -> list[dict[str, torch.Tensor | str]]:
+        """Collate function for single template batches data mode. Returns a single batch containing all samples."""
+        return [_collate_single_template_batch(examples[0]["batches"])]
+
+    def collate_template_idx(
         examples: list[dict[str, list[dict[str, list[list[int | str]]]]]],
     ) -> list[dict[str, torch.Tensor | str]]:
         """Collate function for single template batches data mode. Returns a single batch for the specified template index."""
@@ -134,10 +142,12 @@ def _get_collator(batch_size_per_gpu: int, rank: int, template_idx: int | None, 
         return {k: torch.tensor(v[batch_start:batch_end]) for k, v in batch.items()}
 
     if is_train:
-        if template_idx is not None and coin_mode:
-            raise ValueError("Both template_idx and coin_mode are set. Ignoring template_idx and using collate_for_coin.")
+        if template_idx is not None and coin_mode or single_mode and coin_mode or single_mode and template_idx is not None:
+            raise ValueError("Only set one of template_idx, coin_mode or single_mode to True for training.")
+        if single_mode:
+            return collate_single_mode
         if template_idx is not None:
-            return collate_single_template
+            return collate_template_idx
         if coin_mode:
             return collate_for_coin
 

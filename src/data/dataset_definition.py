@@ -66,6 +66,50 @@ DATASETS = {
             ("dbpedia_14", None, "train", False),
             ("trec", None, "train", True),
         ],
+        "validation": [
+            # Closed-Book QA
+            ("ai2_arc", "ARC-Challenge", "validation", False),
+            ("ai2_arc", "ARC-Easy", "validation", False),
+            ("kilt_tasks", "hotpotqa", "validation", False),
+            ("wiki_qa", None, "validation", False),
+            # Extractive QA
+            ("adversarial_qa", "dbidaf", "validation", False),
+            ("adversarial_qa", "dbert", "validation", False),
+            ("adversarial_qa", "droberta", "validation", False),
+            ("ropes", None, "validation", False),
+            ("quoref", None, "validation", True),
+            ("Zaid/coqa_expanded", None, "validation", True),
+            # Multiple-Choice QA
+            ("cos_e", "v1.11", "validation", False),
+            ("cosmos_qa", None, "validation", True),
+            ("dream", None, "validation", True),
+            ("openbookqa", "main", "validation", False),
+            ("qasc", None, "validation", False),
+            ("quail", None, "validation", False),
+            ("quarel", None, "validation", False),
+            ("quartz", None, "validation", False),
+            ("race", "high", "validation", False),
+            ("race", "middle", "validation", False),
+            ("sciq", None, "validation", False),
+            ("social_i_qa", None, "validation", True),
+            ("riddle_sense", None, "validation", True),
+            ("wiqa", None, "validation", True),
+            ("piqa", None, "validation", True),
+            # Sentiment
+            ("amazon_polarity", None, "test", False),
+            ("imdb", None, "test", False),
+            ("rotten_tomatoes", None, "validation", False),
+            ("yelp_review_full", None, "test", False),
+            # Structure-to-Text
+            ("common_gen", None, "validation", False),
+            # Summarization
+            ("cnn_dailymail", "3.0.0", "validation", False),
+            ("xsum", None, "validation", True),
+            # Topic Classification
+            ("ag_news", None, "test", False),
+            ("dbpedia_14", None, "test", False),
+            ("trec", None, "test", True),
+        ],
         "test": [
             # Coreference Resolution
             ("super_glue", "wsc.fixed", "validation", False),

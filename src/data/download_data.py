@@ -75,7 +75,7 @@ def get_dataset(
 
 def load(path: str, hf_dataset_id: str, hf_split: str, override: bool) -> Dataset | None:
     if check_done(path):
-        batched_dataset = try_to_load_dataset(path, hf_split, f"Coin {hf_dataset_id}")
+        batched_dataset = try_to_load_dataset(path, hf_split, f"{hf_dataset_id}")
         if batched_dataset and not override:
             return batched_dataset
         remove_done_marker(path)
@@ -203,7 +203,7 @@ def _handle_story_cloze(hf_split: str) -> Dataset:
     )
 
 
-def limit_samples(dataset: Dataset, limit: int) -> Dataset:
+def limit_samples(dataset: Dataset, limit: int | None) -> Dataset:
     # Limit the number of samples if specified in the config for more similar dataset lengths
     if limit is not None and limit > 0:
         dataset = dataset.select(
@@ -218,7 +218,7 @@ def limit_samples(dataset: Dataset, limit: int) -> Dataset:
 
 
 def remove_done_marker(path: str):
-    logger.warning(f"Corrupted batched dataset at {path}.It has a DONE-marker but failed to load. Reprocessing...")
+    logger.warning(f"Corrupted batched dataset at {path}. It has a DONE-marker but failed to load. Reprocessing...")
     for marker_name in ["DONE.json", "ERROR.json"]:
         marker_path = os.path.join(path, marker_name)
         if os.path.exists(marker_path):

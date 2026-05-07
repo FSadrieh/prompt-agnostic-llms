@@ -83,7 +83,7 @@ def prepare(
 
         if trl_mode is not None:
             return prepare_individual_dataset_for_trl(
-                dataset,
+                raw_dataset,
                 hf_dataset_id,
                 subset,
                 already_tokenized,
@@ -140,7 +140,6 @@ def prepare(
             individual_dataset_paths["single"],
             batch_size,
             is_training,
-            single_mode,
         )
         return batched_dataset
 

@@ -132,7 +132,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # Baselines
         self._coin_mode = False
         self._template_idx = cfg.get("template_idx", None)
-        self._single_mode = cfg.get("single", False)
+        self._single_mode = cfg.get("single_mode", False)
 
         # ==================== LOGGING CONFIGURATION ====================
         self._log_peak_memory_stats = cfg.get("log_peak_memory_stats", False)
@@ -261,6 +261,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         if self._is_rank_zero:
             self._metric_logger = config.instantiate(self._metric_logger)
             # log config with parameter override
+            # As it is interesting to know but not in the cfg log coin_mode here
+            cfg.coin_mode = self._coin_mode
             self._metric_logger.log_config(cfg)
 
         checkpoint_dict = self._checkpointer.load_checkpoint()
