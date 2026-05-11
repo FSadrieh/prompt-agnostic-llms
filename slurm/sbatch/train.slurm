@@ -10,7 +10,7 @@
 #SBATCH --gpus=4
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=64G
-#SBATCH --time=1-00:00:00               # Maximum runtime (D-HH:MM:SS)
+#SBATCH --time=2-00:00:00               # Maximum runtime (D-HH:MM:SS)
 #SBATCH --mail-type=END
 #SBATCH --mail-user=frederic.sadrieh@student.hpi.uni-potsdam.de
 
@@ -41,4 +41,4 @@ source ~/.bash_profile
 
 conda activate tune
 
-tune run --nnodes 1 --nproc-per-node 4 custom_full_finetune_distributed.py --config cfgs/base_config.yaml model_name="${MODEL_NAME}" run_name="${RUN_NAME}" "${EXTRA_ARGS[@]}"
+tune run --nnodes 1 --nproc-per-node "${SLURM_GPUS_ON_NODE:-4}" custom_full_finetune_distributed.py --config cfgs/base_config.yaml model_name="${MODEL_NAME}" run_name="${RUN_NAME}" "${EXTRA_ARGS[@]}"

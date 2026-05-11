@@ -64,6 +64,7 @@ class Batcher:
         batched_dataset_path: str,
         batch_size: int,
         is_training: bool,
+        single_mode: str,
     ) -> Dataset:
         batch_preprocessing_workers = min(
             self.preprocessing_workers,
@@ -77,7 +78,8 @@ class Batcher:
             batched=True,
             batch_size=1,
         )
-        seperated_dataset = seperated_dataset.shuffle(seed=self.seed)
+        if single_mode == "single":
+            seperated_dataset = seperated_dataset.shuffle(seed=self.seed)
         dataset = seperated_dataset.map(
             make_single_batch_function(
                 batch_size,
@@ -93,6 +95,7 @@ class Batcher:
             desc="Batching dataset",
             load_from_cache_file=False,
         )
+        dataset.cleanup_cache_files()
         dataset.save_to_disk(batched_dataset_path, num_proc=batch_preprocessing_workers)
         log_done(batched_dataset_path)
         return dataset

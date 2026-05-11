@@ -20,7 +20,7 @@ def get_dataset(
     override: bool,
     trl_mode: str | None,
     coin_mode: bool,
-    single_mode: bool,
+    single_mode: str | None,
     seed: int,
     limit: int | None,
 ) -> tuple[Dataset | None, list[tuple[str, TemplateCollection]] | None, int | None, bool, bool]:
@@ -56,7 +56,7 @@ def get_dataset(
         if coin_dataset is not None:
             return coin_dataset, None, None, True, True
 
-    elif single_mode:
+    elif single_mode is not None:
         single_dataset = load(individual_dataset_paths["single"], hf_dataset_id, hf_split, override)
         if single_dataset is not None:
             return single_dataset, None, None, True, True

@@ -16,7 +16,7 @@ def get_dataloaders(
     world_size: int,
     rank: int,
     template_idx: int | None,
-    single_mode: bool,
+    single_mode: str | None,
     overlapping_val: bool,
     coin_mode: bool,
 ) -> dict[str, StatefulDataLoader | None]:
@@ -50,6 +50,8 @@ def get_dataloaders(
         splits = ["train", "validation"]
         if overlapping_val:
             splits.append("overlapping_val")
+        if not test_on_val_data:
+            splits.append("test")
     else:
         splits = ["validation"] if test_on_val_data else ["test"]
 
@@ -68,7 +70,7 @@ def get_dataloaders(
                 "split": split,
                 "batch_size": batch_sizes[split],
                 "coin_mode": coin_mode and split == "train",
-                "single_mode": single_mode and split == "train",
+                "single_mode": single_mode if split == "train" else None,
             }
         )
         dataloaders[split] = StatefulDataLoader(
@@ -93,7 +95,7 @@ def _get_dataset(dataset_args: dict) -> None:
 
 
 def _get_collator(
-    batch_size_per_gpu: int, rank: int, template_idx: int | None, coin_mode: bool, single_mode: bool, is_train: bool
+    batch_size_per_gpu: int, rank: int, template_idx: int | None, coin_mode: bool, single_mode: str | None, is_train: bool
 ):
     def _collate_single_template_batch(
         batch: dict[str, list[list[int | str]]],
@@ -142,9 +144,16 @@ def _get_collator(
         return {k: torch.tensor(v[batch_start:batch_end]) for k, v in batch.items()}
 
     if is_train:
-        if template_idx is not None and coin_mode or single_mode and coin_mode or single_mode and template_idx is not None:
+        if (
+            template_idx is not None
+            and coin_mode
+            or single_mode is not None
+            and coin_mode
+            or single_mode is not None
+            and template_idx is not None
+        ):
             raise ValueError("Only set one of template_idx, coin_mode or single_mode to True for training.")
-        if single_mode:
+        if single_mode is not None:
             return collate_single_mode
         if template_idx is not None:
             return collate_template_idx

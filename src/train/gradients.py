@@ -89,7 +89,15 @@ class Gradients:
         param_count = 0
         start_param_count = 0
         for size in param_sizes:
-            if param_count + size > params_per_rank * (current_rank + 1) and current_rank < self._world_size - 1:
+            # We want to put the parameter on the next rank if
+            # 1. The current parameter count plus the parameter would exceed the fair split we calculated
+            # 2. We are not on the last rank, as the last rank must take all remaining parameters
+            # 3. The rank has at least one parameter, to avoid empty ranks which can cause issues with all_reduce
+            if (
+                param_count + size > params_per_rank * (current_rank + 1)
+                and current_rank < self._world_size - 1
+                and param_count > 0
+            ):
                 gradient_split.append((start_param_count, param_count))
                 current_rank += 1
                 start_param_count = param_count

@@ -88,7 +88,7 @@ class DataPreparer:
     def prepare_data(self, split: str):
         """Prepares the data for the given split by tokenizing and preprocessing it."""
 
-        if (self.cfg.coin_mode or self.cfg.single_mode) and split != "train":
+        if (self.cfg.coin_mode or self.cfg.single_mode is not None) and split != "train":
             logger.warning("CoIN and single mode is only applied to the training split.")
             return
 
@@ -110,7 +110,7 @@ class DataPreparer:
         )
 
         # Check if the data is already processed
-        if try_to_load_dataset(processed_data_path, split, "Processed") is not None:
+        if try_to_load_dataset(processed_data_path, split, "Processed") is not None and not self.cfg.override:
             logger.info(f"Processed dataset for split={split} already exists. Skipping preparation.")
             return
 
@@ -154,39 +154,35 @@ class DataPreparer:
         unfinished_datasets = self._get_individual_unfinished_dataset_names(DATASETS["all"][split], split)
         if self.get_status:
             return
-        if self.cfg.override_dataset:
+        if self.cfg.override:
             logger.warning("Overriding already prepared datasets. This is usually not what you want!")
             unfinished_datasets = DATASETS["all"][split]
 
         if self.cfg.launch_sbatch and unfinished_datasets:
             logger.info("Launching sbatch jobs for individual dataset preparation.")
             self._submit_dataset_array_jobs(split, unfinished_datasets)
-
-            while unfinished_datasets:
-                time.sleep(60 * 5)  # Check every 5 minutes
-                unfinished_datasets = self._get_individual_unfinished_dataset_names(DATASETS["all"][split], split)
+            return
 
         # If we do not launch sbatch jobs we prepare all datasets sequentially to merge them
-        else:
-            for hf_dataset_id, subset, hf_split, is_old_dataset in tqdm(unfinished_datasets, desc="Iterating over datasets"):
-                prepare(
-                    tokenizer=self.tokenizer,
-                    batcher=self.batcher,
-                    data_location=self.data_location,
-                    hf_dataset_id=hf_dataset_id,
-                    tokenizer_name=self.tokenizer.name,
-                    is_training=bool(split == "train"),
-                    subset=subset,
-                    hf_split=hf_split,
-                    is_old_dataset=is_old_dataset,
-                    batch_size=self.batch_sizes[split],
-                    override_dataset=self.cfg.override_dataset,
-                    trl_mode=self.cfg.trl_mode,
-                    coin_mode=self.cfg.coin_mode,
-                    preprocessing_workers=self.cfg.preprocessing_workers,
-                    single_mode=self.cfg.single_mode,
-                    limit=self.limit_samples_per_dataset_split[split],
-                )
+        for hf_dataset_id, subset, hf_split, is_old_dataset in tqdm(unfinished_datasets, desc="Iterating over datasets"):
+            prepare(
+                tokenizer=self.tokenizer,
+                batcher=self.batcher,
+                data_location=self.data_location,
+                hf_dataset_id=hf_dataset_id,
+                tokenizer_name=self.tokenizer.name,
+                is_training=bool(split == "train"),
+                subset=subset,
+                hf_split=hf_split,
+                is_old_dataset=is_old_dataset,
+                batch_size=self.batch_sizes[split],
+                override=self.cfg.override,
+                trl_mode=self.cfg.trl_mode,
+                coin_mode=self.cfg.coin_mode,
+                preprocessing_workers=self.cfg.preprocessing_workers,
+                single_mode=self.cfg.single_mode,
+                limit=self.limit_samples_per_dataset_split[split],
+            )
 
         logger.info("All individual datasets are prepared.")
 
@@ -203,12 +199,13 @@ class DataPreparer:
                 self.tokenizer.name,
                 self.batch_sizes[split],
                 self.limit_samples_per_dataset_split[split],
+                self.cfg.single_mode,
             )
             if self.cfg.trl_mode is not None:
                 dataset_path = dataset_paths["trl"]
             elif self.cfg.coin_mode and split == "train":
                 dataset_path = dataset_paths["coin"]
-            elif self.cfg.single_mode and split == "train":
+            elif self.cfg.single_mode is not None and split == "train":
                 dataset_path = dataset_paths["single"]
             else:
                 dataset_path = dataset_paths["batched"]
@@ -266,7 +263,7 @@ class DataPreparer:
             f"batch_size={batch_size} "
             f"preprocessing_workers={self.cfg.preprocessing_workers} "
             f"seed={self.cfg.seed} "
-            f"override_dataset={self.cfg.override_dataset} "
+            f"override={self.cfg.override} "
             f"coin_mode={self.cfg.coin_mode} "
             f"limit={self.limit_samples_per_dataset_split[split]} "
             f"single_mode={self.cfg.single_mode}"
@@ -295,7 +292,7 @@ class DataPreparer:
             "--nodes=1",
             f"--cpus-per-task={self.cfg.preprocessing_workers}",
             "--mem=256G",
-            "--time=24:00:00",
+            "--time=02:00:00",
             "--wrap",
             wrap_cmd,
         ]
@@ -325,6 +322,7 @@ class DataPreparer:
                 self.tokenizer.name,
                 batch_size,
                 self.limit_samples_per_dataset_split[split],
+                self.cfg.single_mode,
             )
             try:
                 properties = read_properties(individual_dataset_paths["properties"])
@@ -337,7 +335,7 @@ class DataPreparer:
                     )
                 if self.cfg.coin_mode and split == "train":
                     path = individual_dataset_paths["coin"]
-                elif self.cfg.single_mode and split == "train":
+                elif self.cfg.single_mode is not None and split == "train":
                     path = individual_dataset_paths["single"]
                 else:
                     path = individual_dataset_paths["batched"]

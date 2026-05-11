@@ -95,16 +95,24 @@ def _compute_summary(df: pd.DataFrame) -> dict:
     return {"overall": overall, "per_dataset": per_dataset, "per_template": per_template}
 
 
-def get_generation_results(run_name: str, model_name: str) -> tuple[dict[str, Any], Path]:
+def get_generation_results(run_name: str, model_name: str, split: str) -> tuple[dict[str, Any], Path]:
     if "trl" in run_name:
         root_dir = f"{DEFAULT_ARTIFACTS_ROOT}/trl/{run_name}"
         file = Path(root_dir) / "generation_results.json"
     else:
         root_dir = f"{DEFAULT_ARTIFACTS_ROOT}/{model_name}/{run_name}"
-        matches = glob(str(Path(root_dir) / "*/test_prediction_data.json"))
+        if split == "test":
+            matches = glob(str(Path(root_dir) / "*/test_prediction_data.json"))
+        else:
+            matches = glob(str(Path(root_dir) / "*/test_on_val_prediction_data.json"))
         if not matches:
             raise FileNotFoundError(
-                f"No test prediction data found for run '{run_name}' in model '{model_name}' at expected path: {root_dir}"
+                f"No {split} prediction data found for run '{run_name}' in model '{model_name}' at expected path: {root_dir}"
+            )
+        if len(matches) > 1:
+            raise ValueError(
+                f"Multiple files found for run '{run_name}' in model '{model_name}' at expected path: {root_dir}. "
+                f"Please ensure there is only one matching file. Found files: {matches}"
             )
         file = Path(matches[0])
 
@@ -112,14 +120,23 @@ def get_generation_results(run_name: str, model_name: str) -> tuple[dict[str, An
         return json.load(f), file
 
 
-def build_results(run_name: str, model_name: str, override: bool = False) -> tuple[pd.DataFrame, dict]:
-    out_dir = Path(DEFAULT_RESULTS_ROOT) / run_name
+def build_results(run_name: str, model_name: str | None, split: str, override: bool = False) -> tuple[pd.DataFrame, dict]:
+    out_dir = Path(DEFAULT_RESULTS_ROOT) / run_name / split
     parquet_path = out_dir / "scores.parquet"
     summary_path = out_dir / "summary.json"
     if parquet_path.exists() and summary_path.exists() and not override:
-        raise FileExistsError(f"{parquet_path} already exists. Pass --override to overwrite.")
+        df = pd.read_parquet(parquet_path)
+        with open(summary_path, encoding="utf-8") as f:
+            summary = json.load(f)
+        return df, summary
 
-    generation_results, source_file = get_generation_results(run_name, model_name)
+    if not model_name:
+        raise ValueError(
+            f"Results for run '{run_name}' not found at {parquet_path} and {summary_path}."
+            "Please provide --model-name to compute the results from scratch."
+        )
+
+    generation_results, source_file = get_generation_results(run_name, model_name, split)
     enriched_payload, df = _calculate_scores(generation_results, run_name)
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -145,7 +162,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    build_results(args.run_name, args.model_name, override=args.override)
+    build_results(args.run_name, args.model_name, args.split, override=args.override)
 
 
 if __name__ == "__main__":

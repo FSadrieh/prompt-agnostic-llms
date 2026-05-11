@@ -106,13 +106,14 @@ def tokenize_dataset(
     subset: str | None,
     tokenized_dataset_path: str,
     preprocessing_workers: int,
+    hf_split: str = "train",
 ) -> Dataset:
     """Tokenizes a dataset with the given templates."""
     try:
         if "example_id" in dataset.column_names:
             dataset = dataset.remove_columns("example_id")
         dataset = dataset.add_column("example_id", list(range(len(dataset))))
-        tokenize_function = make_tokenize_function(tokenizer, templates, dataset_id, subset)
+        tokenize_function = make_tokenize_function(tokenizer, templates, dataset_id, subset, hf_split)
         dataset = dataset.map(
             tokenize_function,
             num_proc=preprocessing_workers,
@@ -140,6 +141,7 @@ def make_tokenize_function(
     templates: list[tuple[str, TemplateCollection]],
     dataset_id: str,
     subset: str | None,
+    hf_split: str = "train",
 ):
     """Helper function to create a tokenize function for the dataset mapping."""
 
@@ -159,7 +161,9 @@ def make_tokenize_function(
             example_prompt.append(tokenizer.tokenize_messages(messages, add_end_tokens=False))
             messages[1] = Message(role="assistant", content=label)
             example_tokens.append(tokenizer.tokenize_messages(messages, add_end_tokens=True))
-            template_ids.append(f"{dataset_id}_{subset if subset else 'default'};{template_id};{sample['example_id']}")
+            template_ids.append(
+                f"{dataset_id}_{subset if subset else 'default'}_{hf_split};{template_id};{sample['example_id']}"
+            )
 
         # As we use batched mapping we need to return lists of the tokenized examples
         return {

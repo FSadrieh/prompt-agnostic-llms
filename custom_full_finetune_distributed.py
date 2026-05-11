@@ -132,7 +132,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # Baselines
         self._coin_mode = False
         self._template_idx = cfg.get("template_idx", None)
-        self._single_mode = cfg.get("single_mode", False)
+        self._single_mode = cfg.get("single_mode", None)
 
         # ==================== LOGGING CONFIGURATION ====================
         self._log_peak_memory_stats = cfg.get("log_peak_memory_stats", False)
@@ -668,7 +668,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         The validation loop includes teacher forcing loss and gradient computation; and generation.
         """
         self._model.eval()
-        self._metrics.setup_validation_metrics(val_mode)
+        self._metrics.setup_validation_metrics(val_mode, test_on_val_data)
 
         if val_mode == "test" and not test_on_val_data:
             dataloader = self._test_dataloader
@@ -778,7 +778,15 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         if self._run_test_after_training:
             checkpoint_dict = self._checkpointer.prepare_for_post_training_test()
-            self._model_module.load_state_dict(checkpoint_dict[training.MODEL_KEY])
+            if self._use_lora:
+                training.load_from_full_model_state_dict(
+                    self._model_module,
+                    checkpoint_dict[training.MODEL_KEY],
+                    self._device,
+                    cpu_offload=False,
+                )
+            else:
+                self._model_module.load_state_dict(checkpoint_dict[training.MODEL_KEY])
             self.validate("test", test_on_val_data=self.test_on_val_data)
 
     def cleanup(self) -> None:

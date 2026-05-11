@@ -73,6 +73,8 @@ class Checkpointer:
             )
 
         checkpoint_dirs = glob(os.path.join(self._output_dir, "step_*"))
+        if len(checkpoint_dirs) == 1:
+            return checkpoint_dirs[0]
         if self._cfg.checkpoint_type == "last":
             return max(checkpoint_dirs, key=lambda x: int(x.split("step_")[-1]))
 
@@ -142,15 +144,29 @@ class Checkpointer:
             self._checkpoint_client._cfg.checkpointer.checkpoint_dir = orig_dir
         return checkpoint_dict
 
-    def save_checkpoint_metrics(self, log_dict: dict[str, Any], prediction_data: dict[str, Any], val_mode: str) -> None:
+    def save_checkpoint_metrics(
+        self, log_dict: dict[str, Any], prediction_data: dict[str, Any], val_mode: str, test_on_val_data: bool
+    ) -> None:
         """
         Saves the current metrics to a checkpoint. This is useful for keeping track of the best checkpoint.
         """
-        if self.current_checkpoint_dir != self._base_checkpoint or val_mode == "test":
-            metric_filename = "metrics.json" if val_mode != "test" else "test_metrics.json"
-            prediction_data_filename = "prediction_data.json" if val_mode != "test" else "test_prediction_data.json"
-            self._logger.info(f"Saving checkpoint metrics to {self.current_checkpoint_dir} for val_mode {val_mode}")
+
+        def save(metric_filename: str, prediction_data_filename: str) -> None:
+            self._logger.info(
+                f"Saving checkpoint metrics {self.current_checkpoint_dir} and {metric_filename} + {prediction_data_filename}"
+            )
             with open(os.path.join(self.current_checkpoint_dir, metric_filename), "w") as f:
                 json.dump(log_dict, f)
             with open(os.path.join(self.current_checkpoint_dir, prediction_data_filename), "w") as f:
                 json.dump(prediction_data, f)
+
+        # If the we are currently testing the model we want to svae for sure
+        if val_mode == "test":
+            metric_filename = "test_on_val_metrics.json" if test_on_val_data else "test_metrics.json"
+            prediction_data_filename = "test_on_val_prediction_data.json" if test_on_val_data else "test_prediction_data.json"
+            save(metric_filename, prediction_data_filename)
+        # Otherwise we only want to save after validation in training. We do not want to save into the base model checkkpoint
+        elif self.current_checkpoint_dir != self._base_checkpoint:
+            metric_filename = "metrics.json"
+            prediction_data_filename = "prediction_data.json"
+            save(metric_filename, prediction_data_filename)

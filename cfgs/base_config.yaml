@@ -14,8 +14,8 @@ project_dir: /sc/projects/sci-aisc/prompt-agnostic-llms
 # Dataset and Sampler
 dataset_name: paper_dataset
 seed: 42
-train_step_batch_size: 256
-train_micro_batch_size: 16
+train_step_batch_size: 64
+train_micro_batch_size: 4
 gradient_accumulation_steps: 4
 
 # Model Arguments
@@ -34,7 +34,7 @@ run_test_after_training: True # If True, automatically runs testing after traini
 test_batch_size: 32
 test_base_model: False
 checkpoint_type: best # Select between 'best', 'last', or a specific step like 'step_1000'
-test_on_val_data: False # To not poison our test set we test on the val set
+test_on_val_data: False
 checkpoint_selection_metric: val/rougeL_mean_across_datasets
 checkpoint_selection_comparator: greater # Select between 'greater' and 'less' depending on whether higher or lower metric is better
 
@@ -76,11 +76,10 @@ trim_mode: dare # Select between 'random' (uniform), 'ties' (magnitude), and 'da
 # Data arguments
 # If template_idx is not None, only the specified template index will be used for training.
 template_idx: null
-single_mode: False # If True, only uses the first template for training. This is used for ablations.
+single_mode: null # If single train on all templates (randomly ordered) if single_batched all templates in one batch
 
 epochs: 1
 max_steps_per_epoch: null
-evaluate_gradients_in_val: True  # If True, computes gradients in validation and logs them.
 # Environment
 device: cuda
 dtype: bf16

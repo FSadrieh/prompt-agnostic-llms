@@ -161,7 +161,7 @@ class Metrics:
 
     # VALIDATION METRICS
 
-    def setup_validation_metrics(self, val_mode: str):
+    def setup_validation_metrics(self, val_mode: str, test_on_val_data: bool) -> None:
         for m in (self._acc, self._bleu, self._squad, self._rouge, self._ppl):
             m.reset()
         self._generator.setup_model(self._checkpointer.current_checkpoint_dir)
@@ -170,6 +170,7 @@ class Metrics:
         self._running_metrics_per_template = {}
         self._should_calculate_val_metrics = True
         self._val_mode = val_mode
+        self._test_on_val_data = test_on_val_data
         self._acc_per_template = {}
         self._rougeL_per_template = {}
         self._sample_table_data = {}
@@ -355,7 +356,7 @@ class Metrics:
                 step=global_step,
             )
             self._user_logger.info(log_dict)
-            self._checkpointer.save_checkpoint_metrics(log_dict, merged_prediction_data, self._val_mode)
+            self._checkpointer.save_checkpoint_metrics(log_dict, merged_prediction_data, self._val_mode, self._test_on_val_data)
 
         self._should_calculate_val_metrics = False
         self._running_metrics = {}

@@ -52,15 +52,17 @@ def get_split_limit_batches(cfg: DictConfig, split_index: int, split: str) -> Op
     return limit
 
 
-def collect_dataset_stats(cfg: DictConfig, split: str) -> list[dict[str, Any]]:
+def collect_dataset_stats(cfg: DictConfig, split: str, split_index: int) -> list[dict[str, Any]]:
     batch_sizes = get_batch_sizes(cfg)
     tokenizer_name = cfg.tokenizer._component_.split(".")[-1]
     data_location = os.path.join(cfg.project_dir, "data")
+    limit = get_split_limit_batches(cfg, split_index, split)
 
     records: list[dict[str, Any]] = []
 
-    # We want to get the statistics over all datasets
-    for hf_dataset_id, subset, hf_split, _is_old_dataset in tqdm(DATASETS["all"][split], desc=f"Collecting stats for {split}"):
+    for hf_dataset_id, subset, hf_split, _is_old_dataset in tqdm(
+        DATASETS[cfg.individual_dataset_list][split], desc=f"Collecting stats for {split}"
+    ):
         properties_path = get_individual_dataset_paths(
             data_location,
             hf_dataset_id,
@@ -68,6 +70,8 @@ def collect_dataset_stats(cfg: DictConfig, split: str) -> list[dict[str, Any]]:
             hf_split,
             tokenizer_name,
             batch_sizes[split],
+            limit,
+            single_mode=cfg.single_mode,
         )
 
         try:
@@ -201,8 +205,8 @@ def find_notable_datasets(cfg: DictConfig) -> None:
     split_records_map: dict[str, list[dict[str, Any]]] = {}
     batch_sizes = get_batch_sizes(cfg)
 
-    for split in cfg.splits:
-        split_records = collect_dataset_stats(cfg, split)
+    for split_index, split in enumerate(cfg.splits):
+        split_records = collect_dataset_stats(cfg, split, split_index)
         split_records_map[split] = split_records
         all_records.extend(split_records)
 

@@ -25,15 +25,15 @@ def prepare(
     hf_split: str,
     is_old_dataset: bool,
     batch_size: int,
-    override_dataset: bool,
+    override: bool,
     trl_mode: str | None,
     coin_mode: bool,
-    single_mode: bool,
+    single_mode: str | None,
     preprocessing_workers: int,
-    limit: int,
+    limit: int | None,
 ) -> Dataset:
     individual_dataset_paths = get_individual_dataset_paths(
-        data_location, hf_dataset_id, subset, hf_split, tokenizer_name, batch_size, limit
+        data_location, hf_dataset_id, subset, hf_split, tokenizer_name, batch_size, limit, single_mode
     )
 
     dataset, templates, majority_template_count, already_batched, already_tokenized = get_dataset(
@@ -42,7 +42,7 @@ def prepare(
         subset=subset,
         hf_split=hf_split,
         is_old_dataset=is_old_dataset,
-        override=override_dataset,
+        override=override,
         trl_mode=trl_mode,
         coin_mode=coin_mode,
         single_mode=single_mode,
@@ -100,6 +100,7 @@ def prepare(
             subset,
             individual_dataset_paths["tokenized"],
             preprocessing_workers,
+            hf_split=hf_split,
         )
         write_properties(
             individual_dataset_paths["properties"],
@@ -134,12 +135,22 @@ def prepare(
             },
         )
         return coin_dataset
-    if single_mode and is_training:
+    if single_mode is not None and is_training:
         batched_dataset = batcher.batch_single_data(
             tokenized_dataset,
             individual_dataset_paths["single"],
             batch_size,
             is_training,
+            single_mode,
+        )
+        write_properties(
+            individual_dataset_paths["properties"],
+            {
+                "single": {
+                    "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "num_batches": len(batched_dataset),
+                }
+            },
         )
         return batched_dataset
 
@@ -189,7 +200,7 @@ def run(cfg: DictConfig) -> None:
         hf_split=cfg.hf_split,
         is_old_dataset=cfg.is_old_dataset,
         batch_size=cfg.batch_size,
-        override_dataset=cfg.override_dataset,
+        override=cfg.override,
         trl_mode=cfg.trl_mode,
         coin_mode=cfg.coin_mode,
         single_mode=cfg.single_mode,

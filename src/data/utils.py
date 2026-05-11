@@ -16,6 +16,7 @@ def get_individual_dataset_paths(
     tokenizer_name: str,
     batch_size: int,
     limit: int | None,
+    single_mode: str | None,
 ) -> dict[str, str]:
     dataset_folder = os.path.join(
         data_location,
@@ -32,7 +33,9 @@ def get_individual_dataset_paths(
         "tokenized": os.path.join(dataset_folder, "tokenized", tokenizer_name),
         "batched": os.path.join(dataset_folder, "batched", tokenizer_name, str(batch_size)),
         "coin": os.path.join(dataset_folder, "coin", tokenizer_name, str(batch_size)),
-        "single": os.path.join(dataset_folder, "single", tokenizer_name, str(batch_size)),
+        "single": os.path.join(
+            dataset_folder, "single", tokenizer_name, str(batch_size), single_mode if single_mode else "default"
+        ),
         "properties": os.path.join(dataset_folder, "dataset_properties.json"),
     }
 
@@ -44,7 +47,7 @@ def get_processed_dataset_path(
     split: str,
     batch_size: int,
     coin_mode: bool,
-    single_mode: bool,
+    single_mode: str | None,
     trl_mode: str | None = None,
 ) -> str:
     """Returns the path for the final processed dataset.
@@ -59,8 +62,8 @@ def get_processed_dataset_path(
     base_path += f"_{batch_size}"
     if coin_mode:
         return base_path + "_coin"
-    if single_mode:
-        return base_path + "_single"
+    if single_mode is not None:
+        return base_path + f"_{single_mode}"
     return base_path
 
 

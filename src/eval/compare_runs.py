@@ -3,41 +3,21 @@
 from __future__ import annotations
 
 import argparse
-import json
 import warnings
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from get_results_for_run import DEFAULT_RESULTS_ROOT, build_results
+from t0_scatter_plot import plot_t0_scatter
 from tqdm import tqdm
 
 METRICS = ["em", "rougeL"]
 
 
-def load_run(run_name: str, model_name: str | None, override: bool = False) -> tuple[pd.DataFrame, dict]:
-    run_dir = Path(DEFAULT_RESULTS_ROOT) / run_name
-    parquet = run_dir / "scores.parquet"
-    summary = run_dir / "summary.json"
-
-    if not (parquet.exists() and summary.exists()) or override:
-        if model_name is None:
-            raise ValueError(
-                f"Results for run '{run_name}' not found at {parquet} and {summary}."
-                "Please provide --model-name to compute the results from scratch."
-            )
-        print(f"[compare] Results missing for '{run_name}', building ...")
-        return build_results(run_name, model_name, override=override)
-
-    df = pd.read_parquet(run_dir / "scores.parquet")
-    with open(run_dir / "summary.json", encoding="utf-8") as f:
-        summary = json.load(f)
-    return df, summary
-
-
-def load_runs(run_names: list[str], model_name: str | None, override: bool) -> dict[str, tuple[pd.DataFrame, dict]]:
+def load_runs(run_names: list[str], model_name: str | None, override: bool, split: str) -> dict[str, tuple[pd.DataFrame, dict]]:
     """Load multiple runs. run_specs is a list of (run_name, model_name) pairs."""
-    return {run_name: load_run(run_name, model_name, override) for run_name in run_names}
+    return {run_name: build_results(run_name, model_name, split, override) for run_name in run_names}
 
 
 # ── Bootstrap helpers ──────────────────────────────────────────────────────────
@@ -156,11 +136,17 @@ def _build_markdown_table(summary_df: pd.DataFrame, metric: str, best_groups: di
     return "\n".join(lines)
 
 
-def get_bootstrap_results(runs: dict[str, tuple[pd.DataFrame, dict]], n_bootstrap: int, metrics: list[str] = METRICS) -> None:
+def get_bootstrap_results(
+    runs: dict[str, tuple[pd.DataFrame, dict]], n_bootstrap: int, split: str, override: bool, metric: str
+) -> None:
     comparison_dir = Path(DEFAULT_RESULTS_ROOT) / "comparisons"
     comparison_dir.mkdir(parents=True, exist_ok=True)
-
     run_names = list(runs.keys())
+    output_path = comparison_dir / f"{'__'.join(run_names)}__{metric}_{split}.md"
+
+    if output_path.exists() and not override:
+        print(f"Bootstrap results already exist at {output_path}. Skipping bootstrap and loading existing results.")
+        return
 
     stats = ["avg", "std", "worst_template", "best_template"]
     rows = []
@@ -168,45 +154,42 @@ def get_bootstrap_results(runs: dict[str, tuple[pd.DataFrame, dict]], n_bootstra
     for run_name, (run_scores, summary) in runs.items():
         merged_scores_list.append(run_scores)
         row = {"run": run_name}
-        for metric in metrics:
-            s = summary["overall"][metric]
-            for stat in stats:
-                row[f"{metric}_{stat}"] = s[stat]
+        s = summary["overall"][metric]
+        for stat in stats:
+            row[f"{metric}_{stat}"] = s[stat]
         rows.append(row)
 
     summary_df = pd.DataFrame(rows).set_index("run")
     merged_scores = pd.concat(merged_scores_list, ignore_index=True)
 
-    for metric in metrics:
-        best_groups: dict[str, set[str]] = {}
-        for stat in stats:
-            if stat in ["std"]:
-                continue  # for now, only bootstrap on avg and best/worst template scores
-            sorted_runs = summary_df[f"{metric}_{stat}"].sort_values(ascending=False).index.tolist()
-            best_run = sorted_runs[0]
-            best_group = {best_run}
+    best_groups: dict[str, set[str]] = {}
+    for stat in stats:
+        if stat in ["std"]:
+            continue  # for now, only bootstrap on avg and best/worst template scores
+        sorted_runs = summary_df[f"{metric}_{stat}"].sort_values(ascending=False).index.tolist()
+        best_run = sorted_runs[0]
+        best_group = {best_run}
 
-            for other_run in sorted_runs[1:]:
-                run_scores = merged_scores[merged_scores["run"].isin([best_run, other_run])]
-                paired_scores = prepare_paired_data(run_scores, metric, stat)
-                best_is_better = bootstrap_macro_diff(
-                    paired_scores,
-                    best_run,
-                    other_run,
-                    n_bootstrap,
-                    desc=f"{metric}/{stat}: {best_run} vs {other_run}",
-                )
-                if not best_is_better:
-                    best_group.add(other_run)
+        for other_run in sorted_runs[1:]:
+            run_scores = merged_scores[merged_scores["run"].isin([best_run, other_run])]
+            paired_scores = prepare_paired_data(run_scores, metric, stat)
+            best_is_better = bootstrap_macro_diff(
+                paired_scores,
+                best_run,
+                other_run,
+                n_bootstrap,
+                desc=f"{metric}/{stat}: {best_run} vs {other_run}",
+            )
+            if not best_is_better:
+                best_group.add(other_run)
 
-            best_groups[stat] = best_group
+        best_groups[stat] = best_group
 
-        table = _build_markdown_table(summary_df, metric, best_groups)
-        print(f"\n{metric}\n{table}")
+    table = _build_markdown_table(summary_df, metric, best_groups)
+    print(f"\n{metric}\n{table}")
 
-        output_path = comparison_dir / f"{'__'.join(run_names)}__{metric}.md"
-        output_path.write_text(table, encoding="utf-8")
-        print(f"Saved to {output_path}")
+    output_path.write_text(table, encoding="utf-8")
+    print(f"Saved to {output_path}")
 
 
 def parse_args() -> argparse.Namespace:
@@ -221,16 +204,32 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--override", action="store_true", help="Recompute results even if they exist.")
     parser.add_argument("--n-bootstrap", type=int, default=9999, help="Number of bootstrap iterations (default: 9999).")
+    parser.add_argument("--metric", default="em", choices=METRICS, help="Metrics to include in the table (default: all).")
     parser.add_argument(
-        "--metrics", nargs="+", default=METRICS, choices=METRICS, help="Metrics to include in the table (default: all)."
+        "--split",
+        choices=["test", "val"],
+        default="test",
+    )
+    parser.add_argument(
+        "--t0-plot",
+        metavar="OUTPUT_PATH",
+        default=None,
+        help="If set, generate a T0-paper-style scatter plot and save it to this path (e.g. plot.png). Omit to skip the plot.",
+    )
+    parser.add_argument(
+        "--aggregate_datasets",
+        action="store_true",
+        help="Aggregate results across datasets.",
     )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
-    runs = load_runs(args.runs, args.model_name, args.override)
-    get_bootstrap_results(runs, args.n_bootstrap, args.metrics)
+    runs = load_runs(args.runs, args.model_name, args.override, args.split)
+    get_bootstrap_results(runs, args.n_bootstrap, args.split, args.override, args.metric)
+    if args.t0_plot:
+        plot_t0_scatter(runs, output_path=args.t0_plot, split=args.split, aggregate_datasets=args.aggregate_datasets)
 
 
 if __name__ == "__main__":
