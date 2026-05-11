@@ -68,8 +68,8 @@ def get_model_cfg(model_name: str, project_dir: str, lora: bool, instruct: bool)
         "Qwen-1B": {
             "tokenizer": {
                 "_component_": "torchtune.models.qwen3.qwen3_tokenizer",
-                "path": f"{model_dir}/Qwen3-8B-Base/vocab.json",
-                "merges_file": f"{model_dir}/Qwen3-8B-Base/merges.txt",
+                "path": f"{model_dir}/Qwen3-0.6B-Base/vocab.json",
+                "merges_file": f"{model_dir}/Qwen3-0.6B-Base/merges.txt",
                 "max_seq_len": None,
             },
             "model": {

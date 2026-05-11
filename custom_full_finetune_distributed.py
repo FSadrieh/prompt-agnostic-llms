@@ -228,7 +228,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             log_peak_memory_stats=self._log_peak_memory_stats,
             generator_args=generator_args,
             checkpointer=self._checkpointer,
-            single_mode=self._single_mode or self._template_idx is not None,
+            is_single_training=self._single_mode is not None or self._template_idx is not None,
         )
 
         # ==================== Gradients ========================

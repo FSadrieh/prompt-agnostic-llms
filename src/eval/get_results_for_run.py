@@ -157,6 +157,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("run_name", type=str)
     parser.add_argument("model_name", type=str)
     parser.add_argument("--override", action="store_true", help="Overwrite existing results if present.")
+    parser.add_argument(
+        "--split",
+        type=str,
+        default="test",
+        choices=["test", "val"],
+    )
     return parser.parse_args()
 
 

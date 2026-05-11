@@ -30,7 +30,7 @@ elif [ "$MODE" = "test" ]; then
     sbatch --job-name "${MODEL}-ties"       slurm/sbatch/test.slurm "${MODEL}" $LARGE_MODEL_ARGS
     sbatch --job-name "${MODEL}-coin"       slurm/sbatch/test.slurm "${MODEL}" $LARGE_MODEL_ARGS
 elif [ "$MODE" = "compare" ]; then
-    echo python src/eval/compare_runs.py "${MODEL}-single" "${MODEL}-single-all" "${MODEL}-single-all-batched" "${MODEL}-mean" "${MODEL}-dare_ties" "${MODEL}-coin" "${MODEL}-ties" --model "${MODEL}"
+    python src/eval/compare_runs.py "${MODEL}-single" "${MODEL}-single-all" "${MODEL}-single-all-batched" "${MODEL}-mean" "${MODEL}-dare_ties" "${MODEL}-coin" "${MODEL}-ties" --model "${MODEL}"
 else
     echo "Invalid mode: $MODE. Use 'train' or 'test' or 'compare'."
     exit 1

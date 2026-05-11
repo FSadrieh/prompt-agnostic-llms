@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -205,19 +204,11 @@ _PALETTE = [
 # ── Shared helpers ─────────────────────────────────────────────────────────────
 
 
-def _per_template_scores(df: pd.DataFrame, run_names: list[str]) -> pd.DataFrame:
-    """Return mean EM per (run, dataset, template), scaled to 0-100."""
+def _per_template_scores(df: pd.DataFrame, run_names: list[str], metric: str) -> pd.DataFrame:
+    """Return mean metric per (run, dataset, template), scaled to 0-100."""
     rows = df[df["run"].isin(run_names)]
-    agg = rows.groupby(["run", "dataset", "template"])["em"].mean().reset_index()
-    agg["em"] = agg["em"] * 100
-    return agg
-
-
-def _per_dataset_mean_scores(df: pd.DataFrame, run_names: list[str]) -> pd.DataFrame:
-    """Return mean EM per (run, dataset) averaged over templates, scaled to 0-100."""
-    rows = df[df["run"].isin(run_names)]
-    agg = rows.groupby(["run", "dataset"])["em"].mean().reset_index()
-    agg["em"] = agg["em"] * 100
+    agg = rows.groupby(["run", "dataset", "template"])[metric].mean().reset_index()
+    agg[metric] = agg[metric] * 100
     return agg
 
 
@@ -239,6 +230,7 @@ def _draw_dataset(
     run_names: list[str],
     colours: dict[str, str],
     first_dataset: str,
+    metric: str,
 ) -> None:
     """Scatter per-template EM scores for a single dataset."""
     ds_data = template_scores[template_scores["dataset"] == dataset_key]
@@ -247,7 +239,7 @@ def _draw_dataset(
     jitter_scale = 0.03
 
     for i, run in enumerate(run_names):
-        run_data = ds_data[ds_data["run"] == run]["em"].values
+        run_data = ds_data[ds_data["run"] == run][metric].values
         if len(run_data) == 0:
             continue
         rng = np.random.default_rng(seed=i)
@@ -264,43 +256,6 @@ def _draw_dataset(
         )
 
     ax.set_title(DATASET_LABEL.get(dataset_key, dataset_key), fontsize=9, pad=4)
-    _style_ax(ax)
-
-
-def _draw_val_category_agg(
-    ax: plt.Axes,
-    cat_name: str,
-    cat_datasets: list[str],
-    per_dataset_scores: pd.DataFrame,
-    run_names: list[str],
-    colours: dict[str, str],
-) -> None:
-    """Scatter per-dataset mean EM for one task category; each dot = one dataset."""
-    n_runs = len(run_names)
-    xs_base = np.linspace(0.2, 0.8, n_runs) if n_runs > 1 else np.array([0.5])
-    jitter_scale = 0.03
-    present = set(per_dataset_scores["dataset"].unique())
-    visible = [d for d in cat_datasets if d in present]
-
-    for i, run in enumerate(run_names):
-        run_data = per_dataset_scores[(per_dataset_scores["run"] == run) & (per_dataset_scores["dataset"].isin(visible))][
-            "em"
-        ].values
-        if len(run_data) == 0:
-            continue
-        rng = np.random.default_rng(seed=i)
-        jitter = rng.uniform(-jitter_scale, jitter_scale, size=len(run_data))
-        ax.scatter(
-            np.full(len(run_data), xs_base[i]) + jitter,
-            run_data,
-            color=colours[run],
-            s=28,
-            alpha=0.85,
-            linewidths=0,
-            zorder=3,
-        )
-
-    ax.set_title(cat_name, fontsize=9, pad=4)
     _style_ax(ax)
 
 
@@ -344,7 +299,6 @@ def plot_t0_scatter(
     output_path: str | Path | None = None,
     metric: str = "em",
     split: str = "test",
-    aggregate_datasets: bool = False,
 ) -> None:
     """Draw the T0-style scatter plot for all runs.
 
@@ -358,11 +312,9 @@ def plot_t0_scatter(
             "val_agg" – per-category subplots, dots=per-dataset mean EM.
     """
     if split == "val":
-        _plot_val_scatter_per_dataset(runs, output_path)
-    elif split == "val" and aggregate_datasets:
-        _plot_val_scatter_agg(runs, output_path)
+        _plot_val_scatter(runs, output_path, metric)
     else:
-        _plot_test_scatter(runs, output_path)
+        _plot_test_scatter(runs, output_path, metric)
 
 
 # ── Test-split plot ────────────────────────────────────────────────────────────
@@ -371,12 +323,13 @@ def plot_t0_scatter(
 def _plot_test_scatter(
     runs: dict[str, tuple[pd.DataFrame, dict]],
     output_path: str | Path | None,
+    metric: str,
 ) -> None:
     run_names = list(runs.keys())
     colours = {name: _PALETTE[i % len(_PALETTE)] for i, name in enumerate(run_names)}
 
     merged = pd.concat([df for df, _ in runs.values()], ignore_index=True)
-    template_scores = _per_template_scores(merged, run_names)
+    template_scores = _per_template_scores(merged, run_names, metric)
 
     present = set(template_scores["dataset"].unique())
     nli_datasets = [d for d in CATEGORIES[0][1] if d in present]
@@ -400,7 +353,7 @@ def _plot_test_scatter(
     first_dataset = (nli_datasets or other_datasets)[0]
 
     for col, ds in enumerate(nli_datasets):
-        _draw_dataset(axes[0, col], ds, template_scores, run_names, colours, first_dataset)
+        _draw_dataset(axes[0, col], ds, template_scores, run_names, colours, first_dataset, metric)
     for col in range(len(nli_datasets), n_cols):
         axes[0, col].set_visible(False)
 
@@ -410,7 +363,7 @@ def _plot_test_scatter(
         group_axes: list[plt.Axes] = []
         for ds in cat_datasets:
             if col < n_cols:
-                _draw_dataset(axes[1, col], ds, template_scores, run_names, colours, first_dataset)
+                _draw_dataset(axes[1, col], ds, template_scores, run_names, colours, first_dataset, metric)
                 group_axes.append(axes[1, col])
                 col += 1
         if group_axes:
@@ -439,16 +392,17 @@ def _plot_test_scatter(
 # ── Validation per-dataset plot ────────────────────────────────────────────────
 
 
-def _plot_val_scatter_per_dataset(
+def _plot_val_scatter(
     runs: dict[str, tuple[pd.DataFrame, dict]],
     output_path: str | Path | None,
+    metric: str,
 ) -> None:
     """One subplot per dataset, one row per task category, dots = per-template EM."""
     run_names = list(runs.keys())
     colours = {name: _PALETTE[i % len(_PALETTE)] for i, name in enumerate(run_names)}
 
     merged = pd.concat([df for df, _ in runs.values()], ignore_index=True)
-    template_scores = _per_template_scores(merged, run_names)
+    template_scores = _per_template_scores(merged, run_names, metric)
 
     present = set(template_scores["dataset"].unique())
     categories = [(name, [d for d in ds if d in present]) for name, ds in VAL_CATEGORIES]
@@ -473,7 +427,7 @@ def _plot_val_scatter_per_dataset(
     for row, (cat_name, cat_datasets) in enumerate(categories):
         group: list[plt.Axes] = []
         for col, ds in enumerate(cat_datasets):
-            _draw_dataset(axes[row, col], ds, template_scores, run_names, colours, first_dataset)
+            _draw_dataset(axes[row, col], ds, template_scores, run_names, colours, first_dataset, metric)
             group.append(axes[row, col])
         for col in range(len(cat_datasets), n_cols):
             axes[row, col].set_visible(False)
@@ -488,58 +442,6 @@ def _plot_val_scatter_per_dataset(
     if output_path is not None:
         plt.savefig(output_path, dpi=150, bbox_inches="tight")
         print(f"Saved validation scatter plot to {output_path}")
-    else:
-        plt.show()
-
-    plt.close(fig)
-
-
-# ── Validation aggregated plot ─────────────────────────────────────────────────
-
-
-def _plot_val_scatter_agg(
-    runs: dict[str, tuple[pd.DataFrame, dict]],
-    output_path: str | Path | None,
-) -> None:
-    """One subplot per task category, dots = per-dataset mean EM."""
-    run_names = list(runs.keys())
-    colours = {name: _PALETTE[i % len(_PALETTE)] for i, name in enumerate(run_names)}
-
-    merged = pd.concat([df for df, _ in runs.values()], ignore_index=True)
-    per_dataset_scores = _per_dataset_mean_scores(merged, run_names)
-
-    present = set(per_dataset_scores["dataset"].unique())
-    categories = [(name, [d for d in ds if d in present]) for name, ds in VAL_CATEGORIES]
-    categories = [(name, ds) for name, ds in categories if ds]
-
-    if not categories:
-        raise ValueError("No recognised validation datasets found in the run data.")
-
-    n_cats = len(categories)
-    n_cols = math.ceil(n_cats / 2)
-    n_rows = 2
-
-    fig, axes = plt.subplots(
-        nrows=n_rows,
-        ncols=n_cols,
-        figsize=(max(3.0 * n_cols, 8), 7),
-        gridspec_kw={"hspace": 0.6, "wspace": 0.4},
-    )
-    axes = np.atleast_2d(axes).reshape(n_rows, n_cols)
-
-    for i, (cat_name, cat_datasets) in enumerate(categories):
-        row, col = divmod(i, n_cols)
-        _draw_val_category_agg(axes[row, col], cat_name, cat_datasets, per_dataset_scores, run_names, colours)
-
-    for i in range(n_cats, n_rows * n_cols):
-        row, col = divmod(i, n_cols)
-        axes[row, col].set_visible(False)
-
-    _add_legend(fig, run_names, colours)
-
-    if output_path is not None:
-        plt.savefig(output_path, dpi=150, bbox_inches="tight")
-        print(f"Saved validation aggregated scatter plot to {output_path}")
     else:
         plt.show()
 
