@@ -787,7 +787,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 )
             else:
                 self._model_module.load_state_dict(checkpoint_dict[training.MODEL_KEY])
-            self.validate("test", test_on_val_data=self.test_on_val_data)
+            self._eval_batches = 0
+            self.validate("test", test_on_val_data=False)
+            self.validate("test", test_on_val_data=True)
 
     def cleanup(self) -> None:
         if self._is_rank_zero:

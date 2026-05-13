@@ -170,11 +170,11 @@ def _check(output_path: Path, override: bool) -> None:
 
 
 def build_table(runs: dict[str, tuple[pd.DataFrame, dict]], split: str, override: bool, metric: str, per_dataset: bool) -> Path:
-    comparison_dir = Path(DEFAULT_RESULTS_ROOT) / "comparisons"
+    comparison_dir = Path(DEFAULT_RESULTS_ROOT) / "comparisons" / metric / split
     comparison_dir.mkdir(parents=True, exist_ok=True)
     run_names = list(runs.keys())
 
-    base_output_path = comparison_dir / f"{'__'.join(run_names)}__{metric}_{split}.md"
+    base_output_path = comparison_dir / f"{'__'.join(run_names)}.md"
 
     stats = ["avg", "std", "worst_template", "best_template"]
     if per_dataset:

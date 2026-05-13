@@ -309,7 +309,6 @@ def plot_t0_scatter(
         split: one of
             "test"    – per-dataset subplots, dots=per-template EM (T0 eval set).
             "val"     – per-dataset subplots, dots=per-template EM, rows=val categories.
-            "val_agg" – per-category subplots, dots=per-dataset mean EM.
     """
     if split == "val":
         _plot_val_scatter(runs, output_path, metric)

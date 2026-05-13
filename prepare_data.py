@@ -13,10 +13,11 @@ from tqdm import tqdm
 
 from prepare_individual_dataset import prepare
 from src.data.batch_data import Batcher
-from src.data.dataset_definition import DATASETS
+from src.data.dataset_definition import DATASETS, TEST_REMOVED_TEMPLATES, VAL_REMOVED_TEMPLATES
 from src.data.tokenizer import get_tokenizer
 from src.data.trl import get_individual_trl_datasets
 from src.data.utils import (
+    apply_template_filter,
     apply_template_mode,
     check_done,
     check_error,
@@ -107,6 +108,7 @@ class DataPreparer:
             self.cfg.coin_mode,
             self.cfg.single_mode,
             self.cfg.trl_mode,
+            self.cfg.get("filter_templates", False),
         )
 
         # Check if the data is already processed
@@ -182,6 +184,7 @@ class DataPreparer:
                 preprocessing_workers=self.cfg.preprocessing_workers,
                 single_mode=self.cfg.single_mode,
                 limit=self.limit_samples_per_dataset_split[split],
+                filter_templates=self.cfg.get("filter_templates", False),
             )
 
         logger.info("All individual datasets are prepared.")
@@ -206,7 +209,7 @@ class DataPreparer:
             elif self.cfg.coin_mode and split == "train":
                 dataset_path = dataset_paths["coin"]
             elif self.cfg.single_mode is not None and split == "train":
-                dataset_path = dataset_paths["single"]
+                dataset_path = dataset_paths["single_filtered" if self.cfg.get("filter_templates", False) else "single"]
             else:
                 dataset_path = dataset_paths["batched"]
             if not check_done(dataset_path):
@@ -271,6 +274,8 @@ class DataPreparer:
         # Due to the null/None confusion
         if self.cfg.trl_mode is not None:
             wrap_cmd += f" trl_mode={self.cfg.trl_mode}"
+        if self.cfg.get("filter_templates", False):
+            wrap_cmd += " filter_templates=True"
 
         cmd = [
             "sbatch",
@@ -336,7 +341,7 @@ class DataPreparer:
                 if self.cfg.coin_mode and split == "train":
                     path = individual_dataset_paths["coin"]
                 elif self.cfg.single_mode is not None and split == "train":
-                    path = individual_dataset_paths["single"]
+                    path = individual_dataset_paths["single_filtered" if self.cfg.get("filter_templates", False) else "single"]
                 else:
                     path = individual_dataset_paths["batched"]
                 dataset = try_to_load_dataset(
@@ -364,6 +369,16 @@ class DataPreparer:
                     f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}. "
                     "Make sure to prepare all individual datasets first."
                 ) from e
+            # Filter annotated bad/off-task templates by UUID.
+            # Single mode is already filtered at tokenized level (before unpack); only apply here for batched mode.
+            is_single = self.cfg.single_mode is not None and split == "train"
+            if self.cfg.get("filter_templates", False) and not is_single:
+                removed_uuids = (
+                    TEST_REMOVED_TEMPLATES.get((hf_dataset_id, subset), set())
+                    if split == "test"
+                    else VAL_REMOVED_TEMPLATES.get((hf_dataset_id, subset), set())
+                )
+                dataset = apply_template_filter(dataset, removed_uuids, self.cfg.preprocessing_workers)
             # Filter the dataset based on the template_mode
             if self.cfg.template_mode != "all" and split == "train" and not self.cfg.coin_mode:
                 dataset = apply_template_mode(

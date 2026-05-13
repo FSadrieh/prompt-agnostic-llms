@@ -70,7 +70,7 @@ class Batcher:
             self.preprocessing_workers,
             max(1, len(tokenized_dataset) // batch_size // 50),
         )
-        seperated_dataset = tokenized_dataset.map(
+        separated_dataset = tokenized_dataset.map(
             unpack_templates,
             num_proc=batch_preprocessing_workers,
             desc="Unpacking templates",
@@ -79,8 +79,8 @@ class Batcher:
             batch_size=1,
         )
         if single_mode == "single":
-            seperated_dataset = seperated_dataset.shuffle(seed=self.seed)
-        dataset = seperated_dataset.map(
+            separated_dataset = separated_dataset.shuffle(seed=self.seed)
+        dataset = separated_dataset.map(
             make_single_batch_function(
                 batch_size,
                 self.finetune_pad_token_id,

@@ -27,15 +27,17 @@ def get_individual_dataset_paths(
         str(limit) if limit else "full",
     )
 
+    single_dir = os.path.join(
+        dataset_folder, "single", tokenizer_name, str(batch_size), single_mode if single_mode else "default"
+    )
     return {
         "raw": os.path.join(dataset_folder, "raw"),
         "trl": os.path.join(dataset_folder, "trl"),
         "tokenized": os.path.join(dataset_folder, "tokenized", tokenizer_name),
         "batched": os.path.join(dataset_folder, "batched", tokenizer_name, str(batch_size)),
         "coin": os.path.join(dataset_folder, "coin", tokenizer_name, str(batch_size)),
-        "single": os.path.join(
-            dataset_folder, "single", tokenizer_name, str(batch_size), single_mode if single_mode else "default"
-        ),
+        "single": single_dir,
+        "single_filtered": single_dir + "_filtered",
         "properties": os.path.join(dataset_folder, "dataset_properties.json"),
     }
 
@@ -49,6 +51,7 @@ def get_processed_dataset_path(
     coin_mode: bool,
     single_mode: str | None,
     trl_mode: str | None = None,
+    filter_templates: bool = False,
 ) -> str:
     """Returns the path for the final processed dataset.
     It follows the base structure: data/<dataset_name>/<tokenizer_name>_<split>_<batch_size>"""
@@ -57,6 +60,8 @@ def get_processed_dataset_path(
         dataset_name,
         f"{tokenizer_name}_{split}",
     )
+    if filter_templates:
+        base_path += "_filtered"
     if trl_mode is not None:
         return base_path + f"_trl_{trl_mode}"
     base_path += f"_{batch_size}"
@@ -170,6 +175,48 @@ def get_template_name_from_template_id(template_id: str) -> str:
     return template_id.split(";")[1]
 
 
+def filter_tokenized_templates(dataset: Dataset, removed_uuids: set, preprocessing_workers: int) -> Dataset:
+    """Remove specific templates from a tokenized dataset (before batching/unpacking).
+
+    Each row stores stacked template lists (tokens, prompt, templates). Templates whose UUID
+    appears in removed_uuids are dropped by index. Rows with no remaining templates are removed.
+    """
+    if not removed_uuids:
+        return dataset
+
+    def _drop(example):
+        keep = [i for i, t in enumerate(example["templates"]) if t.split(";")[1] not in removed_uuids]
+        return {k: [v[i] for i in keep] for k, v in example.items()}
+
+    dataset = dataset.map(
+        _drop, batched=False, num_proc=preprocessing_workers, desc="Filtering tokenized templates", load_from_cache_file=False
+    )
+    dataset = dataset.filter(lambda x: len(x["templates"]) > 0, num_proc=preprocessing_workers, desc="Removing empty samples")
+    return dataset
+
+
+def apply_template_filter(dataset: Dataset, removed_uuids: set, preprocessing_workers: int) -> Dataset:
+    """Remove template-group batches by UUID from a standard batched dataset.
+
+    Each batch entry contains examples all from the same template; entire entries are dropped
+    when their UUID appears in removed_uuids. Only valid for the standard batched format —
+    single_mode filtering must happen earlier via filter_tokenized_templates.
+    """
+    if not removed_uuids:
+        return dataset
+
+    def _filter(example):
+        if "batches" not in example:
+            return example
+        return {"batches": [b for b in example["batches"] if b["templates"][0].split(";")[1] not in removed_uuids]}
+
+    dataset = dataset.map(
+        _filter, batched=False, num_proc=preprocessing_workers, desc="Filtering templates", load_from_cache_file=False
+    )
+    dataset = dataset.filter(lambda x: len(x["batches"]) > 0, num_proc=preprocessing_workers, desc="Removing empty rows")
+    return dataset
+
+
 def apply_template_mode(
     dataset: Dataset, num_majority_templates: int, template_mode: str, preprocessing_workers: int
 ) -> Dataset:
@@ -186,6 +233,14 @@ def apply_template_mode(
             if "batches" in examples:
                 return {"batches": examples["batches"][num_majority_templates:]}
             return {k: v[num_majority_templates:] for k, v in examples.items()}
+
+    elif "fixed_" in template_mode:
+        n = int(template_mode.split("_")[1])
+
+        def filter_func(examples):
+            if "batches" in examples:
+                return {"batches": examples["batches"][:n]}
+            return {k: v[:n] for k, v in examples.items()}
 
     else:
         raise ValueError(f"Invalid template_mode: {template_mode}. Must be one of 'majority' or 'other'.")

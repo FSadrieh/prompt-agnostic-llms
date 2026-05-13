@@ -7,10 +7,11 @@ from torchtune import config
 
 from src.data.batch_data import Batcher
 from src.data.coin import prepare_coin_data
+from src.data.dataset_definition import VAL_REMOVED_TEMPLATES
 from src.data.download_data import get_dataset
 from src.data.tokenizer import BaseTokenizer, get_tokenizer, tokenize_dataset
 from src.data.trl import prepare_individual_dataset_for_trl
-from src.data.utils import get_individual_dataset_paths, read_properties, write_properties
+from src.data.utils import filter_tokenized_templates, get_individual_dataset_paths, read_properties, write_properties
 from src.train.models import merge_model_config
 
 
@@ -31,9 +32,10 @@ def prepare(
     single_mode: str | None,
     preprocessing_workers: int,
     limit: int | None,
+    filter_templates: bool = False,
 ) -> Dataset:
     individual_dataset_paths = get_individual_dataset_paths(
-        data_location, hf_dataset_id, subset, hf_split, tokenizer_name, batch_size, limit, single_mode
+        data_location, hf_dataset_id, subset, hf_split, tokenizer_name, batch_size, limit, single_mode if is_training else None
     )
 
     dataset, templates, majority_template_count, already_batched, already_tokenized = get_dataset(
@@ -45,7 +47,7 @@ def prepare(
         override=override,
         trl_mode=trl_mode,
         coin_mode=coin_mode,
-        single_mode=single_mode,
+        single_mode=single_mode if is_training else None,
         seed=batcher.seed,
         limit=limit,
     )
@@ -136,9 +138,17 @@ def prepare(
         )
         return coin_dataset
     if single_mode is not None and is_training:
+        if filter_templates:
+            removed_uuids = VAL_REMOVED_TEMPLATES.get((hf_dataset_id, subset), set())
+            tokenized_dataset = filter_tokenized_templates(tokenized_dataset, removed_uuids, preprocessing_workers)
+            single_path = individual_dataset_paths["single_filtered"]
+            properties_key = "single_filtered"
+        else:
+            single_path = individual_dataset_paths["single"]
+            properties_key = "single"
         batched_dataset = batcher.batch_single_data(
             tokenized_dataset,
-            individual_dataset_paths["single"],
+            single_path,
             batch_size,
             is_training,
             single_mode,
@@ -146,7 +156,7 @@ def prepare(
         write_properties(
             individual_dataset_paths["properties"],
             {
-                "single": {
+                properties_key: {
                     "time": time.strftime("%Y-%m-%d %H:%M:%S"),
                     "num_batches": len(batched_dataset),
                 }
@@ -206,6 +216,7 @@ def run(cfg: DictConfig) -> None:
         single_mode=cfg.single_mode,
         preprocessing_workers=cfg.preprocessing_workers,
         limit=cfg.limit,
+        filter_templates=cfg.get("filter_templates", False),
     )
 
 

@@ -44,8 +44,10 @@ limit_samples_per_dataset_split: # Set to a positive integer to limit the number
 #   1. majority: We only use the majority templates.
 #   2. other: We only use the other templates.
 #   3. all: We use all templates.
+#   4. fixed_<n>: Only use the first n templates. Enforces all datasets to have the same amount of templates.
 template_mode: all
 
 trl_mode: null # Select between "single" (train with one template) and "all" (train with all templates)
 coin_mode: False
 single_mode: null # If single train on all templates (randomly ordered) if single_batched all templates in one batch
+filter_templates: False # Whether to remove annotated bad/off-task templates (adds _filtered suffix to dataset path)
