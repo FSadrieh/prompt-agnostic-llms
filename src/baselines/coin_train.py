@@ -175,8 +175,6 @@ class CoinTrainer(FullFinetuneRecipeDistributed):
                             self._adapter_config,
                         )
                         self.validate("val")
-                        if self._overlapping_val:
-                            self.validate("overlapping_val")
 
                     running_loss = 0
                     running_num_tokens = 0

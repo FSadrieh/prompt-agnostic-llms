@@ -17,12 +17,9 @@ def get_dataset(
     subset: str | None,
     hf_split: str,
     is_old_dataset: bool,
-    override: bool,
-    trl_mode: str | None,
-    coin_mode: bool,
-    single_mode: str | None,
+    overwrite: bool,
     seed: int,
-    limit: int | None,
+    data_args: dict,
 ) -> tuple[Dataset | None, list[tuple[str, TemplateCollection]] | None, int | None, bool, bool]:
     """
     Try to load a dataset first from batched then tokenized cache, then from raw dataset cache,
@@ -35,7 +32,7 @@ def get_dataset(
         subset (str | None): The subset of the dataset, if applicable.
         hf_split (str): The split of the dataset on HuggingFace.
         is_old_dataset (bool): Whether to load the dataset with the old version of datasets.
-        override (bool): Whether to override already prepared datasets.
+        overwrite (bool): Whether to overwrite already prepared datasets.
     Returns:
         dataset (Dataset | None): The loaded dataset. Can be already tokenized or raw, depending on what is available.
         templates ( list[tuple[str, TemplateCollection]] | None): The templates for the dataset (majority templates first).
@@ -45,38 +42,24 @@ def get_dataset(
         already_batched (bool): Whether the loaded dataset was already batched.
         already_tokenized (bool): Whether the loaded dataset was already tokenized.
     """
-    # Special dataset modes (TRL and COIN) have their own loading logic, so we check them first
-    if trl_mode:
-        trl_dataset = load(individual_dataset_paths["trl"], hf_dataset_id, hf_split, override)
-        if trl_dataset is not None:
-            return trl_dataset, None, None, True, True
+    batched_dataset = load(individual_dataset_paths["batched"], hf_dataset_id, hf_split, overwrite)
+    if batched_dataset is not None:
+        return batched_dataset, None, None, True, True
 
-    elif coin_mode:
-        coin_dataset = load(individual_dataset_paths["coin"], hf_dataset_id, hf_split, override)
-        if coin_dataset is not None:
-            return coin_dataset, None, None, True, True
-
-    elif single_mode is not None:
-        single_dataset = load(individual_dataset_paths["single"], hf_dataset_id, hf_split, override)
-        if single_dataset is not None:
-            return single_dataset, None, None, True, True
-    else:
-        batched_dataset = load(individual_dataset_paths["batched"], hf_dataset_id, hf_split, override)
-        if batched_dataset is not None:
-            return batched_dataset, None, None, True, True
-
-    if not trl_mode:
-        tokenized_dataset = load(individual_dataset_paths["tokenized"], hf_dataset_id, hf_split, override)
+    if not data_args["trl_mode"]:
+        tokenized_dataset = load(individual_dataset_paths["tokenized"], hf_dataset_id, hf_split, overwrite)
         if tokenized_dataset is not None:
             return tokenized_dataset, None, None, False, True
 
-    return load_raw_dataset(individual_dataset_paths["raw"], hf_dataset_id, subset, hf_split, is_old_dataset, seed, limit)
+    return load_raw_dataset(
+        individual_dataset_paths["raw"], hf_dataset_id, subset, hf_split, is_old_dataset, seed, data_args["limit"]
+    )
 
 
-def load(path: str, hf_dataset_id: str, hf_split: str, override: bool) -> Dataset | None:
+def load(path: str, hf_dataset_id: str, hf_split: str, overwrite: bool) -> Dataset | None:
     if check_done(path):
         batched_dataset = try_to_load_dataset(path, hf_split, f"{hf_dataset_id}")
-        if batched_dataset and not override:
+        if batched_dataset and not overwrite:
             return batched_dataset
         remove_done_marker(path)
     return None
@@ -91,7 +74,7 @@ def load_raw_dataset(
     seed: int,
     limit: int | None,
 ) -> tuple[Dataset | None, list[tuple[str, TemplateCollection]] | None, int | None, bool, bool]:
-    # We also try to load the templates from the centralized cache
+    # Step 1:  Try to load raw dataset and templates from the centralized cache
     templates_path = os.path.join(raw_dataset_path, "templates.pkl")
     if check_done(raw_dataset_path):
         raw_dataset = try_to_load_dataset(raw_dataset_path, hf_split, f"Raw {hf_dataset_id}")
@@ -109,7 +92,7 @@ def load_raw_dataset(
 
     logger.info(f"Raw dataset for {hf_dataset_id} not found in cache. Downloading...")
 
-    # Step 3: Download from the hub
+    # Step 2: Download from the hub
     if hf_dataset_id == "story_cloze":
         raw_dataset = _handle_story_cloze(hf_split)
     else:
@@ -124,12 +107,9 @@ def load_raw_dataset(
     logger.info(f"Downloaded {hf_dataset_id} dataset from the hub.")
 
     os.makedirs(raw_dataset_path, exist_ok=True)
-    # Limiting the size of the dataset
+    # Step 3: Limit the size of the dataset
     raw_dataset = raw_dataset.shuffle(seed=seed)
     raw_dataset = limit_samples(raw_dataset, limit)
-    raw_dataset.save_to_disk(raw_dataset_path)
-    log_done(raw_dataset_path)
-    logger.info(f"Saved raw {hf_dataset_id} dataset to centralized cache at {raw_dataset_path}.")
 
     # Step 4: Find majority label templates and save them
     # Prompt source expects samsum instead of the hf dataset id
@@ -141,7 +121,11 @@ def load_raw_dataset(
         logger.warning(
             f"Filtered out {len(bad_samples)} samples that could not be processed by any template for dataset {hf_dataset_id}."
         )
-        raw_dataset.save_to_disk(raw_dataset_path)
+
+    # Step 5: Save everything
+    raw_dataset.save_to_disk(raw_dataset_path)
+    log_done(raw_dataset_path)
+    logger.info(f"Saved raw {hf_dataset_id} dataset to centralized cache at {raw_dataset_path}.")
 
     with open(templates_path, "wb") as f:
         pickle.dump(

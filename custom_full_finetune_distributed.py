@@ -209,7 +209,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._run_test = cfg.get("run_test", False)
         self._run_test_after_training = cfg.get("run_test_after_training", False)
         self.test_on_val_data = cfg.test_on_val_data
-        self._overlapping_val = cfg.overlapping_val
 
         generator_args = {
             "do_sample": cfg.generation.get("do_sample", False),
@@ -327,7 +326,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         batch_sizes = {
             "train": self._train_batch_size,
             "validation": cfg.val_batch_size,
-            "overlapping_val": cfg.val_batch_size,
             "test": cfg.test_batch_size,
         }
 
@@ -342,13 +340,13 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             rank=self.rank,
             template_idx=self._template_idx,
             single_mode=self._single_mode,
-            overlapping_val=self._overlapping_val,
             coin_mode=self._coin_mode,
+            filter_templates=cfg.filter_templates,
+            template_mode=cfg.template_mode,
         )
-        self._dataloader, self._val_dataloader, self._overlapping_val_dataloader, self._test_dataloader = (
+        self._dataloader, self._val_dataloader, self._test_dataloader = (
             dataloaders["train"],
             dataloaders["validation"],
-            dataloaders["overlapping_val"],
             dataloaders["test"],
         )
 
@@ -661,7 +659,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._gradients.aggregate_gradients(is_train)
         self._metrics.log_batch_metrics(self.global_step, batch_idx)
 
-    def validate(self, val_mode: str, test_on_val_data: bool = True) -> dict[str, float]:
+    def validate(self, val_mode: str, test_on_val_data: bool = True, full_dataset: bool = False) -> dict[str, float]:
         """
         Run validation loop and return average validation loss.
 
@@ -672,18 +670,18 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         if val_mode == "test" and not test_on_val_data:
             dataloader = self._test_dataloader
-        elif val_mode == "overlapping_val":
-            dataloader = self._overlapping_val_dataloader
         else:
             dataloader = self._val_dataloader
+
+        eval_batches = self._eval_batches if self._eval_batches > 0 and not full_dataset else len(dataloader)
 
         for batch_idx, template_grouped_batches in tqdm(
             enumerate(dataloader),
             disable=not self._is_rank_zero,
             desc=f"Running validation with {val_mode}",
-            total=self._eval_batches if self._eval_batches > 0 else len(dataloader),
+            total=eval_batches,
         ):
-            if batch_idx >= self._eval_batches and self._eval_batches > 0:
+            if batch_idx >= eval_batches:
                 break
 
             self._step(template_grouped_batches, batch_idx, is_train=False)
@@ -711,8 +709,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # Validate before training starts
         if self._run_val_every_n_steps is not None:
             self.validate("val")
-            if self._overlapping_val:
-                self.validate("overlapping_val")
 
         self._metrics.setup_training_metrics()
 
@@ -759,8 +755,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                             self._adapter_config,
                         )
                         self.validate("val")
-                        if self._overlapping_val:
-                            self.validate("overlapping_val")
 
                 if ((idx + 1) // self._gradient_accumulation_steps) == self.max_steps_per_epoch:
                     break
@@ -787,9 +781,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 )
             else:
                 self._model_module.load_state_dict(checkpoint_dict[training.MODEL_KEY])
-            self._eval_batches = 0
-            self.validate("test", test_on_val_data=False)
-            self.validate("test", test_on_val_data=True)
+            self.validate("test", test_on_val_data=False, full_dataset=True)
+            self.validate("test", test_on_val_data=True, full_dataset=True)
 
     def cleanup(self) -> None:
         if self._is_rank_zero:

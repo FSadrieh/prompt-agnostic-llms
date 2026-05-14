@@ -120,11 +120,11 @@ def get_generation_results(run_name: str, model_name: str, split: str) -> tuple[
         return json.load(f), file
 
 
-def build_results(run_name: str, model_name: str | None, split: str, override: bool = False) -> tuple[pd.DataFrame, dict]:
+def build_results(run_name: str, model_name: str | None, split: str, overwrite: bool = False) -> tuple[pd.DataFrame, dict]:
     out_dir = Path(DEFAULT_RESULTS_ROOT) / run_name / split
     parquet_path = out_dir / "scores.parquet"
     summary_path = out_dir / "summary.json"
-    if parquet_path.exists() and summary_path.exists() and not override:
+    if parquet_path.exists() and summary_path.exists() and not overwrite:
         df = pd.read_parquet(parquet_path)
         with open(summary_path, encoding="utf-8") as f:
             summary = json.load(f)
@@ -133,7 +133,7 @@ def build_results(run_name: str, model_name: str | None, split: str, override: b
     if not model_name:
         raise ValueError(
             f"Results for run '{run_name}' not found at {parquet_path} and {summary_path}."
-            "Please provide --model-name to compute the results from scratch."
+            " Please provide --model-name to compute the results from scratch."
         )
 
     generation_results, source_file = get_generation_results(run_name, model_name, split)
@@ -156,7 +156,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Get results for a specific run.")
     parser.add_argument("run_name", type=str)
     parser.add_argument("model_name", type=str)
-    parser.add_argument("--override", action="store_true", help="Overwrite existing results if present.")
+    parser.add_argument("--overwrite", action="store_true", help="Overwrite existing results if present.")
     parser.add_argument(
         "--split",
         type=str,
@@ -168,7 +168,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    build_results(args.run_name, args.model_name, args.split, override=args.override)
+    build_results(args.run_name, args.model_name, args.split, overwrite=args.overwrite)
 
 
 if __name__ == "__main__":

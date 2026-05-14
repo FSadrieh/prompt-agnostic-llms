@@ -24,7 +24,7 @@ test_batch_size: 32
 prepare: False # Whether to prepare the individual datasets.
 launch_sbatch: True # Whether to use a slurm array for the preprocessing. Much faster!
 get_status: False # Gives the status of the preprocessing without launching new jobs.
-override: False # Whether to override already prepared datasets. Currently only keeps the raw datasets
+overwrite: False # Whether to overwrite already prepared datasets. Currently only keeps the raw datasets
 
 
 ### Merged dataset config
@@ -37,7 +37,6 @@ individual_dataset_list: all # Name of a dictionary in src/data/dataset_definiti
 limit_samples_per_dataset_split: # Set to a positive integer to limit the number of samples per dataset. Only applied after shuffling.
   - 10240 # train
   - 2048 # validation
-  - 2048 # overlapping_val
   - 0 # test
 
 # Template mode for data preprocessing

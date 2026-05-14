@@ -25,8 +25,7 @@ lora: False # If True, uses LoRA fine-tuning.
 # Validation
 run_val_every_n_steps: 1_000  # Change to an integer to enable validation every N steps
 eval_batches: 128
-val_batch_size: 128
-overlapping_val: False # If True, uses samples from the val splits from train datasets for validation
+val_batch_size: 64
 
 # Test
 run_test: False # Only runs tests
@@ -77,6 +76,7 @@ trim_mode: dare # Select between 'random' (uniform), 'ties' (magnitude), and 'da
 # If template_idx is not None, only the specified template index will be used for training.
 template_idx: null
 single_mode: null # If single train on all templates (randomly ordered) if single_batched all templates in one batch
+filter_templates: True # Whether to remove annotated bad/off-task templates (adds _filtered suffix to dataset path)
 
 epochs: 1
 max_steps_per_epoch: null

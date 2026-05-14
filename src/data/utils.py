@@ -14,9 +14,7 @@ def get_individual_dataset_paths(
     subset: str | None,
     split: str,
     tokenizer_name: str,
-    batch_size: int,
-    limit: int | None,
-    single_mode: str | None,
+    data_args: dict,
 ) -> dict[str, str]:
     dataset_folder = os.path.join(
         data_location,
@@ -24,20 +22,30 @@ def get_individual_dataset_paths(
         hf_dataset_id,
         subset if subset else "default",
         split,
-        str(limit) if limit else "full",
+        str(data_args["limit"]) if data_args["limit"] else "full",
     )
 
-    single_dir = os.path.join(
-        dataset_folder, "single", tokenizer_name, str(batch_size), single_mode if single_mode else "default"
-    )
+    if data_args["trl_mode"] is not None:
+        batched_path = os.path.join(dataset_folder, "trl")
+    elif data_args["coin_mode"]:
+        batched_path = os.path.join(dataset_folder, "coin", tokenizer_name, str(data_args["batch_size"]))
+    elif data_args["single_mode"] is not None:
+        batched_path = os.path.join(
+            dataset_folder,
+            "single",
+            tokenizer_name,
+            str(data_args["batch_size"]),
+            data_args["single_mode"],
+            "filtered" if data_args["filter_templates"] else "unfiltered",
+            data_args["template_mode"],
+        )
+    else:
+        batched_path = os.path.join(dataset_folder, "batched", tokenizer_name, str(data_args["batch_size"]))
+
     return {
         "raw": os.path.join(dataset_folder, "raw"),
-        "trl": os.path.join(dataset_folder, "trl"),
         "tokenized": os.path.join(dataset_folder, "tokenized", tokenizer_name),
-        "batched": os.path.join(dataset_folder, "batched", tokenizer_name, str(batch_size)),
-        "coin": os.path.join(dataset_folder, "coin", tokenizer_name, str(batch_size)),
-        "single": single_dir,
-        "single_filtered": single_dir + "_filtered",
+        "batched": batched_path,
         "properties": os.path.join(dataset_folder, "dataset_properties.json"),
     }
 
@@ -47,11 +55,7 @@ def get_processed_dataset_path(
     dataset_name: str,
     tokenizer_name: str,
     split: str,
-    batch_size: int,
-    coin_mode: bool,
-    single_mode: str | None,
-    trl_mode: str | None = None,
-    filter_templates: bool = False,
+    data_args: dict,
 ) -> str:
     """Returns the path for the final processed dataset.
     It follows the base structure: data/<dataset_name>/<tokenizer_name>_<split>_<batch_size>"""
@@ -60,15 +64,18 @@ def get_processed_dataset_path(
         dataset_name,
         f"{tokenizer_name}_{split}",
     )
-    if filter_templates:
+    if data_args["filter_templates"]:
         base_path += "_filtered"
-    if trl_mode is not None:
-        return base_path + f"_trl_{trl_mode}"
-    base_path += f"_{batch_size}"
-    if coin_mode:
+    if data_args["template_mode"]:
+        base_path += f"_{data_args['template_mode']}"
+
+    if data_args["trl_mode"] is not None:
+        return base_path + f"_trl_{data_args['trl_mode']}"
+    base_path += f"_{data_args['batch_size']}"
+    if data_args["coin_mode"]:
         return base_path + "_coin"
-    if single_mode is not None:
-        return base_path + f"_{single_mode}"
+    if data_args["single_mode"] is not None:
+        return base_path + f"_{data_args['single_mode']}"
     return base_path
 
 
@@ -138,10 +145,10 @@ def check_error(dataset_path: str) -> str | None:
 def write_properties(
     properties_path: str,
     payload: dict,
-    override: bool = False,
+    overwrite: bool = False,
 ):
     """Write properties of the dataset to a json file for debugging and analysis purposes."""
-    if not override:
+    if not overwrite:
         if not os.path.exists(properties_path):
             raise FileNotFoundError(
                 f"Properties file not found at {properties_path}. Should be created during the 'raw' processing step."
@@ -236,6 +243,12 @@ def apply_template_mode(
 
     elif "fixed_" in template_mode:
         n = int(template_mode.split("_")[1])
+        if "batches" in dataset.column_names:
+            num_templates = len(dataset["batches"][0])
+        else:
+            num_templates = len(dataset[dataset.column_names[0]][0])
+        if n > num_templates:
+            raise ValueError(f"Requested fixed_{n} templates, but only {num_templates} templates available.")
 
         def filter_func(examples):
             if "batches" in examples:

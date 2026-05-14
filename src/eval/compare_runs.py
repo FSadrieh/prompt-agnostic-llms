@@ -15,9 +15,11 @@ from tqdm import tqdm
 METRICS = ["em", "rougeL"]
 
 
-def load_runs(run_names: list[str], model_name: str | None, override: bool, split: str) -> dict[str, tuple[pd.DataFrame, dict]]:
+def load_runs(
+    run_names: list[str], model_name: str | None, overwrite: bool, split: str
+) -> dict[str, tuple[pd.DataFrame, dict]]:
     """Load multiple runs. run_specs is a list of (run_name, model_name) pairs."""
-    return {run_name: build_results(run_name, model_name, split, override) for run_name in run_names}
+    return {run_name: build_results(run_name, model_name, split, overwrite) for run_name in run_names}
 
 
 # ── Bootstrap helpers ──────────────────────────────────────────────────────────
@@ -75,7 +77,6 @@ def bootstrap_macro_diff(
     paired_scores_per_example: pd.DataFrame,
     run_A: str,
     run_B: str,
-    alpha: float = 0.05,
     desc: str = "",
 ) -> bool:
     """
@@ -86,6 +87,7 @@ def bootstrap_macro_diff(
     One-sided test at alpha: returns whether run_A is better than run_B.
     """
     n_bootstrap = 9999
+    alpha = 0.05
     rng = np.random.default_rng(42)
     dataset_ids = paired_scores_per_example["dataset"].unique()
 
@@ -164,12 +166,14 @@ def get_bootstrap_results(stat: str, metric: str, summary_df: pd.DataFrame, merg
     return best_group
 
 
-def _check(output_path: Path, override: bool) -> None:
-    if output_path.exists() and not override:
-        raise FileExistsError(f"{output_path} already exists. Use --override to overwrite.")
+def _check(output_path: Path, overwrite: bool) -> None:
+    if output_path.exists() and not overwrite:
+        raise FileExistsError(f"{output_path} already exists. Use --overwrite to overwrite.")
 
 
-def build_table(runs: dict[str, tuple[pd.DataFrame, dict]], split: str, override: bool, metric: str, per_dataset: bool) -> Path:
+def build_table(
+    runs: dict[str, tuple[pd.DataFrame, dict]], split: str, overwrite: bool, metric: str, per_dataset: bool
+) -> Path:
     comparison_dir = Path(DEFAULT_RESULTS_ROOT) / "comparisons" / metric / split
     comparison_dir.mkdir(parents=True, exist_ok=True)
     run_names = list(runs.keys())
@@ -178,8 +182,8 @@ def build_table(runs: dict[str, tuple[pd.DataFrame, dict]], split: str, override
 
     stats = ["avg", "std", "worst_template", "best_template"]
     if per_dataset:
-        output_path = base_output_path.with_name(base_output_path.stem + "_per_dataset_avg" + base_output_path.suffix)
-        _check(output_path, override)
+        avg_output_path = base_output_path.with_name(base_output_path.stem + "_per_dataset_avg" + base_output_path.suffix)
+        _check(avg_output_path, overwrite)
         # Write avg table
         datasets = list(runs[run_names[0]][0]["dataset"].unique())
         headers = ["Run"] + datasets
@@ -190,10 +194,12 @@ def build_table(runs: dict[str, tuple[pd.DataFrame, dict]], split: str, override
                 s = summary["per_dataset"][dataset][metric]
                 row.append(f"{s['avg']:.4f}±{s['std']:.4f}")
             rows.append(row)
-        _save_markdown_table(metric, headers, rows, output_path)
+        _save_markdown_table(metric, headers, rows, avg_output_path)
         # Write worst/best table
-        output_path = output_path.with_name(output_path.stem.replace("avg", "worst_best") + output_path.suffix)
-        _check(output_path, override)
+        worst_best_output_path = avg_output_path.with_name(
+            avg_output_path.stem.replace("avg", "worst_best") + avg_output_path.suffix
+        )
+        _check(worst_best_output_path, overwrite)
         rows = []
         for run_name, (run_scores, summary) in runs.items():
             row = [run_name]
@@ -201,31 +207,31 @@ def build_table(runs: dict[str, tuple[pd.DataFrame, dict]], split: str, override
                 s = summary["per_dataset"][dataset][metric]
                 row.append(f"{s['worst_template']['score']:.4f} / {s['best_template']['score']:.4f}")
             rows.append(row)
-        _save_markdown_table(metric, headers, rows, output_path)
-    else:
-        _check(base_output_path, override)
+        _save_markdown_table(metric, headers, rows, worst_best_output_path)
+        return avg_output_path
 
-        rows = []
-        merged_scores_list = []
-        for run_name, (run_scores, summary) in runs.items():
-            merged_scores_list.append(run_scores)
-            row = {"run": run_name}
-            s = summary["overall"][metric]
-            for stat in stats:
-                row[f"{metric}_{stat}"] = s[stat]
-            rows.append(row)
+    _check(base_output_path, overwrite)
 
-        summary_df = pd.DataFrame(rows).set_index("run")
-        merged_scores = pd.concat(merged_scores_list, ignore_index=True)
-
-        best_groups: dict[str, set[str]] = {}
+    rows = []
+    merged_scores_list = []
+    for run_name, (run_scores, summary) in runs.items():
+        merged_scores_list.append(run_scores)
+        row = {"run": run_name}
+        s = summary["overall"][metric]
         for stat in stats:
-            if stat in ["std"]:
-                continue  # for now, only bootstrap on avg and best/worst template scores
-            best_groups[stat] = get_bootstrap_results(stat, metric, summary_df, merged_scores)
+            row[f"{metric}_{stat}"] = s[stat]
+        rows.append(row)
 
-        _build_markdown_table_overall(summary_df, metric, best_groups, base_output_path)
+    summary_df = pd.DataFrame(rows).set_index("run")
+    merged_scores = pd.concat(merged_scores_list, ignore_index=True)
 
+    best_groups: dict[str, set[str]] = {}
+    for stat in stats:
+        if stat in ["std"]:
+            continue  # for now, only bootstrap on avg and best/worst template scores
+        best_groups[stat] = get_bootstrap_results(stat, metric, summary_df, merged_scores)
+
+    _build_markdown_table_overall(summary_df, metric, best_groups, base_output_path)
     return base_output_path
 
 
@@ -237,7 +243,7 @@ def parse_args() -> argparse.Namespace:
         help="Runs to compare, e.g. single",
     )
     parser.add_argument("--model", type=str, default=None, help="Required if you want to calculate the scores from scratch.")
-    parser.add_argument("--override", action="store_true", help="Recompute results even if they exist.")
+    parser.add_argument("--overwrite", action="store_true", help="Recompute results even if they exist.")
     parser.add_argument("--metric", default="em", choices=METRICS, help="Metrics to include in the table (default: all).")
     parser.add_argument(
         "--split",
@@ -245,7 +251,7 @@ def parse_args() -> argparse.Namespace:
         default="test",
     )
     parser.add_argument(
-        "--per-datasets",
+        "--per-dataset",
         action="store_true",
         help="Aggregate results across datasets.",
     )
@@ -254,8 +260,8 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    runs = load_runs(args.runs, args.model, args.override, args.split)
-    table_path = build_table(runs, args.split, args.override, args.metric, args.per_datasets)
+    runs = load_runs(args.runs, args.model, args.overwrite, args.split)
+    table_path = build_table(runs, args.split, args.overwrite, args.metric, args.per_dataset)
     scatter_path = table_path.with_suffix(".png")
     plot_t0_scatter(runs, output_path=scatter_path, split=args.split, metric=args.metric)
 

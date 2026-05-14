@@ -54,24 +54,17 @@ def prepare_individual_dataset_for_trl(
 
 def get_individual_trl_datasets(
     datasets: list[tuple[str, str | None, str, bool]],
-    batch_size: int,
     data_location: str,
-    trl_mode: str,
     tokenizer_name: str,
     seed: int,
     preprocessing_workers: int,
-    limit: int | None,
+    data_args: dict,
 ) -> list[Dataset]:
     dataset_list = []
+    trl_mode = data_args["trl_mode"]
     for hf_dataset_id, subset, hf_split, __ in tqdm(datasets, desc="Loading individual datasets"):
         individual_dataset_paths = get_individual_dataset_paths(
-            data_location,
-            hf_dataset_id,
-            subset,
-            hf_split,
-            tokenizer_name,
-            batch_size,
-            limit=limit,
+            data_location, hf_dataset_id, subset, hf_split, tokenizer_name, data_args
         )
         dataset = try_to_load_dataset(
             individual_dataset_paths["trl"],

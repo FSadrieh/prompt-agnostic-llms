@@ -40,10 +40,11 @@ DATASETS = {
             ("race", "high", "train", False),
             ("race", "middle", "train", False),
             ("sciq", None, "train", False),
-            ("social_i_qa", None, "train", True),
+            # ("social_i_qa", None, "train", True), Not enough templates
             ("super_glue", "boolq", "train", False),
             ("super_glue", "multirc", "train", False),
-            ("riddle_sense", None, "train", True),  # Replacing wikihop as it is not downloadable from huggingface anymore
+            # Replacing wikihop as it is not downloadable from huggingface anymore
+            # ("riddle_sense", None, "train", True),  Not enough templates
             ("wiqa", None, "train", True),
             ("piqa", None, "train", True),
             # Sentiment
@@ -54,7 +55,7 @@ DATASETS = {
             ("yelp_review_full", None, "train", False),
             # Structure-to-Text
             ("common_gen", None, "train", False),
-            ("wiki_bio", None, "train", True),
+            # ("wiki_bio", None, "train", True), Not enough templates
             # Summarization
             ("cnn_dailymail", "3.0.0", "train", False),
             ("scitldr", "Abstract", "train", True),  # Replacing gigaword as it does not exist on huggingface anymore
@@ -101,10 +102,10 @@ DATASETS = {
             ("race", "high", "validation", False),
             ("race", "middle", "validation", False),
             ("sciq", None, "validation", False),
-            ("social_i_qa", None, "validation", True),
+            # ("social_i_qa", None, "validation", True), Not enough templates
             ("super_glue", "boolq", "validation", False),
             ("super_glue", "multirc", "validation", False),
-            ("riddle_sense", None, "validation", True),
+            # ("riddle_sense", None, "validation", True), Not enough templates
             ("wiqa", None, "validation", True),
             ("piqa", None, "validation", True),
             # Sentiment
@@ -115,7 +116,7 @@ DATASETS = {
             ("yelp_review_full", None, "test", False),
             # Structure-to-Text
             ("common_gen", None, "validation", False),
-            ("wiki_bio", None, "val", True),
+            # ("wiki_bio", None, "val", True), Not enough templates
             # Summarization
             ("cnn_dailymail", "3.0.0", "validation", False),
             ("scitldr", "Abstract", "validation", True),  # Replacing gigaword as it does not exist on huggingface anymore

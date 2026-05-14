@@ -17,8 +17,9 @@ def get_dataloaders(
     rank: int,
     template_idx: int | None,
     single_mode: str | None,
-    overlapping_val: bool,
     coin_mode: bool,
+    filter_templates: bool,
+    template_mode: str,
 ) -> dict[str, StatefulDataLoader | None]:
     """Function to get the dataloaders for training, validation and testing.
 
@@ -32,10 +33,8 @@ def get_dataloaders(
         world_size (int): Number of GPUs used for training.
         rank (int): Rank of the current GPU.
         template_idx (int | None): If not None, the index of the template to use for training.
-        overlapping_val (bool): Whether to use overlapping validation data for validation.
     Returns:
-        dict[str, StatefulDataLoader | None]: Dictionary containing the train, validation, overlapping_val,
-        and test dataloaders.
+        dict[str, StatefulDataLoader | None]: Dictionary containing the train, validation, and test dataloaders.
 
     Hint: You must first prepare the data using the prepare_data.py script before using this function.
     """
@@ -48,14 +47,12 @@ def get_dataloaders(
 
     if not run_test:
         splits = ["train", "validation"]
-        if overlapping_val:
-            splits.append("overlapping_val")
         if not test_on_val_data:
             splits.append("test")
     else:
         splits = ["validation"] if test_on_val_data else ["test"]
 
-    dataloaders = {"train": None, "validation": None, "overlapping_val": None, "test": None}
+    dataloaders = {"train": None, "validation": None, "test": None}
 
     for split in splits:
         assert (
@@ -68,9 +65,14 @@ def get_dataloaders(
             {
                 **dataset_args,
                 "split": split,
-                "batch_size": batch_sizes[split],
-                "coin_mode": coin_mode and split == "train",
-                "single_mode": single_mode if split == "train" else None,
+                "data_args": {
+                    "batch_size": batch_sizes[split],
+                    "template_mode": template_mode,
+                    "filter_templates": filter_templates,
+                    "single_mode": single_mode if split == "train" else None,
+                    "coin_mode": coin_mode and split == "train",
+                    "trl_mode": False,
+                },
             }
         )
         dataloaders[split] = StatefulDataLoader(

@@ -2,7 +2,6 @@
 
 - split="test"    : one subplot per dataset, dots = per-template EM (T0 eval set).
 - split="val"     : one subplot per dataset, dots = per-template EM, rows = val categories.
-- split="val_agg" : one subplot per task category, dots = per-dataset mean EM.
 """
 
 from __future__ import annotations
