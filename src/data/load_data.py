@@ -46,9 +46,7 @@ def get_dataloaders(
     }
 
     if not run_test:
-        splits = ["train", "validation"]
-        if not test_on_val_data:
-            splits.append("test")
+        splits = ["train", "validation", "test"]
     else:
         splits = ["validation"] if test_on_val_data else ["test"]
 
@@ -67,11 +65,11 @@ def get_dataloaders(
                 "split": split,
                 "data_args": {
                     "batch_size": batch_sizes[split],
-                    "template_mode": template_mode,
+                    "template_mode": template_mode if split == "train" else "all",
                     "filter_templates": filter_templates,
                     "single_mode": single_mode if split == "train" else None,
                     "coin_mode": coin_mode and split == "train",
-                    "trl_mode": False,
+                    "trl_mode": None,
                 },
             }
         )
@@ -90,10 +88,10 @@ def _get_dataset(dataset_args: dict) -> None:
     processed_data_path = get_processed_dataset_path(**dataset_args)
     try:
         dataset = load_from_disk(processed_data_path)
-        logger.info("Successfully loaded processed dataset from disk.")
+        logger.info(f"Successfully loaded processed dataset from {processed_data_path}.")
         return dataset
     except OSError as exc:
-        raise OSError("Could not load processed dataset! Make sure to prepare it.") from exc
+        raise OSError(f"Could not load processed dataset from {processed_data_path}! Make sure to prepare it.") from exc
 
 
 def _get_collator(

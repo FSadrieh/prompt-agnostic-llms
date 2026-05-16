@@ -59,7 +59,7 @@ class DataPreparer:
             "validation": {
                 "batch_size": cfg.val_batch_size,
                 "limit": cfg.limit_samples_per_dataset_split[1],
-                "template_mode": False,
+                "template_mode": "all",
                 "filter_templates": cfg.filter_templates,
                 "single_mode": None,
                 "coin_mode": False,
@@ -68,7 +68,7 @@ class DataPreparer:
             "test": {
                 "batch_size": cfg.test_batch_size,
                 "limit": cfg.limit_samples_per_dataset_split[2],
-                "template_mode": False,
+                "template_mode": "all",
                 "filter_templates": cfg.filter_templates,
                 "single_mode": None,
                 "coin_mode": False,
@@ -368,7 +368,12 @@ class DataPreparer:
                 )
                 dataset = apply_template_filter(dataset, removed_uuids, self.cfg.preprocessing_workers)
             # Filter the dataset based on the template_mode
-            if self.cfg.template_mode != "all" and split == "train" and not data_args["coin_mode"]:
+            if (
+                self.cfg.template_mode != "all"
+                and split == "train"
+                and not data_args["coin_mode"]
+                and data_args["single_mode"] is None
+            ):
                 dataset = apply_template_mode(
                     dataset, num_majority_templates, self.cfg.template_mode, self.cfg.preprocessing_workers
                 )

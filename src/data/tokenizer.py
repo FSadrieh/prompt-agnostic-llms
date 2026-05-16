@@ -36,7 +36,7 @@ class BaseTokenizer:
 
     @property
     def eos_id(self):
-        return self._tokenizer.eos_id
+        raise NotImplementedError("Subclasses should implement this method.")
 
     @property
     def vocab_size(self):
@@ -71,6 +71,10 @@ class LlamaTokenizer(BaseTokenizer):
     def finetune_pad_id(self):
         return self._tokenizer.special_tokens["<|finetune_right_pad_id|>"]
 
+    @property
+    def eos_id(self):
+        return self._tokenizer.eos_id
+
 
 class QwenTokenizer(BaseTokenizer):
     def __init__(self, tokenizer_cfg: dict):
@@ -83,6 +87,10 @@ class QwenTokenizer(BaseTokenizer):
     @property
     def finetune_pad_id(self):
         return self._tokenizer.special_tokens["<|fim_pad|>"]
+
+    @property
+    def eos_id(self):
+        return self._tokenizer.special_tokens["<|endoftext|>"]
 
 
 # Tokenize helpers

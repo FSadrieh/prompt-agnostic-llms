@@ -77,6 +77,7 @@ trim_mode: dare # Select between 'random' (uniform), 'ties' (magnitude), and 'da
 template_idx: null
 single_mode: null # If single train on all templates (randomly ordered) if single_batched all templates in one batch
 filter_templates: True # Whether to remove annotated bad/off-task templates (adds _filtered suffix to dataset path)
+template_mode: fixed_4 # Template mode for data preprocessing. Only applied if template_idx is None. Options: 'majority', 'other', 'all', 'fixed_<n>'
 
 epochs: 1
 max_steps_per_epoch: null

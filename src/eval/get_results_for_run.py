@@ -133,7 +133,7 @@ def build_results(run_name: str, model_name: str | None, split: str, overwrite: 
     if not model_name:
         raise ValueError(
             f"Results for run '{run_name}' not found at {parquet_path} and {summary_path}."
-            " Please provide --model-name to compute the results from scratch."
+            " Please provide --model to compute the results from scratch."
         )
 
     generation_results, source_file = get_generation_results(run_name, model_name, split)
@@ -155,7 +155,7 @@ def build_results(run_name: str, model_name: str | None, split: str, overwrite: 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Get results for a specific run.")
     parser.add_argument("run_name", type=str)
-    parser.add_argument("model_name", type=str)
+    parser.add_argument("model", type=str)
     parser.add_argument("--overwrite", action="store_true", help="Overwrite existing results if present.")
     parser.add_argument(
         "--split",
