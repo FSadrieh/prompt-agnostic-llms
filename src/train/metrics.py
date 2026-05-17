@@ -413,12 +413,17 @@ class Metrics:
 
     # GRADIENT METRICS
 
-    def log_gradient_aggregation_metrics(self, agg_metrics: dict[str, float]) -> None:
+    def log_gradient_aggregation_metrics(self, agg_metrics: dict[str, torch.Tensor]) -> None:
         # We normalize the gradient metrics by the number of evaluations so we add a counter
         self._gradient_metrics["grad_metrics_count"] = 1.0
         self._gradient_metrics.update(agg_metrics)
 
-    def log_gradient_metrics(self, grads_per_template: torch.Tensor) -> None:
+    def log_gradient_metrics(
+        self,
+        grads_per_template: torch.Tensor,
+        module_split: dict[str, list[tuple[int, int]]] | None = None,
+        rank_shard: tuple[int, int] | None = None,
+    ) -> None:
         with torch.no_grad():
             self._gradient_metrics = {}
             T = grads_per_template.shape[0]
@@ -437,7 +442,7 @@ class Metrics:
 
             # Variance and zero-pct are element-wise over parameters — correct per shard.
             # calculate_total_metrics averages across ranks, giving a valid global estimate.
-            self._gradient_metrics["grad/variance"] = grads_per_template.var(dim=0).mean().item()
+            self._gradient_metrics["grad/variance"] = grads_per_template.var(dim=0).mean().item() if T > 1 else 0.0
             self._gradient_metrics["grad/zero_gradient_pct"] = (
                 1.0 - (grads_per_template != 0).to(grads_per_template.dtype).sum() / grads_per_template.numel()
             )
@@ -485,8 +490,87 @@ class Metrics:
 
             del grad_norms, sq_norms
 
+            if module_split is not None and rank_shard is not None:
+                self._log_per_module_gradient_metrics(grads_per_template, module_split, rank_shard, T)
+
             # We normalize the gradient metrics by the number of evaluations so we add a counter
             self._gradient_metrics["grad_metrics_count"] = 1.0
+
+    def _log_per_module_gradient_metrics(
+        self,
+        grads_per_template: torch.Tensor,
+        module_split: dict[str, list[tuple[int, int]]],
+        rank_shard: tuple[int, int],
+        T: int,
+    ) -> None:
+        """Compute pairwise cosine similarity, sign conflict, and norm per model module (attn/mlp/other per layer).
+
+        For each module, partial dot products and squared norms from this rank's shard are all_reduced
+        to get exact global values before computing the final scalars.
+        """
+        R_start, R_end = rank_shard
+        device = grads_per_template.device
+        dtype = grads_per_template.dtype
+        triu_idx = torch.triu_indices(T, T, offset=1, device=device) if T > 1 else None
+
+        per_type: dict[str, dict[str, list[float]]] = {}
+
+        for module_key, intervals in module_split.items():
+            partial_sq_norms = torch.zeros(T, device=device, dtype=dtype)
+            partial_raw_gram = torch.zeros(T, T, device=device, dtype=dtype)
+            conflicted_count = torch.zeros(1, device=device, dtype=torch.float32)
+            module_size = sum(end - start for start, end in intervals)
+
+            for m_start, m_end in intervals:
+                local_start = max(m_start, R_start) - R_start
+                local_end = min(m_end, R_end) - R_start
+                if local_start >= local_end:
+                    continue
+                g = grads_per_template[:, local_start:local_end]
+                partial_sq_norms += (g**2).sum(dim=1)
+                partial_raw_gram += g @ g.T
+                signs = g.sign()
+                conflicted_count += (signs.gt(0).any(0) & signs.lt(0).any(0)).float().sum()
+
+            if self._world_size > 1:
+                torch.distributed.all_reduce(partial_sq_norms)
+                torch.distributed.all_reduce(partial_raw_gram)
+                torch.distributed.all_reduce(conflicted_count)
+
+            norms = partial_sq_norms.sqrt()
+            norms_mean = norms.mean().item()
+            sign_conflict = (conflicted_count / max(module_size, 1)).item()
+
+            safe_key = module_key.replace("/", "_")
+            self._gradient_metrics[f"grad/{safe_key}/norms_mean"] = norms_mean
+            self._gradient_metrics[f"grad/{safe_key}/sign_conflict_pct"] = sign_conflict
+
+            if T > 1:
+                norm_outer = (norms.unsqueeze(1) * norms.unsqueeze(0)).clamp_min(1e-8)
+                cos_sim_matrix = partial_raw_gram / norm_outer
+                pairwise_cos_sim = cos_sim_matrix[triu_idx[0], triu_idx[1]].mean().item()
+                self._gradient_metrics[f"grad/{safe_key}/pairwise_cos_sim_mean"] = pairwise_cos_sim
+            else:
+                pairwise_cos_sim = float("nan")
+
+            type_name = module_key.split("/")[1] if "/" in module_key else "other"
+            per_type.setdefault(type_name, {"pairwise_cos_sim": [], "sign_conflict": [], "norms": []})
+            per_type[type_name]["pairwise_cos_sim"].append(pairwise_cos_sim)
+            per_type[type_name]["sign_conflict"].append(sign_conflict)
+            per_type[type_name]["norms"].append(norms_mean)
+
+        for type_name, type_metrics in per_type.items():
+            valid_cos_sims = [v for v in type_metrics["pairwise_cos_sim"] if not (v != v)]  # filter nan
+            if valid_cos_sims:
+                self._gradient_metrics[f"grad/type_{type_name}/pairwise_cos_sim_mean"] = sum(valid_cos_sims) / len(
+                    valid_cos_sims
+                )
+            self._gradient_metrics[f"grad/type_{type_name}/sign_conflict_pct"] = sum(type_metrics["sign_conflict"]) / len(
+                type_metrics["sign_conflict"]
+            )
+            self._gradient_metrics[f"grad/type_{type_name}/norms_mean"] = sum(type_metrics["norms"]) / len(
+                type_metrics["norms"]
+            )
 
     # HELPERS
     def _initialize_acc(self):
