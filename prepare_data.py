@@ -13,18 +13,15 @@ from tqdm import tqdm
 
 from prepare_individual_dataset import prepare
 from src.data.batch_data import Batcher
-from src.data.dataset_definition import DATASETS, TEST_REMOVED_TEMPLATES, VAL_REMOVED_TEMPLATES
+from src.data.dataset_definition import DATASETS
 from src.data.tokenizer import get_tokenizer
 from src.data.trl import get_individual_trl_datasets
 from src.data.utils import (
-    apply_template_filter,
-    apply_template_mode,
     check_done,
     check_error,
     get_individual_dataset_paths,
     get_processed_dataset_path,
     log_done,
-    read_properties,
     try_to_load_dataset,
 )
 from src.train.models import merge_model_config
@@ -46,33 +43,28 @@ class DataPreparer:
         self.cfg = cfg
 
         ### Shared data args
+        val_batch_mode = "trl" if cfg.batch_mode == "trl" else "batched"
         self.data_args = {
             "train": {
                 "batch_size": cfg.train_batch_size,
                 "limit": cfg.limit_samples_per_dataset_split[0],
                 "template_mode": cfg.template_mode,
                 "filter_templates": cfg.filter_templates,
-                "single_mode": cfg.single_mode,
-                "coin_mode": cfg.coin_mode,
-                "trl_mode": cfg.trl_mode,
+                "batch_mode": cfg.batch_mode,
             },
             "validation": {
                 "batch_size": cfg.val_batch_size,
                 "limit": cfg.limit_samples_per_dataset_split[1],
                 "template_mode": "all",
                 "filter_templates": cfg.filter_templates,
-                "single_mode": None,
-                "coin_mode": False,
-                "trl_mode": cfg.trl_mode,
+                "batch_mode": val_batch_mode,
             },
             "test": {
                 "batch_size": cfg.test_batch_size,
                 "limit": cfg.limit_samples_per_dataset_split[2],
                 "template_mode": "all",
                 "filter_templates": cfg.filter_templates,
-                "single_mode": None,
-                "coin_mode": False,
-                "trl_mode": cfg.trl_mode,
+                "batch_mode": val_batch_mode,
             },
         }
 
@@ -91,16 +83,16 @@ class DataPreparer:
         )
         self.get_status = cfg.get("get_status", False)
 
-        ### Merged dataset args
+        ### Checks
         if cfg.dataset_name in ["raw", "tokenized", "batched"]:
             raise ValueError("dataset_name cannot be 'raw', 'tokenized', or 'batched'. Please specify a valid dataset name.")
 
-        if cfg.coin_mode and cfg.trl_mode is not None:
-            raise ValueError("coin_mode and trl_mode cannot be used together. Please choose one of them.")
+        if cfg.batch_mode not in ["batched", "coin", "single", "single_batched", "trl"]:
+            raise ValueError("batch_mode must be one of 'batched', 'coin', 'single', 'single_batched', or 'trl'.")
 
-        if cfg.coin_mode and (cfg.template_mode != "majority" or cfg.train_batch_size % 4 != 0):
+        if cfg.batch_mode == "coin" and (cfg.template_mode != "majority" or cfg.train_batch_size % 4 != 0):
             raise ValueError(
-                "coin_mode requires template_mode to be 'majority' and train_batch_size to be divisible by 4."
+                "coin requires template_mode to be 'majority' and train_batch_size to be divisible by 4."
                 f"Found template_mode={cfg.template_mode} and train_batch_size={cfg.train_batch_size}."
             )
 
@@ -129,7 +121,7 @@ class DataPreparer:
             return
 
         # Here we can insert more filtering for now we only concatenate
-        if self.cfg.trl_mode is not None:
+        if self.cfg.batch_mode == "trl":
             prepared_dataset = concatenate_datasets(
                 get_individual_trl_datasets(
                     DATASETS[self.cfg.individual_dataset_list][split],
@@ -170,7 +162,7 @@ class DataPreparer:
             logger.warning("Overwriting already prepared datasets. This is usually not what you want!")
             unfinished_datasets = DATASETS["all"][split]
 
-        if self.cfg.launch_sbatch and unfinished_datasets:
+        if self.cfg.launch_sbatch and unfinished_datasets and not self.cfg.debug:
             logger.info("Launching sbatch jobs for individual dataset preparation.")
             self._submit_dataset_array_jobs(split, unfinished_datasets, data_args)
             return
@@ -182,14 +174,13 @@ class DataPreparer:
                 batcher=self.batcher,
                 data_location=self.data_location,
                 hf_dataset_id=hf_dataset_id,
-                tokenizer_name=self.tokenizer.name,
                 subset=subset,
                 hf_split=hf_split,
                 is_old_dataset=is_old_dataset,
                 overwrite=self.cfg.overwrite,
                 preprocessing_workers=self.cfg.preprocessing_workers,
                 data_args=data_args,
-                is_training=bool(split == "train"),
+                split=split,
             )
 
         logger.info("All individual datasets are prepared.")
@@ -208,7 +199,7 @@ class DataPreparer:
                 data_args=data_args,
             )["batched"]
             if not check_done(dataset_path):
-                if data_args["coin_mode"]:
+                if data_args["batch_mode"] == "coin":
                     try:
                         error = check_error(dataset_path)
                         if error and "num_majority_templates must be at least 3 for CoIN training, but got" in error["error"]:
@@ -253,8 +244,7 @@ class DataPreparer:
             "--config cfgs/base_data_config.yaml "
             f"model_name={self.cfg.model_name} "
             f"data_location={self.data_location} "
-            f"tokenizer_name={self.tokenizer.name} "
-            f"is_training={bool(split == 'train')} "
+            f"split={split} "
             'hf_dataset_id="$HF_DATASET_ID" '
             "subset=$SUBSET "
             'hf_split="$HF_SPLIT" '
@@ -263,15 +253,11 @@ class DataPreparer:
             f"preprocessing_workers={self.cfg.preprocessing_workers} "
             f"seed={self.cfg.seed} "
             f"overwrite={self.cfg.overwrite} "
-            f"coin_mode={data_args['coin_mode']} "
             f"limit={data_args['limit']} "
-            f"single_mode={data_args['single_mode']} "
             f"template_mode={data_args['template_mode']} "
             f"filter_templates={data_args['filter_templates']} "
+            f"batch_mode={data_args['batch_mode']} "
         )
-        # Due to the null/None confusion
-        if data_args["trl_mode"] is not None:
-            wrap_cmd += f" trl_mode={data_args['trl_mode']}"
 
         cmd = [
             "sbatch",
@@ -324,15 +310,6 @@ class DataPreparer:
                 data_args=data_args,
             )
             try:
-                properties = read_properties(individual_dataset_paths["properties"])
-                num_majority_templates = int(properties["raw"]["num_majority_templates"])
-                num_templates = int(properties["raw"]["num_templates"])
-                if num_templates - num_majority_templates < 1 and self.cfg.template_mode == "other":
-                    raise ValueError(
-                        f"The dataset ({hf_dataset_id};{subset};{hf_split}) has only {num_templates - num_majority_templates} "
-                        "other templates. You cannot use template_mode 'other' for this dataset."
-                    )
-
                 dataset = try_to_load_dataset(
                     individual_dataset_paths["batched"],
                     hf_split,
@@ -342,7 +319,7 @@ class DataPreparer:
                     raise ValueError("Batched dataset not found.")
             except Exception as e:
                 # We expect some datasets to fail for the coin dataset if they do not have enough majority templates
-                if data_args["coin_mode"]:
+                if data_args["batch_mode"] == "coin":
                     try:
                         error = check_error(individual_dataset_paths["batched"])
                         if error and "num_majority_templates must be at least 3 for CoIN training, but got" in error["error"]:
@@ -358,25 +335,6 @@ class DataPreparer:
                     f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}. "
                     "Make sure to prepare all individual datasets first."
                 ) from e
-            # Filter annotated bad/off-task templates by UUID.
-            # Single mode is already filtered at tokenized level (before unpack); only apply here for batched mode.
-            if data_args["filter_templates"] and not data_args["single_mode"]:
-                removed_uuids = (
-                    TEST_REMOVED_TEMPLATES.get((hf_dataset_id, subset), set())
-                    if split == "test"
-                    else VAL_REMOVED_TEMPLATES.get((hf_dataset_id, subset), set())
-                )
-                dataset = apply_template_filter(dataset, removed_uuids, self.cfg.preprocessing_workers)
-            # Filter the dataset based on the template_mode
-            if (
-                self.cfg.template_mode != "all"
-                and split == "train"
-                and not data_args["coin_mode"]
-                and data_args["single_mode"] is None
-            ):
-                dataset = apply_template_mode(
-                    dataset, num_majority_templates, self.cfg.template_mode, self.cfg.preprocessing_workers
-                )
             dataset_list.append(dataset)
         return dataset_list
 

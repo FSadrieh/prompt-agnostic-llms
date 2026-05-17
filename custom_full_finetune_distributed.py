@@ -130,9 +130,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._dataset_name = cfg.dataset_name
 
         # Baselines
-        self._coin_mode = False
-        self._template_idx = cfg.get("template_idx", None)
-        self._single_mode = cfg.get("single_mode", None)
+        self._batch_mode = cfg.batch_mode
 
         # ==================== LOGGING CONFIGURATION ====================
         self._log_peak_memory_stats = cfg.get("log_peak_memory_stats", False)
@@ -227,7 +225,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             log_peak_memory_stats=self._log_peak_memory_stats,
             generator_args=generator_args,
             checkpointer=self._checkpointer,
-            is_single_training=self._single_mode is not None or self._template_idx is not None,
+            is_single_training=self._batch_mode == "single" or self._batch_mode.startswith("template_idx_"),
         )
 
         # ==================== Gradients ========================
@@ -260,8 +258,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         if self._is_rank_zero:
             self._metric_logger = config.instantiate(self._metric_logger)
             # log config with parameter override
-            # As it is interesting to know but not in the cfg log coin_mode here
-            cfg.coin_mode = self._coin_mode
+            cfg.batch_mode = self._batch_mode
             self._metric_logger.log_config(cfg)
 
         checkpoint_dict = self._checkpointer.load_checkpoint()
@@ -328,6 +325,11 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             "validation": cfg.val_batch_size,
             "test": cfg.test_batch_size,
         }
+        limits = {
+            "train": cfg.limit_samples_per_dataset_split[0],
+            "validation": cfg.limit_samples_per_dataset_split[1],
+            "test": cfg.limit_samples_per_dataset_split[2],
+        }
 
         dataloaders = get_dataloaders(
             data_location=self._data_location,
@@ -338,11 +340,10 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             test_on_val_data=self.test_on_val_data,
             world_size=self.world_size,
             rank=self.rank,
-            template_idx=self._template_idx,
-            single_mode=self._single_mode,
-            coin_mode=self._coin_mode,
             filter_templates=cfg.filter_templates,
             template_mode=cfg.template_mode,
+            batch_mode=cfg.batch_mode,
+            limits=limits,
         )
         self._dataloader, self._val_dataloader, self._test_dataloader = (
             dataloaders["train"],

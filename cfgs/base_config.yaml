@@ -73,11 +73,13 @@ drop_grads_pct: 0.0 # Drop 0.0 * 100% of gradients needs to be in [0.0, 1.0)
 trim_mode: dare # Select between 'random' (uniform), 'ties' (magnitude), and 'dare' (bernoulli, with rescaling)
 
 # Data arguments
-# If template_idx is not None, only the specified template index will be used for training.
-template_idx: null
-single_mode: null # If single train on all templates (randomly ordered) if single_batched all templates in one batch
+batch_mode: "batched" # Options: batched, single, single_batched, template_idx_<n> Note: Coin is used by using the coin recipe.
 filter_templates: True # Whether to remove annotated bad/off-task templates (adds _filtered suffix to dataset path)
 template_mode: fixed_4 # Template mode for data preprocessing. Only applied if template_idx is None. Options: 'majority', 'other', 'all', 'fixed_<n>'
+limit_samples_per_dataset_split: # Set to a positive integer to limit the number of samples per dataset. Only applied after shuffling.
+  - 10240 # train
+  - 2048 # validation
+  - 0 # test
 
 epochs: 1
 max_steps_per_epoch: null

@@ -49,9 +49,7 @@ def collect_dataset_stats(cfg: DictConfig, split: str, limit: int, removed: dict
         "limit": limit,
         "template_mode": cfg.template_mode,
         "filter_templates": cfg.filter_templates,
-        "single_mode": cfg.single_mode,
-        "coin_mode": cfg.coin_mode,
-        "trl_mode": cfg.trl_mode,
+        "batch_mode": cfg.batch_mode,
     }
     tokenizer_name = cfg.tokenizer._component_.split(".")[-1]
     data_location = os.path.join(cfg.project_dir, "data")

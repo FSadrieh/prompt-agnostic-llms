@@ -15,7 +15,7 @@ from src.train.models import merge_model_config
 class CoinTrainer(FullFinetuneRecipeDistributed):
     def __init__(self, cfg):
         super().__init__(cfg)
-        self._coin_mode = True
+        self._batch_mode = "coin"
         self.temperature = 0.05
         self.contrastive_loss_ratio = 1000.0
         self._grad_scaler = training.scale_grads_

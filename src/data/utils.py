@@ -24,28 +24,17 @@ def get_individual_dataset_paths(
         split,
         str(data_args["limit"]) if data_args["limit"] else "full",
     )
-
-    if data_args["trl_mode"] is not None:
-        batched_path = os.path.join(dataset_folder, "trl")
-    elif data_args["coin_mode"]:
-        batched_path = os.path.join(dataset_folder, "coin", tokenizer_name, str(data_args["batch_size"]))
-    elif data_args["single_mode"] is not None:
-        batched_path = os.path.join(
-            dataset_folder,
-            "single",
-            tokenizer_name,
-            str(data_args["batch_size"]),
-            data_args["single_mode"],
-            "filtered" if data_args["filter_templates"] else "unfiltered",
-            data_args["template_mode"],
-        )
-    else:
-        batched_path = os.path.join(dataset_folder, "batched", tokenizer_name, str(data_args["batch_size"]))
-
     return {
         "raw": os.path.join(dataset_folder, "raw"),
         "tokenized": os.path.join(dataset_folder, "tokenized", tokenizer_name),
-        "batched": batched_path,
+        "batched": os.path.join(
+            dataset_folder,
+            tokenizer_name,
+            data_args["batch_mode"],
+            str(data_args["batch_size"]),
+            "filtered" if data_args["filter_templates"] else "unfiltered",
+            data_args["template_mode"],
+        ),
         "properties": os.path.join(dataset_folder, "dataset_properties.json"),
     }
 
@@ -59,24 +48,17 @@ def get_processed_dataset_path(
 ) -> str:
     """Returns the path for the final processed dataset.
     It follows the base structure: data/<dataset_name>/<tokenizer_name>_<split>_<batch_size>"""
-    base_path = os.path.join(
+    return os.path.join(
         data_location,
         dataset_name,
-        f"{tokenizer_name}_{split}",
+        split,
+        tokenizer_name,
+        data_args["batch_mode"],
+        str(data_args["limit"]) if data_args["limit"] else "full",
+        str(data_args["batch_size"]),
+        "filtered" if data_args["filter_templates"] else "unfiltered",
+        data_args["template_mode"],
     )
-    if data_args["filter_templates"]:
-        base_path += "_filtered"
-    if data_args["template_mode"]:
-        base_path += f"_{data_args['template_mode']}"
-
-    if data_args["trl_mode"] is not None:
-        return base_path + f"_trl_{data_args['trl_mode']}"
-    base_path += f"_{data_args['batch_size']}"
-    if data_args["coin_mode"]:
-        return base_path + "_coin"
-    if data_args["single_mode"] is not None:
-        return base_path + f"_{data_args['single_mode']}"
-    return base_path
 
 
 def try_to_load_dataset(data_path: str, split: str, processing_step: str) -> Dataset | None:
@@ -230,29 +212,20 @@ def apply_template_mode(
     if template_mode == "majority":
 
         def filter_func(examples):
-            if "batches" in examples:
-                return {"batches": examples["batches"][:num_majority_templates]}
             return {k: v[:num_majority_templates] for k, v in examples.items()}
 
     elif template_mode == "other":
 
         def filter_func(examples):
-            if "batches" in examples:
-                return {"batches": examples["batches"][num_majority_templates:]}
             return {k: v[num_majority_templates:] for k, v in examples.items()}
 
     elif "fixed_" in template_mode:
         n = int(template_mode.split("_")[1])
-        if "batches" in dataset.column_names:
-            num_templates = len(dataset["batches"][0])
-        else:
-            num_templates = len(dataset[dataset.column_names[0]][0])
+        num_templates = len(dataset[dataset.column_names[0]][0])
         if n > num_templates:
             raise ValueError(f"Requested fixed_{n} templates, but only {num_templates} templates available.")
 
         def filter_func(examples):
-            if "batches" in examples:
-                return {"batches": examples["batches"][:n]}
             return {k: v[:n] for k, v in examples.items()}
 
     else:
