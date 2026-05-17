@@ -112,14 +112,14 @@ class Batcher:
 
     def prepare_dataset(
         self,
-        tokenized_dataset: Dataset,
+        dataset: Dataset,
         data_args: dict,
         individual_dataset_paths: dict,
         hf_dataset_id: str,
         subset: str | None,
         split: str,
         preprocessing_workers: int,
-    ) -> Dataset:
+    ) -> tuple[Dataset, int]:
         properties = read_properties(individual_dataset_paths["properties"])
         num_majority_templates = int(properties["raw"]["num_majority_templates"])
         num_templates = int(properties["raw"]["num_templates"])
@@ -136,7 +136,7 @@ class Batcher:
                 if split == "test"
                 else VAL_REMOVED_TEMPLATES.get((hf_dataset_id, subset), set())
             )
-            dataset = filter_tokenized_templates(tokenized_dataset, removed_uuids, preprocessing_workers)
+            dataset = filter_tokenized_templates(dataset, removed_uuids, preprocessing_workers)
         # Filter the dataset based on the template_mode
         if data_args["template_mode"] != "all":
             dataset = apply_template_mode(dataset, num_majority_templates, data_args["template_mode"], preprocessing_workers)

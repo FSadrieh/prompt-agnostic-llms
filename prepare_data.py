@@ -134,11 +134,7 @@ class DataPreparer:
             )
         else:
             prepared_dataset = concatenate_datasets(
-                self._get_individual_datasets(
-                    DATASETS[self.cfg.individual_dataset_list][split],
-                    split,
-                    data_args,
-                )
+                self._get_individual_datasets(DATASETS[self.cfg.individual_dataset_list][split], data_args)
             )
 
         prepared_dataset = prepared_dataset.shuffle(seed=self.cfg.seed)
@@ -296,7 +292,6 @@ class DataPreparer:
     def _get_individual_datasets(
         self,
         datasets: list[tuple[str, str | None, str, bool]],
-        split: str,
         data_args: dict,
     ) -> list[Dataset]:
         dataset_list = []
@@ -317,6 +312,8 @@ class DataPreparer:
                 )
                 if not dataset:
                     raise ValueError("Batched dataset not found.")
+                if dataset.column_names != ["batches"]:
+                    raise ValueError(f"Expected column 'batches' in dataset but got {dataset.column_names}.")
             except Exception as e:
                 # We expect some datasets to fail for the coin dataset if they do not have enough majority templates
                 if data_args["batch_mode"] == "coin":

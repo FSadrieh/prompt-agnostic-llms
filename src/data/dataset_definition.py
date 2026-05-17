@@ -27,7 +27,7 @@ DATASETS = {
             ("squad_v2", None, "train", False),
             ("super_glue", "record", "train", False),
             ("quoref", None, "train", True),
-            ("Zaid/coqa_expanded", None, "train", True),  # Replacing tydiqa as it is multi-lingual
+            ("Zaid/coqa_expanded", None, "train", True),  # Replacing tydiqa as it is multilingual
             # Multiple-Choice QA
             ("cos_e", "v1.11", "train", False),
             ("cosmos_qa", None, "train", True),

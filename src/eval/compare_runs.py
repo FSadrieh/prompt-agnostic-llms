@@ -16,10 +16,11 @@ METRICS = ["em", "rougeL"]
 
 
 def load_runs(
-    run_names: list[str], model_name: str | None, overwrite: bool, split: str
+    run_names: list[str],
+    build_args: dict,
 ) -> dict[str, tuple[pd.DataFrame, dict]]:
     """Load multiple runs. run_specs is a list of (run_name, model_name) pairs."""
-    return {run_name: build_results(run_name, model_name, split, overwrite) for run_name in run_names}
+    return {run_name: build_results(run_name, **build_args) for run_name in run_names}
 
 
 # ── Bootstrap helpers ──────────────────────────────────────────────────────────
@@ -112,7 +113,9 @@ def bootstrap_macro_diff(
     return ci_lower > 0
 
 
-def _build_markdown_table_overall(summary_df: pd.DataFrame, metric: str, best_groups: dict[str, set[str]], output_path: Path):
+def _build_markdown_table_overall(
+    summary_df: pd.DataFrame, metric: str, best_groups: dict[str, set[str]], output_path: Path
+) -> None:
     headers = ["Run", "avg", "template std", "best template", "worst template"]
     sorted_runs = summary_df[f"{metric}_avg"].sort_values(ascending=False).index.tolist()
 
@@ -260,7 +263,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    runs = load_runs(args.runs, args.model, args.overwrite, args.split)
+    runs = load_runs(args.runs, {"model": args.model, "split": args.split, "overwrite": args.overwrite})
     table_path = build_table(runs, args.split, args.overwrite, args.metric, args.per_dataset)
     scatter_path = table_path.with_suffix(".png")
     plot_t0_scatter(runs, output_path=scatter_path, split=args.split, metric=args.metric)

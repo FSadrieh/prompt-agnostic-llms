@@ -55,7 +55,7 @@ def get_dataloaders(
         assert (
             batch_sizes[split] % world_size == 0 and batch_sizes[split] >= world_size
         ), f"Batch size for {split} must be divisible by world size and greater/equal than world_size."
-        if batch_mode == "coin" and batch_sizes[split] / world_size % 4 != 0:
+        if batch_mode == "coin" and (batch_sizes[split] // world_size) % 4 != 0:
             raise ValueError("For CoIN mode, the batch size per GPU must be divisible by 4.")
         dataset = _get_dataset(
             {
@@ -107,45 +107,51 @@ def _get_collator(world_size: int, rank: int, batch_mode: str):
         collated_batch["templates"] = templates[batch_start:batch_end]
         return collated_batch
 
-    def collate(
-        examples: list[dict[str, list[dict[str, list[list[int | str]]]]]],
-    ) -> list[dict[str, torch.Tensor | str]]:
-        """Collate function for single template batches data mode. Returns a list of batches, one per template."""
-        collated_batch = []
-        for example in examples[0]["batches"]:
-            collated_batch.append(_collate_single_template_batch(example))
-        return collated_batch
+    if batch_mode == "batched":
 
-    def collate_single_mode(
-        examples: list[dict[str, dict[str, list[list[int | str]]]]],
-    ) -> list[dict[str, torch.Tensor | str]]:
-        """Collate function for single template batches data mode. Returns a single batch containing all samples."""
-        return [_collate_single_template_batch(examples[0]["batches"])]
+        def collate(
+            examples: list[dict[str, list[dict[str, list[list[int | str]]]]]],
+        ) -> list[dict[str, torch.Tensor | str]]:
+            """Collate function for single template batches data mode. Returns a list of batches, one per template."""
+            collated_batch = []
+            for example in examples[0]["batches"]:
+                collated_batch.append(_collate_single_template_batch(example))
+            return collated_batch
 
-    def collate_template_idx(
-        examples: list[dict[str, list[dict[str, list[list[int | str]]]]]],
-    ) -> list[dict[str, torch.Tensor | str]]:
-        """Collate function for single template batches data mode. Returns a single batch for the specified template index."""
-        # Ensure template_idx is within dataset bounds. If we have dataset with less templates we will take the last template.
-        idx = max(min(template_idx, len(examples[0]["batches"]) - 1), 0)
-        return [_collate_single_template_batch(examples[0]["batches"][idx])]
+    elif batch_mode in ["single", "single_batched"]:
 
-    def collate_for_coin(
-        examples: list[dict[str, dict[str, list[list[int]]]]],
-    ) -> dict[str, torch.Tensor]:
-        """Collate function for CoIN batches data mode. Returns a single batch containing all samples."""
-        batch = examples[0]["batches"]
-        batch_size_per_gpu = len(batch["labels"]) // world_size
-        batch_start = rank * batch_size_per_gpu
-        batch_end = min((rank + 1) * batch_size_per_gpu, len(batch["labels"]))
-        return {k: torch.tensor(v[batch_start:batch_end]) for k, v in batch.items()}
+        def collate(
+            examples: list[dict[str, dict[str, list[list[int | str]]]]],
+        ) -> list[dict[str, torch.Tensor | str]]:
+            """Collate function for single template batches data mode. Returns a single batch containing all samples."""
+            return [_collate_single_template_batch(examples[0]["batches"])]
 
-    if batch_mode in ["single", "single_batched"]:
-        return collate_single_mode
-    if batch_mode.startswith("template_idx_"):
+    elif batch_mode.startswith("template_idx_"):
         template_idx = int(batch_mode.split("_")[-1])
-        return collate_template_idx
-    if batch_mode == "coin":
-        return collate_for_coin
+
+        def collate(
+            examples: list[dict[str, list[dict[str, list[list[int | str]]]]]],
+        ) -> list[dict[str, torch.Tensor | str]]:
+            """Collate function for single template batches. Returns single batch for the specified template index."""
+            # To ensure template_idx is within dataset bounds. we take the last template if the index is too high.
+            idx = max(min(template_idx, len(examples[0]["batches"]) - 1), 0)
+            return [_collate_single_template_batch(examples[0]["batches"][idx])]
+
+    elif batch_mode == "coin":
+
+        def collate(
+            examples: list[dict[str, dict[str, list[list[int]]]]],
+        ) -> dict[str, torch.Tensor]:
+            """Collate function for CoIN batches data mode. Returns a single batch containing all samples."""
+            batch = examples[0]["batches"]
+            batch_size_per_gpu = len(batch["labels"]) // world_size
+            batch_start = rank * batch_size_per_gpu
+            batch_end = min((rank + 1) * batch_size_per_gpu, len(batch["labels"]))
+            return {k: torch.tensor(v[batch_start:batch_end]) for k, v in batch.items()}
+
+    else:
+        raise ValueError(
+            f"Invalid batch mode: {batch_mode}. Must be in 'batched', 'single', 'single_batched', 'template_idx_X' or 'coin'."
+        )
 
     return collate

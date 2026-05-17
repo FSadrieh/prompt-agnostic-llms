@@ -219,7 +219,7 @@ def apply_template_mode(
         def filter_func(examples):
             return {k: v[num_majority_templates:] for k, v in examples.items()}
 
-    elif "fixed_" in template_mode:
+    elif template_mode.startswith("fixed_"):
         n = int(template_mode.split("_")[1])
         num_templates = len(dataset[dataset.column_names[0]][0])
         if n > num_templates:

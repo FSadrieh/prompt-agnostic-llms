@@ -258,7 +258,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         if self._is_rank_zero:
             self._metric_logger = config.instantiate(self._metric_logger)
             # log config with parameter override
-            cfg.batch_mode = self._batch_mode
+            cfg.effective_batch_mode = self._batch_mode
             self._metric_logger.log_config(cfg)
 
         checkpoint_dict = self._checkpointer.load_checkpoint()

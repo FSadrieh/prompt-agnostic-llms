@@ -80,6 +80,7 @@ def prepare(
             overwrite=True,
         )
 
+        # Must be here because we have no tokenized dataset for TRL
         if data_args["batch_mode"] == "trl":
             return prepare_individual_dataset_for_trl(
                 raw_dataset,
