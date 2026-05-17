@@ -51,11 +51,11 @@ def get_dataloaders(
     dataloaders = {"train": None, "validation": None, "test": None}
 
     for split in splits:
-        batch_mode = batch_mode if split == "train" else "batched"
+        split_batch_mode = batch_mode if split == "train" else "batched"
         assert (
             batch_sizes[split] % world_size == 0 and batch_sizes[split] >= world_size
         ), f"Batch size for {split} must be divisible by world size and greater/equal than world_size."
-        if batch_mode == "coin" and (batch_sizes[split] // world_size) % 4 != 0:
+        if split_batch_mode == "coin" and (batch_sizes[split] // world_size) % 4 != 0:
             raise ValueError("For CoIN mode, the batch size per GPU must be divisible by 4.")
         dataset = _get_dataset(
             {
@@ -65,7 +65,7 @@ def get_dataloaders(
                     "batch_size": batch_sizes[split],
                     "template_mode": template_mode if split == "train" else "all",
                     "filter_templates": filter_templates,
-                    "batch_mode": batch_mode,
+                    "batch_mode": split_batch_mode,
                     "limit": limits[split],
                 },
             }
@@ -73,7 +73,7 @@ def get_dataloaders(
         dataloaders[split] = StatefulDataLoader(
             dataset=dataset,
             batch_size=1,
-            collate_fn=_get_collator(world_size, rank, batch_mode),
+            collate_fn=_get_collator(world_size, rank, split_batch_mode),
             drop_last=False,
         )
 

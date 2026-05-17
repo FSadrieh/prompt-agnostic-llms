@@ -46,7 +46,7 @@ def get_dataset(
     if batched_dataset is not None:
         return batched_dataset, None, None, True, True
 
-    if not data_args["batch_mode"] == "trl":
+    if data_args["batch_mode"] != "trl":
         tokenized_dataset = load(individual_dataset_paths["tokenized"], hf_dataset_id, hf_split, overwrite)
         if tokenized_dataset is not None:
             return tokenized_dataset, None, None, False, True

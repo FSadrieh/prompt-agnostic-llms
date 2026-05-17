@@ -168,7 +168,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    build_results(args.run_name, args.model_name, args.split, overwrite=args.overwrite)
+    build_results(args.run_name, args.model, args.split, overwrite=args.overwrite)
 
 
 if __name__ == "__main__":

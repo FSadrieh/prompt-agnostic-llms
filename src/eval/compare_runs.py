@@ -263,7 +263,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    runs = load_runs(args.runs, {"model": args.model, "split": args.split, "overwrite": args.overwrite})
+    runs = load_runs(args.runs, {"model_name": args.model, "split": args.split, "overwrite": args.overwrite})
     table_path = build_table(runs, args.split, args.overwrite, args.metric, args.per_dataset)
     scatter_path = table_path.with_suffix(".png")
     plot_t0_scatter(runs, output_path=scatter_path, split=args.split, metric=args.metric)

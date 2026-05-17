@@ -84,11 +84,6 @@ class Batcher:
                 load_from_cache_file=False,
             )
         batched_dataset.cleanup_cache_files()
-        logger.info(
-            f"Finished batching dataset. It has {len(batched_dataset)} batches."
-            f" Theoretically it should have around {len(prepared_dataset) // data_args['batch_size']} batches."
-            f" Saved to {individual_dataset_paths['batched']}."
-        )
         if len(batched_dataset) == 0:
             err = ValueError("All samples were dropped during batching because they were too short to form a batch.")
             log_error(individual_dataset_paths["batched"], err)
@@ -107,6 +102,11 @@ class Batcher:
                     }
                 }
             },
+        )
+        logger.info(
+            f"Finished batching dataset. It has {len(batched_dataset)} batches."
+            f" Theoretically it should have around {len(prepared_dataset) // data_args['batch_size']} batches."
+            f" Saved to {individual_dataset_paths['batched']}."
         )
         return batched_dataset
 
