@@ -116,6 +116,7 @@ class Metrics:
             self._single_batch_metrics["loss"], self._single_batch_metrics["num_tokens"]
         )
         current_metrics.update(self._gradient_metrics)
+        self._gradient_metrics = {}
         for key, value in current_metrics.items():
             self._running_metrics[key] = self._running_metrics.get(key, torch.tensor(0.0, device=self._device)) + value
         if self._should_calculate_val_metrics:
@@ -410,42 +411,82 @@ class Metrics:
         )
         return log_dict
 
-    # GRADIENT METRICS #TODO: Refactor would be nice
-    def get_log_gradient_metrics_func(self):
-        def log_gradient_metrics(grads_per_template: torch.Tensor, agg_metrics: dict[str, float]) -> None:
-            self._gradient_metrics = {}
-            # Metrics over all gradients
-            mean_grad = grads_per_template.mean(dim=0, keepdim=True)
-            grad_norms = grads_per_template.norm(dim=1)
-            self._gradient_metrics["grad/norms_mean"] = grad_norms.mean().item()
-            self._gradient_metrics["grad/norms_std"] = grad_norms.std().item()
-            del grad_norms
-            cos_sims = torch.nn.functional.cosine_similarity(grads_per_template, mean_grad, dim=1)
-            self._gradient_metrics["grad/cos_sims_mean"] = cos_sims.mean().item()
-            self._gradient_metrics["grad/cos_sims_std"] = cos_sims.std().item()
-            del cos_sims
-            l2_dists = torch.norm(grads_per_template - mean_grad, dim=1)
-            self._gradient_metrics["grad/l2_dists_mean"] = l2_dists.mean().item()
-            self._gradient_metrics["grad/l2_dists_std"] = l2_dists.std().item()
-            del l2_dists
-            self._gradient_metrics["grad/variance"] = grads_per_template.var(dim=0).mean().item()
+    # GRADIENT METRICS
 
-            # Metrics over gradients per parameter
+    def log_gradient_aggregation_metrics(self, agg_metrics: dict[str, float]) -> None:
+        # We normalize the gradient metrics by the number of evaluations so we add a counter
+        self._gradient_metrics["grad_metrics_count"] = 1.0
+        self._gradient_metrics.update(agg_metrics)
+
+    def log_gradient_metrics(self, grads_per_template: torch.Tensor) -> None:
+        with torch.no_grad():
+            self._gradient_metrics = {}
+            T = grads_per_template.shape[0]
+
+            # Partial squared norms and mean-gradient squared norm over this rank's parameter shard.
+            # all_reduce(sum) across ranks makes them exact for the full parameter vector.
+            sq_norms = (grads_per_template**2).sum(dim=1)  # [T]
+            mean_grad_sq_norm = (grads_per_template.mean(dim=0) ** 2).sum()  # scalar
+            if self._world_size > 1:
+                torch.distributed.all_reduce(sq_norms)
+                torch.distributed.all_reduce(mean_grad_sq_norm)
+
+            grad_norms = sq_norms.sqrt()
+            self._gradient_metrics["grad/norms_mean"] = grad_norms.mean().item()
+            self._gradient_metrics["grad/norms_std"] = grad_norms.std().item() if T > 1 else 0.0
+
+            # Variance and zero-pct are element-wise over parameters — correct per shard.
+            # calculate_total_metrics averages across ranks, giving a valid global estimate.
+            self._gradient_metrics["grad/variance"] = grads_per_template.var(dim=0).mean().item()
             self._gradient_metrics["grad/zero_gradient_pct"] = (
                 1.0 - (grads_per_template != 0).to(grads_per_template.dtype).sum() / grads_per_template.numel()
             )
 
+            # Cancellation: how much does averaging reduce gradient magnitude relative to per-template norms
+            # 0 = no cancellation (all templates agree), 1 = perfect cancellation
+            self._gradient_metrics["grad/cancellation"] = (
+                1.0 - mean_grad_sq_norm.sqrt() / grad_norms.mean().clamp_min(1e-8)
+            ).item()
+            del mean_grad_sq_norm
+
+            if T > 1:
+                # Raw Gram matrix: partial dot products over this rank's shard [T x T].
+                # all_reduce(sum) gives exact full dot products, consistent with the all_reduced sq_norms.
+                raw_gram = grads_per_template @ grads_per_template.T
+                if self._world_size > 1:
+                    torch.distributed.all_reduce(raw_gram)
+
+                norm_outer = (grad_norms.unsqueeze(1) * grad_norms.unsqueeze(0)).clamp_min(1e-8)
+                gram = raw_gram / norm_outer  # exact pairwise cosine similarities [T x T]
+                del raw_gram, norm_outer
+
+                # Pairwise cosine similarities (upper triangle, excluding diagonal)
+                idx = torch.triu_indices(T, T, offset=1)
+                pairwise = gram[idx[0], idx[1]]
+                self._gradient_metrics["grad/pairwise_cos_sim_mean"] = pairwise.mean().item()
+                self._gradient_metrics["grad/pairwise_cos_sim_min"] = pairwise.min().item()
+                self._gradient_metrics["grad/pairwise_cos_sim_std"] = pairwise.std().item()
+                del pairwise
+
+                # Effective rank via entropy of normalized eigenvalue spectrum
+                # eigh requires float32 — cast up, compute, result is a scalar so dtype doesn't matter
+                eigvals = torch.linalg.eigh(gram.float()).eigenvalues.clamp_min(0.0)
+                eigvals = eigvals / eigvals.sum().clamp_min(1e-8)
+                entropy = -(eigvals * eigvals.clamp_min(1e-8).log()).sum()
+                self._gradient_metrics["grad/effective_rank"] = entropy.exp().item()
+                del eigvals, entropy, gram
+
+                # Sign conflict: element-wise, correct per shard (averaged across ranks by calculate_total_metrics)
+                signs = grads_per_template.sign()
+                has_pos = (signs > 0).any(dim=0)
+                has_neg = (signs < 0).any(dim=0)
+                self._gradient_metrics["grad/sign_conflict_pct"] = (has_pos & has_neg).float().mean().item()
+                del signs, has_pos, has_neg
+
+            del grad_norms, sq_norms
+
             # We normalize the gradient metrics by the number of evaluations so we add a counter
             self._gradient_metrics["grad_metrics_count"] = 1.0
-            self._gradient_metrics.update(agg_metrics)
-
-        def single_gradient_metrics(grads_per_template: torch.Tensor, agg_metrics: dict[str, float]) -> None:
-            """It does not make sense to calculate gradients between gradients if we only have one."""
-            self._gradient_metrics = {}
-            self._gradient_metrics["grad_metrics_count"] = 1.0
-            self._gradient_metrics.update(agg_metrics)
-
-        return single_gradient_metrics if self._is_single_training else log_gradient_metrics
 
     # HELPERS
     def _initialize_acc(self):
