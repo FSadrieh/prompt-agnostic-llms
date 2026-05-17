@@ -5,7 +5,7 @@ from glob import glob
 from typing import Any
 
 import torch
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 from torchtune.training.checkpointing._checkpoint_client import CheckpointClient, TrainingProgress
 
 
@@ -43,7 +43,7 @@ class Checkpointer:
         # - self._checkpoint_client.checkpoint_dir: For loading the model for teacher-forcing validation
         # - self._checkpoint_client.output_dir: To prevent errors where the checkpoint- and output dir are the same
         self.current_checkpoint_dir = checkpoint_dir
-        self._checkpoint_client._cfg.checkpointer.checkpoint_dir = checkpoint_dir
+        self._point_checkpoint_client_to(checkpoint_dir)
         self._checkpoint_client._cfg.checkpointer.output_dir = self._output_dir + "_test"
         try:
             self._logger.info(f"Loading checkpoint from {checkpoint_dir} for testing from {checkpoint_dir}")
@@ -53,6 +53,20 @@ class Checkpointer:
                 f"Failed to load checkpoint from {checkpoint_dir}. Make sure the checkpoint directory is correct"
                 f"and contains a valid checkpoint: {e}."
             ) from e
+
+    def _point_checkpoint_client_to(self, checkpoint_dir: str) -> None:
+        """Updates the checkpoint client config to load from checkpoint_dir.
+
+        Torchtune reshards on save (e.g. 4 GPUs → 4 shard files), so the saved
+        checkpoint will have different file names than the original base-model config.
+        We scan the directory for actual safetensors files and update checkpoint_files
+        accordingly, then reset the cached _checkpointer so it is rebuilt with the new config.
+        """
+        safetensor_files = sorted(f for f in os.listdir(checkpoint_dir) if f.endswith(".safetensors") and "adapter" not in f)
+        self._checkpoint_client._cfg.checkpointer.checkpoint_dir = checkpoint_dir
+        self._checkpoint_client._cfg.checkpointer.checkpoint_files = OmegaConf.create(safetensor_files)
+        # Reset the cached checkpointer so it is rebuilt with the updated config
+        self._checkpoint_client._checkpointer = None
 
     def find_checkpoint_dir(self) -> str:
         """Finds the checkpoint directory to load from based on the provided configuration."""
@@ -73,6 +87,8 @@ class Checkpointer:
             )
 
         checkpoint_dirs = glob(os.path.join(self._output_dir, "step_*"))
+        if len(checkpoint_dirs) == 1:
+            return checkpoint_dirs[0]
         if self._cfg.checkpoint_type == "last":
             return max(checkpoint_dirs, key=lambda x: int(x.split("step_")[-1]))
 
@@ -135,22 +151,39 @@ class Checkpointer:
         self._logger.info(f"Post-training test: loading checkpoint from {checkpoint_dir}")
         self.current_checkpoint_dir = checkpoint_dir
         orig_dir = self._checkpoint_client._cfg.checkpointer.checkpoint_dir
-        self._checkpoint_client._cfg.checkpointer.checkpoint_dir = checkpoint_dir
+        orig_files = list(self._checkpoint_client._cfg.checkpointer.checkpoint_files)
+        self._point_checkpoint_client_to(checkpoint_dir)
         try:
             checkpoint_dict = self._checkpoint_client.load_base_checkpoint()
         finally:
             self._checkpoint_client._cfg.checkpointer.checkpoint_dir = orig_dir
+            self._checkpoint_client._cfg.checkpointer.checkpoint_files = OmegaConf.create(orig_files)
+            self._checkpoint_client._checkpointer = None
         return checkpoint_dict
 
-    def save_checkpoint_metrics(self, log_dict: dict[str, Any], prediction_data: dict[str, Any], val_mode: str) -> None:
+    def save_checkpoint_metrics(
+        self, log_dict: dict[str, Any], prediction_data: dict[str, Any], val_mode: str, test_on_val_data: bool
+    ) -> None:
         """
         Saves the current metrics to a checkpoint. This is useful for keeping track of the best checkpoint.
         """
-        if self.current_checkpoint_dir != self._base_checkpoint or val_mode == "test":
-            metric_filename = "metrics.json" if val_mode != "test" else "test_metrics.json"
-            prediction_data_filename = "prediction_data.json" if val_mode != "test" else "test_prediction_data.json"
-            self._logger.info(f"Saving checkpoint metrics to {self.current_checkpoint_dir} for val_mode {val_mode}")
+
+        def save(metric_filename: str, prediction_data_filename: str) -> None:
+            self._logger.info(
+                f"Saving checkpoint metrics {self.current_checkpoint_dir} and {metric_filename} + {prediction_data_filename}"
+            )
             with open(os.path.join(self.current_checkpoint_dir, metric_filename), "w") as f:
                 json.dump(log_dict, f)
             with open(os.path.join(self.current_checkpoint_dir, prediction_data_filename), "w") as f:
                 json.dump(prediction_data, f)
+
+        # If we are currently testing the model we want to save for sure
+        if val_mode == "test":
+            metric_filename = "test_on_val_metrics.json" if test_on_val_data else "test_metrics.json"
+            prediction_data_filename = "test_on_val_prediction_data.json" if test_on_val_data else "test_prediction_data.json"
+            save(metric_filename, prediction_data_filename)
+        # Otherwise we only want to save after validation in training. We do not want to save into the base model checkpoint
+        elif self.current_checkpoint_dir != self._base_checkpoint:
+            metric_filename = "metrics.json"
+            prediction_data_filename = "prediction_data.json"
+            save(metric_filename, prediction_data_filename)

@@ -3,7 +3,7 @@ import os
 import torch
 from datasets import Dataset
 
-from src.data.utils import apply_template_mode, log_done, log_error, make_labels, padding_helper
+from src.data.utils import apply_template_mode, log_error, make_labels, padding_helper
 
 
 def prepare_coin_data(
@@ -25,7 +25,7 @@ def prepare_coin_data(
         )
         raise ValueError(f"num_majority_templates must be at least 3 for CoIN training, but got {num_majority_templates}.")
 
-    # 1. Step; Filter all non-majority templates
+    # 1. Step: Filter all non-majority templates
     filtered_dataset = apply_template_mode(
         tokenized_dataset,
         num_majority_templates=num_majority_templates,
@@ -50,22 +50,15 @@ def prepare_coin_data(
     # 3. Step: Group samples by their answer tokens so we can later pair samples with different answers.
     dataset_with_labels = dataset_with_labels.shuffle(seed=seed)
     # It only makes sense to use many workers if we have a lot of samples
-    batch_preprocessing_workers = min(
-        preprocessing_workers,
-        max(1, len(tokenized_dataset) // batch_size // 50),
-    )
     dataset = dataset_with_labels.map(
         coin_batching_function(batch_size, finetune_pad_token_id, label_pad_token_id),
         batched=True,
-        num_proc=batch_preprocessing_workers,
+        num_proc=preprocessing_workers,
         desc="Creating batches for CoIN dataset",
         load_from_cache_file=False,
         batch_size=1_000,
         remove_columns=dataset_with_labels.column_names,
     )
-
-    dataset.save_to_disk(coin_dataset_path, num_proc=batch_preprocessing_workers)
-    log_done(coin_dataset_path)
     return dataset
 
 

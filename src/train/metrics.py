@@ -27,7 +27,7 @@ class Metrics:
         log_peak_memory_stats: bool,
         generator_args: dict,
         checkpointer: Checkpointer,
-        template_idx: int | None,
+        is_single_training: bool,
     ):
         self._device = device
         self._dtype = dtype
@@ -78,7 +78,7 @@ class Metrics:
         self._samples_in_sample_table = 2
 
         self._should_calculate_val_metrics = False
-        self._is_single_training = template_idx is not None
+        self._is_single_training = is_single_training
 
     def setup(self, num_classes: int, tokenizer: BaseTokenizer, metric_logger):
         self._num_classes = num_classes
@@ -161,7 +161,7 @@ class Metrics:
 
     # VALIDATION METRICS
 
-    def setup_validation_metrics(self, val_mode: str):
+    def setup_validation_metrics(self, val_mode: str, test_on_val_data: bool) -> None:
         for m in (self._acc, self._bleu, self._squad, self._rouge, self._ppl):
             m.reset()
         self._generator.setup_model(self._checkpointer.current_checkpoint_dir)
@@ -170,6 +170,7 @@ class Metrics:
         self._running_metrics_per_template = {}
         self._should_calculate_val_metrics = True
         self._val_mode = val_mode
+        self._test_on_val_data = test_on_val_data
         self._acc_per_template = {}
         self._rougeL_per_template = {}
         self._sample_table_data = {}
@@ -241,7 +242,7 @@ class Metrics:
             )
         self._rougeL_per_template[dataset_template].update(preds=pred_text, target=label_text)
 
-        if batch_idx == 0 and self._is_rank_zero and self._val_mode != "overlapping_val":
+        if batch_idx == 0 and self._is_rank_zero:
             pred_texts = pred_text[: self._samples_in_sample_table]
             label_texts = label_text[: self._samples_in_sample_table]
             prompt_texts = [self._tokenizer.decode(prompt.tolist()) for prompt in prompts[: self._samples_in_sample_table]]
@@ -279,9 +280,7 @@ class Metrics:
             _add_to_metric("num_tokens", num_tokens)
 
         # Fill and log the sample table
-        if (
-            self._is_rank_zero and wandb.run is not None and batch_idx == 0 and self._val_mode != "overlapping_val"
-        ):  # TODO: How does this work with overlapping_val??
+        if self._is_rank_zero and wandb.run is not None and batch_idx == 0:
             for i in range(self._samples_in_sample_table):
                 for rows in self._sample_table_data.values():
                     self._sample_table.add_data(*rows[i])
@@ -355,7 +354,7 @@ class Metrics:
                 step=global_step,
             )
             self._user_logger.info(log_dict)
-            self._checkpointer.save_checkpoint_metrics(log_dict, merged_prediction_data, self._val_mode)
+            self._checkpointer.save_checkpoint_metrics(log_dict, merged_prediction_data, self._val_mode, self._test_on_val_data)
 
         self._should_calculate_val_metrics = False
         self._running_metrics = {}
@@ -532,7 +531,7 @@ def normalize_per_template_metrics(
 
     Args:
         running_single_batch_metrics: dict[str, dict[str, torch.Tensor]]: Running metrics per template.
-        val_mode: str: The validation mode (e.g. "val", "overlapping_val", "test") to use in the metric names.
+        val_mode: str: The validation mode (e.g. "val", "test") to use in the metric names.
     Returns:
         normalized_single_batch_metrics: dict[str, torch.Tensor]: Normalized metrics per template.
         metrics_per_dataset: dict[str, torch.Tensor]: Average normalized metrics per dataset.

@@ -15,7 +15,7 @@ from src.train.models import merge_model_config
 class CoinTrainer(FullFinetuneRecipeDistributed):
     def __init__(self, cfg):
         super().__init__(cfg)
-        self._coin_mode = True
+        self._batch_mode = "coin"
         self.temperature = 0.05
         self.contrastive_loss_ratio = 1000.0
         self._grad_scaler = training.scale_grads_
@@ -175,8 +175,6 @@ class CoinTrainer(FullFinetuneRecipeDistributed):
                             self._adapter_config,
                         )
                         self.validate("val")
-                        if self._overlapping_val:
-                            self.validate("overlapping_val")
 
                     running_loss = 0
                     running_num_tokens = 0

@@ -129,6 +129,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._data_location = os.path.join(cfg.project_dir, "data")
         self._dataset_name = cfg.dataset_name
 
+        # Baselines
+        self._batch_mode = cfg.batch_mode
+
         # ==================== LOGGING CONFIGURATION ====================
         self._log_peak_memory_stats = cfg.get("log_peak_memory_stats", False)
         self._logger = utils.get_logger(cfg.log_level)
@@ -204,7 +207,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._run_test = cfg.get("run_test", False)
         self._run_test_after_training = cfg.get("run_test_after_training", False)
         self.test_on_val_data = cfg.test_on_val_data
-        self._overlapping_val = cfg.overlapping_val
 
         generator_args = {
             "do_sample": cfg.generation.get("do_sample", False),
@@ -215,15 +217,15 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             "seed": self.seed,
         }
         self._metrics = Metrics(
-            self._device,
-            self._dtype,
-            self._is_rank_zero,
-            self.world_size,
-            self._logger,
-            self._log_peak_memory_stats,
-            generator_args,
-            self._checkpointer,
-            cfg.template_idx,
+            device=self._device,
+            dtype=self._dtype,
+            is_rank_zero=self._is_rank_zero,
+            world_size=self.world_size,
+            user_logger=self._logger,
+            log_peak_memory_stats=self._log_peak_memory_stats,
+            generator_args=generator_args,
+            checkpointer=self._checkpointer,
+            is_single_training=self._batch_mode == "single" or self._batch_mode.startswith("template_idx_"),
         )
 
         # ==================== Gradients ========================
@@ -242,9 +244,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             cfg.get("clip_grad_norm", None),
         )
 
-        # Baselines
-        self._coin_mode = False
-
     @property
     def _model_module(self) -> nn.Module:
         """Return the underlying model, regardless of whether DDP wrapping is active."""
@@ -259,6 +258,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         if self._is_rank_zero:
             self._metric_logger = config.instantiate(self._metric_logger)
             # log config with parameter override
+            cfg.effective_batch_mode = self._batch_mode
             self._metric_logger.log_config(cfg)
 
         checkpoint_dict = self._checkpointer.load_checkpoint()
@@ -323,27 +323,31 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         batch_sizes = {
             "train": self._train_batch_size,
             "validation": cfg.val_batch_size,
-            "overlapping_val": cfg.val_batch_size,
             "test": cfg.test_batch_size,
+        }
+        limits = {
+            "train": cfg.limit_samples_per_dataset_split[0],
+            "validation": cfg.limit_samples_per_dataset_split[1],
+            "test": cfg.limit_samples_per_dataset_split[2],
         }
 
         dataloaders = get_dataloaders(
-            self._data_location,
-            self._dataset_name,
-            tokenizer.name,
-            cfg.run_test,
-            batch_sizes,
-            self.test_on_val_data,
-            self.world_size,
-            self.rank,
-            cfg.template_idx,
-            self._overlapping_val,
-            self._coin_mode,
+            data_location=self._data_location,
+            dataset_name=self._dataset_name,
+            tokenizer_name=tokenizer.name,
+            run_test=cfg.run_test,
+            batch_sizes=batch_sizes,
+            test_on_val_data=self.test_on_val_data,
+            world_size=self.world_size,
+            rank=self.rank,
+            filter_templates=cfg.filter_templates,
+            template_mode=cfg.template_mode,
+            batch_mode=cfg.batch_mode,
+            limits=limits,
         )
-        self._dataloader, self._val_dataloader, self._overlapping_val_dataloader, self._test_dataloader = (
+        self._dataloader, self._val_dataloader, self._test_dataloader = (
             dataloaders["train"],
             dataloaders["validation"],
-            dataloaders["overlapping_val"],
             dataloaders["test"],
         )
 
@@ -656,29 +660,29 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._gradients.aggregate_gradients(is_train)
         self._metrics.log_batch_metrics(self.global_step, batch_idx)
 
-    def validate(self, val_mode: str, test_on_val_data: bool = True) -> dict[str, float]:
+    def validate(self, val_mode: str, test_on_val_data: bool = True, full_dataset: bool = False) -> dict[str, float]:
         """
         Run validation loop and return average validation loss.
 
         The validation loop includes teacher forcing loss and gradient computation; and generation.
         """
         self._model.eval()
-        self._metrics.setup_validation_metrics(val_mode)
+        self._metrics.setup_validation_metrics(val_mode, test_on_val_data)
 
         if val_mode == "test" and not test_on_val_data:
             dataloader = self._test_dataloader
-        elif val_mode == "overlapping_val":
-            dataloader = self._overlapping_val_dataloader
         else:
             dataloader = self._val_dataloader
+
+        eval_batches = self._eval_batches if self._eval_batches > 0 and not full_dataset else len(dataloader)
 
         for batch_idx, template_grouped_batches in tqdm(
             enumerate(dataloader),
             disable=not self._is_rank_zero,
             desc=f"Running validation with {val_mode}",
-            total=self._eval_batches if self._eval_batches > 0 else len(dataloader),
+            total=eval_batches,
         ):
-            if batch_idx >= self._eval_batches and self._eval_batches > 0:
+            if batch_idx >= eval_batches:
                 break
 
             self._step(template_grouped_batches, batch_idx, is_train=False)
@@ -706,8 +710,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # Validate before training starts
         if self._run_val_every_n_steps is not None:
             self.validate("val")
-            if self._overlapping_val:
-                self.validate("overlapping_val")
 
         self._metrics.setup_training_metrics()
 
@@ -754,8 +756,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                             self._adapter_config,
                         )
                         self.validate("val")
-                        if self._overlapping_val:
-                            self.validate("overlapping_val")
 
                 if ((idx + 1) // self._gradient_accumulation_steps) == self.max_steps_per_epoch:
                     break
@@ -773,8 +773,17 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         if self._run_test_after_training:
             checkpoint_dict = self._checkpointer.prepare_for_post_training_test()
-            self._model_module.load_state_dict(checkpoint_dict[training.MODEL_KEY])
-            self.validate("test", test_on_val_data=self.test_on_val_data)
+            if self._use_lora:
+                training.load_from_full_model_state_dict(
+                    self._model_module,
+                    checkpoint_dict[training.MODEL_KEY],
+                    self._device,
+                    cpu_offload=False,
+                )
+            else:
+                self._model_module.load_state_dict(checkpoint_dict[training.MODEL_KEY])
+            self.validate("test", test_on_val_data=False, full_dataset=True)
+            self.validate("test", test_on_val_data=True, full_dataset=True)
 
     def cleanup(self) -> None:
         if self._is_rank_zero:
