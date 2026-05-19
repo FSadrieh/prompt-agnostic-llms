@@ -36,7 +36,7 @@ from tqdm import tqdm
 from src.data.load_data import get_dataloaders
 from src.data.tokenizer import BaseTokenizer, get_tokenizer
 from src.train.checkpointer import Checkpointer
-from src.train.gradients import FakeGradients, Gradients
+from src.train.gradients import Gradients
 from src.train.metrics import Metrics
 from src.train.models import merge_model_config
 from src.utils import wait_for_debugger
@@ -229,8 +229,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         )
 
         # ==================== Gradients ========================
-        # To speed up testing we do not look at the gradients for now
-        gradient_cls = Gradients if not cfg.run_test else FakeGradients
+        gradient_cls = Gradients
 
         self._gradients = gradient_cls(
             self._metrics,

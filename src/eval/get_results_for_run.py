@@ -48,11 +48,24 @@ def _calculate_scores(payload: dict[str, Any], run_name: str) -> tuple[dict[str,
     return payload, pd.DataFrame(records)
 
 
-def _dataset_stats(template_means: pd.DataFrame, example_scores: pd.DataFrame, metric: str) -> dict:
+def _dataset_stats(template_means: pd.DataFrame, example_scores: pd.DataFrame, metric: str, threshold: float = 1.0) -> dict:
     vals = template_means[metric]
     worst_name, best_name = vals.idxmin(), vals.idxmax()
     worst_case = example_scores.groupby("example_id")[metric].min().mean()
     best_case = example_scores.groupby("example_id")[metric].max().mean()
+
+    per_example_var = example_scores.groupby("example_id")[metric].var(ddof=0)
+
+    correct = example_scores[metric] >= threshold
+    grp_correct = correct.groupby(example_scores["example_id"])
+    per_example_any = grp_correct.any()
+    per_example_all = grp_correct.all()
+    per_example_frac = grp_correct.mean()
+
+    local_variance = per_example_var.mean()
+    contested = (per_example_frac > 0) & (per_example_frac < 1)
+    conditional_local_variance = per_example_var[contested].mean() if contested.any() else None
+
     return {
         "avg": round(vals.mean(), 6),
         "std": round(vals.std(ddof=0), 6),
@@ -60,10 +73,17 @@ def _dataset_stats(template_means: pd.DataFrame, example_scores: pd.DataFrame, m
         "best_template": {"name": best_name, "score": round(vals[best_name], 6)},
         "expected_worst_case": round(worst_case, 6),
         "expected_best_case": round(best_case, 6),
+        "local_variance": round(float(local_variance), 6),
+        "conditional_local_variance": round(float(conditional_local_variance), 6)
+        if conditional_local_variance is not None
+        else None,
+        "solvability": round(float(per_example_any.mean()), 6),
+        "robustness_rate": round(float((per_example_all | ~per_example_any).mean()), 6),
+        "conditional_robustness": round(float(per_example_all[per_example_any].mean()), 6) if per_example_any.any() else None,
     }
 
 
-def _compute_summary(df: pd.DataFrame) -> dict:
+def _compute_summary(df: pd.DataFrame, rouge_threshold: float = 0.5) -> dict:
     template_means = df.groupby(["dataset", "template"])[["em", "rougeL"]].mean()
 
     # Dataset level
@@ -71,7 +91,10 @@ def _compute_summary(df: pd.DataFrame) -> dict:
     for dataset in df["dataset"].unique():
         ds_template_means = template_means.loc[dataset]
         ds_examples = df[df["dataset"] == dataset]
-        per_dataset[dataset] = {metric: _dataset_stats(ds_template_means, ds_examples, metric) for metric in ["em", "rougeL"]}
+        per_dataset[dataset] = {
+            "em": _dataset_stats(ds_template_means, ds_examples, "em", threshold=1.0),
+            "rougeL": _dataset_stats(ds_template_means, ds_examples, "rougeL", threshold=rouge_threshold),
+        }
 
     # Template level: (dataset, template) -> avg per metric
     per_template: dict[str, Any] = {}
@@ -89,8 +112,12 @@ def _compute_summary(df: pd.DataFrame) -> dict:
             agg_scores = []
             for dataset_score in per_dataset.values():
                 score = dataset_score[metric][aggregation]
-                agg_scores.append(score["score"]) if isinstance(score, dict) else agg_scores.append(score)
-            overall[metric][aggregation] = round(sum(agg_scores) / len(agg_scores), 6)
+                if isinstance(score, dict):
+                    agg_scores.append(score["score"])
+                elif score is not None:
+                    agg_scores.append(score)
+            if agg_scores:
+                overall[metric][aggregation] = round(sum(agg_scores) / len(agg_scores), 6)
 
     return {"overall": overall, "per_dataset": per_dataset, "per_template": per_template}
 
@@ -120,7 +147,9 @@ def get_generation_results(run_name: str, model_name: str, split: str) -> tuple[
         return json.load(f), file
 
 
-def build_results(run_name: str, model_name: str | None, split: str, overwrite: bool = False) -> tuple[pd.DataFrame, dict]:
+def build_results(
+    run_name: str, model_name: str | None, split: str, overwrite: bool = False, rouge_threshold: float = 0.5
+) -> tuple[pd.DataFrame, dict]:
     out_dir = Path(DEFAULT_RESULTS_ROOT) / run_name / split
     parquet_path = out_dir / "scores.parquet"
     summary_path = out_dir / "summary.json"
@@ -142,7 +171,7 @@ def build_results(run_name: str, model_name: str | None, split: str, overwrite: 
     out_dir.mkdir(parents=True, exist_ok=True)
     df.to_parquet(parquet_path, index=False)
 
-    summary = _compute_summary(df)
+    summary = _compute_summary(df, rouge_threshold=rouge_threshold)
     with open(summary_path, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=4)
 
@@ -163,12 +192,18 @@ def parse_args() -> argparse.Namespace:
         default="test",
         choices=["test", "val"],
     )
+    parser.add_argument(
+        "--rouge-threshold",
+        type=float,
+        default=0.5,
+        help="Threshold for binarizing ROUGE-L scores in local metrics (default: 0.5)",
+    )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
-    build_results(args.run_name, args.model, args.split, overwrite=args.overwrite)
+    build_results(args.run_name, args.model, args.split, overwrite=args.overwrite, rouge_threshold=args.rouge_threshold)
 
 
 if __name__ == "__main__":

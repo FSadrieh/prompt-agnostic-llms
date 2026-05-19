@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 
 import torch
@@ -44,13 +45,12 @@ class Gradients:
         self._trim_mode = trim_mode
         self._aggregate = self.set_gradient_aggregation(gradient_aggregation_type, shard_size)
 
-        self._log_grad_func = self._metrics.get_log_gradient_metrics_func()
-
         self._clip_grad_norm = clip_grad_norm
         self._grad_scaler = training.scale_grads_
 
     def setup(self, model: nn.Module, compile_scale_grads: bool, compile_backend: str):
         self._gradient_split, self._total_params = self._define_gradient_split(model)
+        self._module_split = self._define_module_split(model)
         if compile_scale_grads:
             self._grad_scaler = torch.compile(self._grad_scaler, backend=compile_backend)
 
@@ -105,6 +105,23 @@ class Gradients:
             param_count += size
         gradient_split.append((start_param_count, total_params))
         return gradient_split, total_params
+
+    def _define_module_split(self, model: nn.Module) -> dict[str, list[tuple[int, int]]]:
+        """Map module keys (e.g. 'layer_00/attn') to lists of (global_start, global_end) parameter ranges.
+
+        Parameters within a layer are grouped by type: 'attn', 'mlp', or 'other'.
+        Ranges may be non-contiguous if norm layers are interleaved with attention/mlp parameters.
+        """
+        module_ranges: dict[str, list[tuple[int, int]]] = {}
+        param_count = 0
+        for name, p in model.named_parameters():
+            if not p.requires_grad:
+                continue
+            m = re.match(r"layers\.(\d+)\.(?:_checkpoint_wrapped_module\.)?(attn|mlp)\.", name)
+            key = f"layer_{int(m.group(1)):02d}/{m.group(2)}" if m else "other"
+            module_ranges.setdefault(key, []).append((param_count, param_count + p.numel()))
+            param_count += p.numel()
+        return module_ranges
 
     def set_gradients(self, model: nn.Module, num_tokens: int) -> float | None:
         with torch.no_grad():
@@ -165,7 +182,13 @@ class Gradients:
                 self._local_grads += aggregated_grads
             del aggregated_grads
 
-        self._log_grad_func(grads_per_template, agg_metrics)
+            self._metrics.log_gradient_aggregation_metrics(agg_metrics)
+        else:
+            self._metrics.log_gradient_metrics(
+                grads_per_template,
+                module_split=self._module_split,
+                rank_shard=self._gradient_split[self._rank],
+            )
 
     def set_gradient_aggregation(
         self,
