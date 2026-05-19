@@ -308,7 +308,10 @@ class Metrics:
         }
         for key, value in metrics.items():
             if key not in ["num_tokens"]:
-                log_dict[f"{self._val_mode}/{key}"] = value.item()
+                if key.startswith("grad/"):
+                    log_dict[f"grad/{self._val_mode}/{key[len('grad/') :]}"] = value.item()
+                else:
+                    log_dict[f"{self._val_mode}/{key}"] = value.item()
 
         # Normalize and log template metrics
         normalized_metrics_per_template, metrics_per_dataset = normalize_per_template_metrics(
@@ -541,19 +544,21 @@ class Metrics:
             norms_mean = norms.mean().item()
             sign_conflict = (conflicted_count / max(module_size, 1)).item()
 
-            safe_key = module_key.replace("/", "_")
-            self._gradient_metrics[f"grad/{safe_key}/norms_mean"] = norms_mean
-            self._gradient_metrics[f"grad/{safe_key}/sign_conflict_pct"] = sign_conflict
+            parts = module_key.split("/")
+            type_name = parts[1] if len(parts) > 1 else "other"
+            layer_name = parts[0]  # e.g. "layer_00" or "other"
+
+            self._gradient_metrics[f"grad/norms_mean/{type_name}/{layer_name}"] = norms_mean
+            self._gradient_metrics[f"grad/sign_conflict_pct/{type_name}/{layer_name}"] = sign_conflict
 
             if T > 1:
                 norm_outer = (norms.unsqueeze(1) * norms.unsqueeze(0)).clamp_min(1e-8)
                 cos_sim_matrix = partial_raw_gram / norm_outer
                 pairwise_cos_sim = cos_sim_matrix[triu_idx[0], triu_idx[1]].mean().item()
-                self._gradient_metrics[f"grad/{safe_key}/pairwise_cos_sim_mean"] = pairwise_cos_sim
+                self._gradient_metrics[f"grad/pairwise_cos_sim_mean/{type_name}/{layer_name}"] = pairwise_cos_sim
             else:
                 pairwise_cos_sim = float("nan")
 
-            type_name = module_key.split("/")[1] if "/" in module_key else "other"
             per_type.setdefault(type_name, {"pairwise_cos_sim": [], "sign_conflict": [], "norms": []})
             per_type[type_name]["pairwise_cos_sim"].append(pairwise_cos_sim)
             per_type[type_name]["sign_conflict"].append(sign_conflict)
@@ -562,15 +567,11 @@ class Metrics:
         for type_name, type_metrics in per_type.items():
             valid_cos_sims = [v for v in type_metrics["pairwise_cos_sim"] if not (v != v)]  # filter nan
             if valid_cos_sims:
-                self._gradient_metrics[f"grad/type_{type_name}/pairwise_cos_sim_mean"] = sum(valid_cos_sims) / len(
-                    valid_cos_sims
-                )
-            self._gradient_metrics[f"grad/type_{type_name}/sign_conflict_pct"] = sum(type_metrics["sign_conflict"]) / len(
+                self._gradient_metrics[f"grad/pairwise_cos_sim_mean/{type_name}"] = sum(valid_cos_sims) / len(valid_cos_sims)
+            self._gradient_metrics[f"grad/sign_conflict_pct/{type_name}"] = sum(type_metrics["sign_conflict"]) / len(
                 type_metrics["sign_conflict"]
             )
-            self._gradient_metrics[f"grad/type_{type_name}/norms_mean"] = sum(type_metrics["norms"]) / len(
-                type_metrics["norms"]
-            )
+            self._gradient_metrics[f"grad/norms_mean/{type_name}"] = sum(type_metrics["norms"]) / len(type_metrics["norms"])
 
     # HELPERS
     def _initialize_acc(self):

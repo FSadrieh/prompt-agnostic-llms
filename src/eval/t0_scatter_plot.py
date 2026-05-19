@@ -276,7 +276,7 @@ def _add_row_header(fig: plt.Figure, axes_in_row: list[plt.Axes], label: str) ->
     )
 
 
-def _add_legend(fig: plt.Figure, run_names: list[str], colours: dict[str, str]) -> None:
+def _add_legend(fig: plt.Figure, run_names: list[str], colours: dict[str, str], metric: str = "", split: str = "") -> None:
     handles = [
         plt.Line2D([0], [0], marker="o", color="w", markerfacecolor=colours[r], markersize=9, label=r) for r in run_names
     ]
@@ -288,6 +288,22 @@ def _add_legend(fig: plt.Figure, run_names: list[str], colours: dict[str, str]) 
         frameon=False,
         bbox_to_anchor=(0.5, -0.04),
     )
+    if metric or split:
+        parts = []
+        if metric:
+            parts.append(f"metric={metric}")
+        if split:
+            parts.append(f"split={split}")
+        fig.text(
+            0.98,
+            -0.04,
+            "  |  ".join(parts),
+            ha="right",
+            va="center",
+            fontsize=8,
+            color="#555555",
+            transform=fig.transFigure,
+        )
 
 
 # ── Public entry point ─────────────────────────────────────────────────────────
@@ -369,7 +385,7 @@ def _plot_test_scatter(
     for c in range(col, n_cols):
         axes[1, c].set_visible(False)
 
-    _add_legend(fig, run_names, colours)
+    _add_legend(fig, run_names, colours, metric=metric, split="test")
     fig.canvas.draw()
 
     if nli_datasets:
@@ -431,7 +447,7 @@ def _plot_val_scatter(
             axes[row, col].set_visible(False)
         row_visible_axes.append((cat_name, group))
 
-    _add_legend(fig, run_names, colours)
+    _add_legend(fig, run_names, colours, metric=metric, split="val")
     fig.canvas.draw()
 
     for cat_name, group in row_visible_axes:

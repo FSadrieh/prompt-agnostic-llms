@@ -116,8 +116,22 @@ def bootstrap_macro_diff(
 def _build_markdown_table_overall(
     summary_df: pd.DataFrame, metric: str, best_groups: dict[str, set[str]], output_path: Path
 ) -> None:
-    headers = ["Run", "avg", "template std", "best template", "worst template"]
+    headers = [
+        "Run",
+        "avg",
+        "template std",
+        "best template",
+        "worst template",
+        "solvability",
+        "robustness rate",
+        "cond. robustness",
+        "local var",
+        "cond. local var",
+    ]
     sorted_runs = summary_df[f"{metric}_avg"].sort_values(ascending=False).index.tolist()
+
+    def _fmt(v) -> str:
+        return f"{v:.4f}" if v is not None and not (isinstance(v, float) and v != v) else "N/A"
 
     data_rows = []
     for run_name in sorted_runs:
@@ -131,7 +145,20 @@ def _build_markdown_table_overall(
         best_cell = f"**{best:.4f}**" if run_name in best_groups["best_template"] else f"{best:.4f}"
         worst_cell = f"**{worst:.4f}**" if run_name in best_groups["worst_template"] else f"{worst:.4f}"
 
-        data_rows.append([run_name, avg_cell, std_cell, best_cell, worst_cell])
+        data_rows.append(
+            [
+                run_name,
+                avg_cell,
+                std_cell,
+                best_cell,
+                worst_cell,
+                _fmt(summary_df.loc[run_name, f"{metric}_solvability"]),
+                _fmt(summary_df.loc[run_name, f"{metric}_robustness_rate"]),
+                _fmt(summary_df.loc[run_name, f"{metric}_conditional_robustness"]),
+                _fmt(summary_df.loc[run_name, f"{metric}_local_variance"]),
+                _fmt(summary_df.loc[run_name, f"{metric}_conditional_local_variance"]),
+            ]
+        )
 
     return _save_markdown_table(metric, headers, data_rows, output_path)
 
@@ -183,7 +210,20 @@ def build_table(
 
     base_output_path = comparison_dir / f"{'__'.join(run_names)}.md"
 
-    stats = ["avg", "std", "worst_template", "best_template"]
+    stats = [
+        "avg",
+        "std",
+        "worst_template",
+        "best_template",
+        "solvability",
+        "robustness_rate",
+        "conditional_robustness",
+        "local_variance",
+        "conditional_local_variance",
+    ]
+    no_ci_stats = {
+        "std", "solvability", "robustness_rate", "conditional_robustness", "local_variance", "conditional_local_variance"
+    }  # fmt: skip
     if per_dataset:
         avg_output_path = base_output_path.with_name(base_output_path.stem + "_per_dataset_avg" + base_output_path.suffix)
         _check(avg_output_path, overwrite)
@@ -222,7 +262,7 @@ def build_table(
         row = {"run": run_name}
         s = summary["overall"][metric]
         for stat in stats:
-            row[f"{metric}_{stat}"] = s[stat]
+            row[f"{metric}_{stat}"] = s.get(stat)
         rows.append(row)
 
     summary_df = pd.DataFrame(rows).set_index("run")
@@ -230,8 +270,8 @@ def build_table(
 
     best_groups: dict[str, set[str]] = {}
     for stat in stats:
-        if stat in ["std"]:
-            continue  # for now, only bootstrap on avg and best/worst template scores
+        if stat in no_ci_stats:
+            continue
         best_groups[stat] = get_bootstrap_results(stat, metric, summary_df, merged_scores)
 
     _build_markdown_table_overall(summary_df, metric, best_groups, base_output_path)
