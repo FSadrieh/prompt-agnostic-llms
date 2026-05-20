@@ -141,7 +141,7 @@ def tokenize_dataset(
                 individual_dataset_paths["properties"],
                 {
                     "tokenized": {
-                        "time": time.time.strftime("%Y-%m-%d %H:%M:%S"),
+                        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
                         "num_samples": len(dataset),
                     }
                 },

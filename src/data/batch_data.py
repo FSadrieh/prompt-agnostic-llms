@@ -6,17 +6,13 @@ from datasets import Dataset
 from print_on_steroids import logger
 
 from src.data.coin import prepare_coin_data
-from src.data.dataset_definition import TEST_REMOVED_TEMPLATES, VAL_REMOVED_TEMPLATES
 from src.data.tokenizer import BaseTokenizer
 from src.data.utils import (
-    apply_template_mode,
-    filter_tokenized_templates,
     get_template_name_from_template_id,
     log_done,
     log_error,
     make_labels,
     padding_helper,
-    read_properties,
     write_properties,
 )
 
@@ -33,23 +29,16 @@ class Batcher:
 
     def batch_data(
         self,
-        tokenized_dataset: Dataset,
+        prepared_dataset: Dataset,
         individual_dataset_paths: dict,
         split: str,
         data_args: dict,
-        hf_dataset_id: str,
-        subset: str | None,
+        num_majority_templates: int,
     ) -> Dataset:
-        # It only makes sense to use many workers if we have a lot of samples
-        batch_preprocessing_workers = min(
-            self.preprocessing_workers,
-            max(1, len(tokenized_dataset) // data_args["batch_size"] // 50),
-        )
-
-        # Prepare batches
-        prepared_dataset, num_majority_templates = self.prepare_dataset(
-            tokenized_dataset, data_args, individual_dataset_paths, hf_dataset_id, subset, split, batch_preprocessing_workers
-        )
+        # Always run in the main process — avoids subprocess crashes when batch_data is
+        # called in a loop (batch_mode="all" iterates 6 modes per dataset × 48 datasets).
+        # Batching is fast enough that parallelism here gives negligible benefit.
+        batch_preprocessing_workers = None
 
         if data_args["batch_mode"] == "coin":
             batched_dataset = prepare_coin_data(
@@ -111,41 +100,6 @@ class Batcher:
             f" Saved to {individual_dataset_paths['batched']}."
         )
         return batched_dataset
-
-    def prepare_dataset(
-        self,
-        dataset: Dataset,
-        data_args: dict,
-        individual_dataset_paths: dict,
-        hf_dataset_id: str,
-        subset: str | None,
-        split: str,
-        preprocessing_workers: int,
-    ) -> tuple[Dataset, int]:
-        properties = read_properties(individual_dataset_paths["properties"])
-        num_majority_templates = int(properties["raw"]["num_majority_templates"])
-        num_templates = int(properties["raw"]["num_templates"])
-        if num_templates - num_majority_templates < 1 and data_args["template_mode"] == "other":
-            raise ValueError(
-                f"The dataset ({hf_dataset_id};{subset}) has only {num_templates - num_majority_templates} "
-                "other templates. You cannot use template_mode 'other' for this dataset."
-            )
-        # Filter annotated bad/off-task templates by UUID.
-        # Single mode is already filtered at tokenized level (before unpack); only apply here for batched mode.
-        if data_args["filter_templates"]:
-            removed_uuids = (
-                TEST_REMOVED_TEMPLATES.get((hf_dataset_id, subset), set())
-                if split == "test"
-                else VAL_REMOVED_TEMPLATES.get((hf_dataset_id, subset), set())
-            )
-            dataset = filter_tokenized_templates(dataset, removed_uuids, preprocessing_workers)
-        # Filter the dataset based on the template_mode
-        if data_args["template_mode"] != "all":
-            dataset = apply_template_mode(dataset, num_majority_templates, data_args["template_mode"], preprocessing_workers)
-        # As we do not want empty batches we cap the dataset at a number of templates divisible by the batch size
-        capped_len = (len(dataset) // data_args["batch_size"]) * data_args["batch_size"]
-        dataset = dataset.select(range(capped_len))
-        return dataset, num_majority_templates
 
     def batch_single_data(
         self,
