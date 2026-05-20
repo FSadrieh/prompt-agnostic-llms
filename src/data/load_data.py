@@ -97,14 +97,15 @@ def _get_collator(world_size: int, rank: int, batch_mode: str):
     ) -> dict[str, torch.Tensor | list[str]]:
         """Helper function to collate a batch of examples into tensors.
         To support DDP we split the batch into sub-batches based on the rank of the GPU."""
-        templates: list[str] = batch.pop("templates")
-        batch_size_per_gpu = len(templates) // world_size
+        templates = batch.pop("templates", None)
+        batch_size_per_gpu = len(batch["labels"]) // world_size
         batch_start = rank * batch_size_per_gpu
-        batch_end = min((rank + 1) * batch_size_per_gpu, len(templates))
+        batch_end = min((rank + 1) * batch_size_per_gpu, len(batch["labels"]))
         collated_batch: dict[str, torch.Tensor | list[str]] = {
             k: torch.tensor(v[batch_start:batch_end]) for k, v in batch.items()
         }
-        collated_batch["templates"] = templates[batch_start:batch_end]
+        if templates is not None:
+            collated_batch["templates"] = templates[batch_start:batch_end]
         return collated_batch
 
     if batch_mode == "batched":
@@ -118,7 +119,7 @@ def _get_collator(world_size: int, rank: int, batch_mode: str):
                 collated_batch.append(_collate_single_template_batch(example))
             return collated_batch
 
-    elif batch_mode in ["single", "single_batched"]:
+    elif "single" in batch_mode or batch_mode == "coin":
 
         def collate(
             examples: list[dict[str, dict[str, list[list[int | str]]]]],
@@ -136,18 +137,6 @@ def _get_collator(world_size: int, rank: int, batch_mode: str):
             # To ensure template_idx is within dataset bounds. we take the last template if the index is too high.
             idx = max(min(template_idx, len(examples[0]["batches"]) - 1), 0)
             return [_collate_single_template_batch(examples[0]["batches"][idx])]
-
-    elif batch_mode == "coin":
-
-        def collate(
-            examples: list[dict[str, dict[str, list[list[int]]]]],
-        ) -> dict[str, torch.Tensor]:
-            """Collate function for CoIN batches data mode. Returns a single batch containing all samples."""
-            batch = examples[0]["batches"]
-            batch_size_per_gpu = len(batch["labels"]) // world_size
-            batch_start = rank * batch_size_per_gpu
-            batch_end = min((rank + 1) * batch_size_per_gpu, len(batch["labels"]))
-            return {k: torch.tensor(v[batch_start:batch_end]) for k, v in batch.items()}
 
     else:
         raise ValueError(

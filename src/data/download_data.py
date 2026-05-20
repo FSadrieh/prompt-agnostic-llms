@@ -20,6 +20,7 @@ def get_dataset(
     overwrite: bool,
     seed: int,
     data_args: dict,
+    save_intermediate: bool,
 ) -> tuple[Dataset | None, list[tuple[str, TemplateCollection]] | None, int | None, bool, bool]:
     """
     Try to load a dataset first from batched then tokenized cache, then from raw dataset cache,
@@ -46,13 +47,19 @@ def get_dataset(
     if batched_dataset is not None:
         return batched_dataset, None, None, True, True
 
-    if data_args["batch_mode"] != "trl":
-        tokenized_dataset = load(individual_dataset_paths["tokenized"], hf_dataset_id, hf_split, overwrite)
-        if tokenized_dataset is not None:
-            return tokenized_dataset, None, None, False, True
+    tokenized_dataset = load(individual_dataset_paths["tokenized"], hf_dataset_id, hf_split, overwrite)
+    if tokenized_dataset is not None:
+        return tokenized_dataset, None, None, False, True
 
     return load_raw_dataset(
-        individual_dataset_paths["raw"], hf_dataset_id, subset, hf_split, is_old_dataset, seed, data_args["limit"]
+        individual_dataset_paths["raw"],
+        hf_dataset_id,
+        subset,
+        hf_split,
+        is_old_dataset,
+        seed,
+        data_args["limit"],
+        save_intermediate,
     )
 
 
@@ -73,6 +80,7 @@ def load_raw_dataset(
     is_old_dataset: bool,
     seed: int,
     limit: int | None,
+    save_intermediate: bool,
 ) -> tuple[Dataset | None, list[tuple[str, TemplateCollection]] | None, int | None, bool, bool]:
     # Step 1:  Try to load raw dataset and templates from the centralized cache
     templates_path = os.path.join(raw_dataset_path, "templates.pkl")
@@ -123,19 +131,20 @@ def load_raw_dataset(
         )
 
     # Step 5: Save everything
-    raw_dataset.save_to_disk(raw_dataset_path)
-    log_done(raw_dataset_path)
-    logger.info(f"Saved raw {hf_dataset_id} dataset to centralized cache at {raw_dataset_path}.")
+    if save_intermediate:
+        raw_dataset.save_to_disk(raw_dataset_path)
+        log_done(raw_dataset_path)
+        logger.info(f"Saved raw {hf_dataset_id} dataset to centralized cache at {raw_dataset_path}.")
 
-    with open(templates_path, "wb") as f:
-        pickle.dump(
-            {
-                "templates": templates,
-                "majority_template_count": majority_template_count,
-            },
-            f,
-        )
-    logger.info(f"Saved templates for {hf_dataset_id} to {templates_path}.")
+        with open(templates_path, "wb") as f:
+            pickle.dump(
+                {
+                    "templates": templates,
+                    "majority_template_count": majority_template_count,
+                },
+                f,
+            )
+        logger.info(f"Saved templates for {hf_dataset_id} to {templates_path}.")
 
     return raw_dataset, templates, majority_template_count, False, False
 

@@ -26,7 +26,7 @@
 #   sbatch --job-name=baseline_experiment slurm/sbatch/train.slurm Llama-1B gradient_aggregation_type=single drop_grads_pct=0.5
 
 MODEL_NAME=$1
-# Forward all args after model name as config overwrites.
+# Forward all args after model name as config overrides.
 shift
 EXTRA_ARGS=("$@")
 RUN_NAME=$SLURM_JOB_NAME

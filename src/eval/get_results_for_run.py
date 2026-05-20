@@ -123,25 +123,21 @@ def _compute_summary(df: pd.DataFrame, rouge_threshold: float = 0.5) -> dict:
 
 
 def get_generation_results(run_name: str, model_name: str, split: str) -> tuple[dict[str, Any], Path]:
-    if "trl" in run_name:
-        root_dir = f"{DEFAULT_ARTIFACTS_ROOT}/trl/{run_name}"
-        file = Path(root_dir) / "generation_results.json"
+    root_dir = f"{DEFAULT_ARTIFACTS_ROOT}/{model_name}/{run_name}"
+    if split == "test":
+        matches = glob(str(Path(root_dir) / "*/test_prediction_data.json"))
     else:
-        root_dir = f"{DEFAULT_ARTIFACTS_ROOT}/{model_name}/{run_name}"
-        if split == "test":
-            matches = glob(str(Path(root_dir) / "*/test_prediction_data.json"))
-        else:
-            matches = glob(str(Path(root_dir) / "*/test_on_val_prediction_data.json"))
-        if not matches:
-            raise FileNotFoundError(
-                f"No {split} prediction data found for run '{run_name}' in model '{model_name}' at expected path: {root_dir}"
-            )
-        if len(matches) > 1:
-            raise ValueError(
-                f"Multiple files found for run '{run_name}' in model '{model_name}' at expected path: {root_dir}. "
-                f"Please ensure there is only one matching file. Found files: {matches}"
-            )
-        file = Path(matches[0])
+        matches = glob(str(Path(root_dir) / "*/test_on_val_prediction_data.json"))
+    if not matches:
+        raise FileNotFoundError(
+            f"No {split} prediction data found for run '{run_name}' in model '{model_name}' at expected path: {root_dir}"
+        )
+    if len(matches) > 1:
+        raise ValueError(
+            f"Multiple files found for run '{run_name}' in model '{model_name}' at expected path: {root_dir}. "
+            f"Please ensure there is only one matching file. Found files: {matches}"
+        )
+    file = Path(matches[0])
 
     with open(file, "r", encoding="utf-8") as f:
         return json.load(f), file

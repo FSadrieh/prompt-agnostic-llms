@@ -640,7 +640,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             # We want to achieve a token weighted mean accross templates and batches
             # We divide later by the total number of tokens
             current_loss = loss * current_num_tokens
-            current_loss.backward()
+            # current_loss.backward()
 
             self._metrics.log_single_batch_metrics(
                 self.global_step,
@@ -651,12 +651,12 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 current_loss,
                 current_num_tokens,
             )
-            self._gradients.get_gradients(self._model_module)
+            # self._gradients.get_gradients(self._model_module)
             # We remove the gradients from the model to avoid accumulation across templates
             # We will reapply them later
-            self._optimizer.zero_grad(set_to_none=True)
+            # self._optimizer.zero_grad(set_to_none=True)
 
-        self._gradients.aggregate_gradients(is_train)
+        # self._gradients.aggregate_gradients(is_train)
         self._metrics.log_batch_metrics(self.global_step, batch_idx)
 
     def validate(self, val_mode: str, test_on_val_data: bool = True, full_dataset: bool = False) -> dict[str, float]:
@@ -683,8 +683,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         ):
             if batch_idx >= eval_batches:
                 break
-
-            self._step(template_grouped_batches, batch_idx, is_train=False)
+            with torch.no_grad():  # TODO:
+                self._step(template_grouped_batches, batch_idx, is_train=False)
 
         self._model.train()
         return self._metrics.finalize_validation(self.global_step)

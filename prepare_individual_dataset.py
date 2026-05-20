@@ -8,12 +8,20 @@ from torchtune import config
 from src.data.batch_data import Batcher
 from src.data.download_data import get_dataset
 from src.data.tokenizer import BaseTokenizer, get_tokenizer, tokenize_dataset
-from src.data.trl import prepare_individual_dataset_for_trl
 from src.data.utils import (
     get_individual_dataset_paths,
     write_properties,
 )
 from src.train.models import merge_model_config
+
+BATCH_MODES = [
+    "batched",
+    "coin",
+    "single_one",
+    "single_all_random",
+    "single_one_template_per_batch",
+    "single_all_templates_per_batch",
+]
 
 
 def prepare(
@@ -28,7 +36,8 @@ def prepare(
     preprocessing_workers: int,
     data_args: dict,
     split: str,
-) -> Dataset:
+    save_intermediate: bool,
+) -> Dataset | dict[str, Dataset]:
     individual_dataset_paths = get_individual_dataset_paths(
         data_location=data_location,
         hf_dataset_id=hf_dataset_id,
@@ -47,6 +56,7 @@ def prepare(
         overwrite=overwrite,
         seed=batcher.seed,
         data_args=data_args,
+        save_intermediate=save_intermediate,
     )
     if not dataset:
         raise ValueError(f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}.")
@@ -80,40 +90,36 @@ def prepare(
             overwrite=True,
         )
 
-        # Must be here because we have no tokenized dataset for TRL
-        if data_args["batch_mode"] == "trl":
-            return prepare_individual_dataset_for_trl(
-                raw_dataset,
-                hf_dataset_id,
-                subset,
-                already_tokenized,
-                templates,
-                individual_dataset_paths["batched"],
-                preprocessing_workers,
-            )
-
         tokenized_dataset = tokenize_dataset(
             tokenizer,
             raw_dataset,
             templates,
             hf_dataset_id,
             subset,
-            individual_dataset_paths["tokenized"],
+            individual_dataset_paths,
             preprocessing_workers,
             hf_split=hf_split,
-        )
-        write_properties(
-            individual_dataset_paths["properties"],
-            {
-                "tokenized": {
-                    "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-                    "num_samples": len(tokenized_dataset),
-                }
-            },
+            save_intermediate=save_intermediate,
         )
 
-    batched_dataset = batcher.batch_data(tokenized_dataset, individual_dataset_paths, split, data_args, hf_dataset_id, subset)
-    return batched_dataset
+    if data_args["batch_mode"] == "all":
+        modes = {}
+        for batch_mode in BATCH_MODES:
+            data_args["batch_mode"] = batch_mode
+            individual_dataset_paths = get_individual_dataset_paths(
+                data_location=data_location,
+                hf_dataset_id=hf_dataset_id,
+                subset=subset,
+                split=hf_split,
+                tokenizer_name=tokenizer.name,
+                data_args=data_args,
+            )
+            modes[batch_mode] = batcher.batch_data(
+                tokenized_dataset, individual_dataset_paths, split, data_args, hf_dataset_id, subset
+            )
+        return modes
+    else:
+        return batcher.batch_data(tokenized_dataset, individual_dataset_paths, split, data_args, hf_dataset_id, subset)
 
 
 @config.parse
@@ -131,7 +137,7 @@ def run(cfg: DictConfig) -> None:
         subset = None
     if isinstance(subset, int):
         subset = str(subset)
-    return prepare(
+    prepare(
         tokenizer=tokenizer,
         batcher=batcher,
         data_location=cfg.data_location,
@@ -149,6 +155,7 @@ def run(cfg: DictConfig) -> None:
             "batch_mode": cfg.batch_mode,
         },
         split=cfg.split,
+        save_intermediate=cfg.save_intermediate,
     )
 
 

@@ -11,11 +11,10 @@ from print_on_steroids import logger
 from torchtune import config
 from tqdm import tqdm
 
-from prepare_individual_dataset import prepare
+from prepare_individual_dataset import BATCH_MODES, prepare
 from src.data.batch_data import Batcher
 from src.data.dataset_definition import DATASETS
 from src.data.tokenizer import get_tokenizer
-from src.data.trl import get_individual_trl_datasets
 from src.data.utils import (
     check_done,
     check_error,
@@ -43,7 +42,6 @@ class DataPreparer:
         self.cfg = cfg
 
         ### Shared data args
-        val_batch_mode = "trl" if cfg.batch_mode == "trl" else "batched"
         self.data_args = {
             "train": {
                 "batch_size": cfg.train_batch_size,
@@ -57,14 +55,14 @@ class DataPreparer:
                 "limit": cfg.limit_samples_per_dataset_split[1],
                 "template_mode": "all",
                 "filter_templates": cfg.filter_templates,
-                "batch_mode": val_batch_mode,
+                "batch_mode": "batched",
             },
             "test": {
                 "batch_size": cfg.test_batch_size,
                 "limit": cfg.limit_samples_per_dataset_split[2],
                 "template_mode": "all",
                 "filter_templates": cfg.filter_templates,
-                "batch_mode": val_batch_mode,
+                "batch_mode": "batched",
             },
         }
 
@@ -81,14 +79,13 @@ class DataPreparer:
             cfg.preprocessing_workers,
             cfg.seed,
         )
-        self.get_status = cfg.get("get_status", False)
 
         ### Checks
         if cfg.dataset_name in ["raw", "tokenized", "batched"]:
             raise ValueError("dataset_name cannot be 'raw', 'tokenized', or 'batched'. Please specify a valid dataset name.")
 
-        if cfg.batch_mode not in ["batched", "coin", "single", "single_batched", "trl"]:
-            raise ValueError("batch_mode must be one of 'batched', 'coin', 'single', 'single_batched', or 'trl'.")
+        if cfg.batch_mode not in BATCH_MODES:
+            raise ValueError(f"batch_mode must be one of {BATCH_MODES}.")
 
         if cfg.batch_mode == "coin" and (cfg.template_mode != "majority" or cfg.train_batch_size % 4 != 0):
             raise ValueError(
@@ -100,12 +97,6 @@ class DataPreparer:
         """Prepares the data for the given split by tokenizing and preprocessing it."""
 
         data_args = self.data_args[split]
-
-        if self.cfg.prepare or self.get_status:
-            # We prepare the underlying individual datasets
-            self.prepare_individual_datasets(split, data_args)
-            return
-
         # Merge the datasets in some new way (e.g. concatenate and shuffle) and save the merged dataset to disk
         processed_data_path = get_processed_dataset_path(
             data_location=self.data_location,
@@ -116,27 +107,37 @@ class DataPreparer:
         )
 
         # Check if the data is already processed
-        if try_to_load_dataset(processed_data_path, split, "Processed") is not None and not self.cfg.overwrite:
+        if (
+            try_to_load_dataset(processed_data_path, split, "Processed") is not None
+            and not self.cfg.overwrite
+            and not data_args["batch_mode"] == "all"
+        ):
             logger.info(f"Processed dataset for split={split} already exists. Skipping preparation.")
             return
 
-        # Here we can insert more filtering for now we only concatenate
-        if self.cfg.batch_mode == "trl":
-            prepared_dataset = concatenate_datasets(
-                get_individual_trl_datasets(
-                    DATASETS[self.cfg.individual_dataset_list][split],
-                    self.data_location,
-                    self.tokenizer.name,
-                    self.cfg.seed,
-                    self.cfg.preprocessing_workers,
-                    data_args,
-                )
-            )
-        else:
-            prepared_dataset = concatenate_datasets(
-                self._get_individual_datasets(DATASETS[self.cfg.individual_dataset_list][split], data_args)
-            )
+        # Prepare the individual datasets
+        prepared_dataset = self.prepare_individual_datasets(split, data_args)
 
+        if self.cfg.idx is not None:
+            logger.info(f"Prepared dataset for idx={self.cfg.idx} and split={split}.")
+            return
+
+        if isinstance(prepared_dataset, dict):
+            for batch_mode, prepared_dataset in prepared_dataset.items():
+                data_args["batch_mode"] = batch_mode
+                self.save_prepared_dataset(prepared_dataset, split, data_args)
+        else:
+            self.save_prepared_dataset(prepared_dataset, split, data_args)
+
+    def save_prepared_dataset(self, prepared_dataset: Dataset, split: str, data_args: dict) -> None:
+        """Saves the prepared dataset to disk."""
+        processed_data_path = get_processed_dataset_path(
+            data_location=self.data_location,
+            dataset_name=self.cfg.dataset_name,
+            tokenizer_name=self.tokenizer.name,
+            split=split,
+            data_args=data_args,
+        )
         prepared_dataset = prepared_dataset.shuffle(seed=self.cfg.seed)
         # Save the processed dataset
         prepared_dataset.save_to_disk(processed_data_path, num_proc=self.cfg.preprocessing_workers)
@@ -148,38 +149,48 @@ class DataPreparer:
 
         logger.info(f"Saved {split} dataset to {processed_data_path}")
 
-    def prepare_individual_datasets(self, split: str, data_args: dict):
+    def prepare_individual_datasets(self, split: str, data_args: dict) -> Dataset | None:
         """Handles individual datasets by tokenizing and saving them to disk."""
-        # We always prepare all datasets (DATASET["all"]) all other dataset in dataset_definitions.py are subset of this one
-        unfinished_datasets = self._get_individual_unfinished_dataset_names(DATASETS["all"][split], split, data_args)
-        if self.get_status:
-            return
-        if self.cfg.overwrite:
-            logger.warning("Overwriting already prepared datasets. This is usually not what you want!")
-            unfinished_datasets = DATASETS["all"][split]
-
-        if self.cfg.launch_sbatch and unfinished_datasets and not self.cfg.debug:
+        datasets = DATASETS["all"][split] if self.cfg.idx is None else [DATASETS["all"][split][self.cfg.idx]]
+        if self.cfg.launch_sbatch and not self.cfg.debug:
+            if not self.cfg.save_intermediate:
+                raise ValueError("Launching sbatch jobs requires save_intermediate to be True.")
+            unfinished_datasets = (
+                self._get_individual_unfinished_dataset_names(datasets, split, data_args)
+                if not self.cfg.overwrite
+                else datasets
+            )
             logger.info("Launching sbatch jobs for individual dataset preparation.")
             self._submit_dataset_array_jobs(split, unfinished_datasets, data_args)
-            return
+            return None
+
+        datasets = []
 
         # If we do not launch sbatch jobs we prepare all datasets sequentially to merge them
-        for hf_dataset_id, subset, hf_split, is_old_dataset in tqdm(unfinished_datasets, desc="Iterating over datasets"):
-            prepare(
-                tokenizer=self.tokenizer,
-                batcher=self.batcher,
-                data_location=self.data_location,
-                hf_dataset_id=hf_dataset_id,
-                subset=subset,
-                hf_split=hf_split,
-                is_old_dataset=is_old_dataset,
-                overwrite=self.cfg.overwrite,
-                preprocessing_workers=self.cfg.preprocessing_workers,
-                data_args=data_args,
-                split=split,
+        for hf_dataset_id, subset, hf_split, is_old_dataset in tqdm(datasets, desc="Iterating over datasets"):
+            datasets.append(
+                prepare(
+                    tokenizer=self.tokenizer,
+                    batcher=self.batcher,
+                    data_location=self.data_location,
+                    hf_dataset_id=hf_dataset_id,
+                    subset=subset,
+                    hf_split=hf_split,
+                    is_old_dataset=is_old_dataset,
+                    overwrite=self.cfg.overwrite,
+                    preprocessing_workers=self.cfg.preprocessing_workers,
+                    data_args=data_args,
+                    split=split,
+                    save_intermediate=self.cfg.save_intermediate,
+                )
             )
 
         logger.info("All individual datasets are prepared.")
+        # Merge datasets
+        if data_args["all"]:
+            return
+
+        return concatenate_datasets(datasets)
 
     def _get_individual_unfinished_dataset_names(
         self, datasets: list[tuple[str, str | None, str, bool]], split: str, data_args: dict
@@ -208,10 +219,6 @@ class DataPreparer:
                             f"Failed to check error log for {hf_dataset_id} subset: {subset} split: {hf_split}: {e_inner}"
                         )
                 unfinished_datasets.append((hf_dataset_id, subset, hf_split, is_old_dataset))
-                if self.cfg.get("get_status", False):
-                    error = check_error(dataset_path)
-                    error = f"Error: {error}" if error else "No error log found."
-                    logger.warning(f"Unprepared: {hf_dataset_id} subset: {subset} split: {hf_split}. {error}")
         logger.info(
             f"Status check for split={split}: {len(datasets) - len(unfinished_datasets)}/{len(datasets)} datasets are prepared."
         )
@@ -246,9 +253,6 @@ class DataPreparer:
             'hf_split="$HF_SPLIT" '
             "is_old_dataset=$IS_OLD_DATASET "
             f"batch_size={data_args['batch_size']} "
-            f"preprocessing_workers={self.cfg.preprocessing_workers} "
-            f"seed={self.cfg.seed} "
-            f"overwrite={self.cfg.overwrite} "
             f"limit={data_args['limit']} "
             f"template_mode={data_args['template_mode']} "
             f"filter_templates={data_args['filter_templates']} "
@@ -288,52 +292,6 @@ class DataPreparer:
             f"TRANSFORMERS_CACHE={self.transformers_cache}"
         )
         logger.info(f"Submitted sbatch array job for {len(datasets)} datasets in split={split}.")
-
-    def _get_individual_datasets(
-        self,
-        datasets: list[tuple[str, str | None, str, bool]],
-        data_args: dict,
-    ) -> list[Dataset]:
-        dataset_list = []
-        for hf_dataset_id, subset, hf_split, __ in tqdm(datasets, desc="Loading individual datasets"):
-            individual_dataset_paths = get_individual_dataset_paths(
-                data_location=self.data_location,
-                hf_dataset_id=hf_dataset_id,
-                subset=subset,
-                split=hf_split,
-                tokenizer_name=self.tokenizer.name,
-                data_args=data_args,
-            )
-            try:
-                dataset = try_to_load_dataset(
-                    individual_dataset_paths["batched"],
-                    hf_split,
-                    f"Batched {hf_dataset_id}",
-                )
-                if not dataset:
-                    raise ValueError("Batched dataset not found.")
-                if dataset.column_names != ["batches"]:
-                    raise ValueError(f"Expected column 'batches' in dataset but got {dataset.column_names}.")
-            except Exception as e:
-                # We expect some datasets to fail for the coin dataset if they do not have enough majority templates
-                if data_args["batch_mode"] == "coin":
-                    try:
-                        error = check_error(individual_dataset_paths["batched"])
-                        if error and "num_majority_templates must be at least 3 for CoIN training, but got" in error["error"]:
-                            logger.warning(
-                                f"Skipping {hf_dataset_id} subset: {subset} split: {hf_split} for CoIN dataset. {error}"
-                            )
-                            continue
-                    except Exception as e_inner:
-                        logger.error(
-                            f"Failed to check error log for {hf_dataset_id} subset: {subset} split: {hf_split}: {e_inner}"
-                        )
-                raise ValueError(
-                    f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}. "
-                    "Make sure to prepare all individual datasets first."
-                ) from e
-            dataset_list.append(dataset)
-        return dataset_list
 
 
 @config.parse

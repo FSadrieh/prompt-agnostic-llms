@@ -12,10 +12,10 @@ run_name: null
 project_dir: /sc/projects/sci-aisc/prompt-agnostic-llms
 
 # Dataset and Sampler
-dataset_name: paper_dataset
+dataset_name: benchmark
 seed: 42
-train_step_batch_size: 64
-train_micro_batch_size: 4
+train_step_batch_size: 256
+train_micro_batch_size: 64
 gradient_accumulation_steps: 4
 
 # Model Arguments
@@ -25,7 +25,7 @@ lora: False # If True, uses LoRA fine-tuning.
 # Validation
 run_val_every_n_steps: 1_000  # Change to an integer to enable validation every N steps
 eval_batches: 128
-val_batch_size: 64
+val_batch_size: 32
 
 # Test
 run_test: False # Only runs tests
@@ -49,9 +49,8 @@ optimizer:
   fused: True
 
 lr_scheduler:
-  _component_: torchtune.training.lr_schedulers.get_cosine_schedule_with_warmup
+  _component_: src.train.lr_schedulers.get_constant_schedule_with_warmup
   num_warmup_steps: 100
-  num_cycles: 0.5
 
 # Loss
 loss:
@@ -75,7 +74,7 @@ trim_mode: dare # Select between 'random' (uniform), 'ties' (magnitude), and 'da
 # Data arguments
 batch_mode: "batched" # Options: batched, single, single_batched, template_idx_<n> Note: Coin is used by using the coin recipe.
 filter_templates: True # Whether to remove annotated bad/off-task templates (adds _filtered suffix to dataset path)
-template_mode: fixed_4 # Template mode for data preprocessing. Only applied if template_idx is None. Options: 'majority', 'other', 'all', 'fixed_<n>'
+template_mode: all # Template mode for data preprocessing. Only applied if template_idx is None. Options: 'majority', 'other', 'all', 'fixed_<n>'
 limit_samples_per_dataset_split: # Set to a positive integer to limit the number of samples per dataset. Only applied after shuffling.
   - 10240 # train
   - 2048 # validation
@@ -129,9 +128,8 @@ profiler:
 
 # Generation params
 generation:
-  temperature: 0.6 # 0.8 and 0.6 are popular values to try
-  top_k: 300
-  do_sample: True
+  temperature: 1 # 0.8 and 0.6 are popular values to try
+  do_sample: False
 
 sanity_check_generation: False
 sanity_check_dataloading: False

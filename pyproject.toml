@@ -40,7 +40,6 @@ dependencies = [
   "urllib3==2.4.0",
   "wandb==0.19.11",
   "zstandard==0.23.0",
-  "trl==1.2.0",
 
   # From pip section
   "debugpy==1.8.14",
