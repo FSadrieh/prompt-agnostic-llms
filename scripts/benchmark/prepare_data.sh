@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 
-MODE=${2:-parallel,normal}
+MODE=${1:-parallel,normal}
 # Parallel mode launches one job per dataset. Normal mode launches one for all datapreprocessing
 
 for model in Llama-1B Qwen-1B; do
