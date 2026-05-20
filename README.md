@@ -2,3 +2,75 @@ Prompt agnostic LLMs: How can we increase model robustness for different prompt 
 
 Overleaf: https://www.overleaf.com/project/68a7d2094926d36cb3831587
 Wandb: https://wandb.ai/transformersclub/prompt-agnostic-llms/workspace
+
+
+## Set up:
+
+```shell
+git clone ...
+cd ...
+uv venv
+source .venv/bin/activate
+uv sync
+```
+
+## Variables to change
+All config variables are in ```cfgs/base_config.yaml``` for training and ```cfgs/base_data_config.yaml``` for the data preparation
+
+Especially if you want the data and artifacts to be in another folder change ```project_dir``` in both
+
+## Download the models
+
+```shell
+tune download meta-llama/Llama-3.2-1B \
+--output-dir <project_dir>/base_models/Llama-1B \
+--ignore-patterns "original/consolidated.00.pth" \
+--hf-token <HF_TOKEN> \
+```
+
+```shell
+tune download meta-llama/Llama-3.1-8B \
+--output-dir <project_dir>/base_models/Llama-8B \
+--ignore-patterns "original/consolidated.00.pth" \
+--hf-token <HF_TOKEN> \
+```
+
+```shell
+tune download Qwen/Qwen3-0.6B-Base \
+--output-dir <project_dir>/base_models/Qwen-1B \
+--ignore-patterns "original/consolidated.00.pth" \
+--hf-token <HF_TOKEN> \
+```
+
+```shell
+tune download Qwen/Qwen3-8B-Base \
+--output-dir <project_dir>/base_models/Qwen-8B \
+--ignore-patterns "original/consolidated.00.pth" \
+--hf-token <HF_TOKEN> \
+```
+
+
+## Data preparation:
+I have prepared the script:
+```scripts/benchmark/prepare_data.sh```
+
+It has two modes parallel which creates one python command per dataset, which is good for preparing the datasets in parallel. If you do not have the capability to launch so many runs you can use the batched version which is much slower but does everything in one python call.
+
+## Sweeps
+To get the learning rates we would want to sweep some learning rates. I have created the script ```scripts/benchmark/launch_sweep.sh``` this launches for each model and lr one run. Again I would let it launch one slurm job per run.
+
+Currently we have two modes so run:
+
+```shell
+    ./scripts/benchmark/launch_sweep.sh single_one
+
+    ./scripts/benchmark/launch_sweep.sh coin
+```
+
+## Run experiments
+Based on the sweeps we need to fill in the LRs in ```scripts/benchmark/launch_runs.sh```
+
+Same concept as for all scripts applies. By default it creates all runs back-to-back but if you change out the run with am sbatch or something similar you can paralleize it.
+
+## Eval
+TODO

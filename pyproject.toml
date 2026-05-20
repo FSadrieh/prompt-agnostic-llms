@@ -2,7 +2,7 @@
 name = "tune"
 version = "0.1.0"
 description = "Environment converted from conda to uv"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.14"
 
 dependencies = [
   # From conda dependencies
@@ -12,7 +12,7 @@ dependencies = [
   "certifi",
   "cffi==1.17.1",
   "charset-normalizer==3.4.2",
-  "click==8.2.1",
+  "click>=8.0",
   "docker-pycreds==0.4.0",
   "eval-type-backport==0.2.2",
   "gitdb==4.0.12",
@@ -42,17 +42,47 @@ dependencies = [
   "zstandard==0.23.0",
 
   # From pip section
+  "accelerate",
+  "bitsandbytes",
   "debugpy==1.8.14",
   "evaluate==0.4.3",
   "print-on-steroids==1.2.3",
+  "python-dotenv==1.2.1",
   "promptsource==0.2.3",
   "scikit-learn==1.6.1",
-  "torch==2.8.0.dev20250521+cu126",
-  "torchao==0.12.0.dev20250522+cu126",
-  "torchtune==0.7.0.dev20250521+cpu",
-  "torchvision==0.22.0.dev20250521+cu126",
-  "transformers==4.52.3",
+  "torchmetrics==1.7.2",
+  "torch==2.8.0",
+  "torchao>=0.12.0,<0.13.0",
+  "torchtune>=0.7.0.dev20250521",
+  "torchvision==0.23.0",
+  "transformers>=5.0.0",
 ]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
+
+[tool.uv]
+index-strategy = "unsafe-best-match"
+required-environments = [
+  "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+# promptsource requires streamlit==0.82 which needs click<8; override to allow modern streamlit
+override-dependencies = [
+  "streamlit>=1.0.0",
+  "black>=22.0.0",
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+
+[[tool.uv.index]]
+name = "pytorch-nightly-cpu"
+url = "https://download.pytorch.org/whl/nightly/cpu"
 
 [tool.ruff]
 line-length = 128
