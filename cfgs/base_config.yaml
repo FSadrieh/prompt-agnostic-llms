@@ -9,7 +9,7 @@ model_name: null
 # If you are using run_test. Please use the run_name of the model you want to test. The correct checkpoint is loaded automatically.
 run_name: null
 
-project_dir: /sc/projects/sci-aisc/prompt-agnostic-llms
+project_dir: data #/sc/projects/sci-aisc/prompt-agnostic-llms
 
 # Dataset and Sampler
 dataset_name: benchmark

@@ -15,6 +15,7 @@ from src.data.utils import (
 from src.train.models import merge_model_config
 
 BATCH_MODES = [
+    "all",
     "batched",
     "coin",
     "single_one",
@@ -105,6 +106,10 @@ def prepare(
     if data_args["batch_mode"] == "all":
         modes = {}
         for batch_mode in BATCH_MODES:
+            if batch_mode == "all":
+                continue
+            if batch_mode == "coin":
+                data_args["template_mode"] = "majority"
             data_args["batch_mode"] = batch_mode
             individual_dataset_paths = get_individual_dataset_paths(
                 data_location=data_location,
@@ -118,8 +123,8 @@ def prepare(
                 tokenized_dataset, individual_dataset_paths, split, data_args, hf_dataset_id, subset
             )
         return modes
-    else:
-        return batcher.batch_data(tokenized_dataset, individual_dataset_paths, split, data_args, hf_dataset_id, subset)
+
+    return batcher.batch_data(tokenized_dataset, individual_dataset_paths, split, data_args, hf_dataset_id, subset)
 
 
 @config.parse

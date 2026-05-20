@@ -42,13 +42,10 @@ source ~/.bash_profile
 conda activate tune
 
 # Append sweep args to the extra args
-SWEEP_ARGS="run_test_after_training=0 max_steps_per_epoch=2000"
-EXTRA_ARGS+=($SWEEP_ARGS)
-
 LR_TO_TEST="1e-5 3e-5 5e-5 7e-5 9e-5 1e-4"
 
 
 for lr in $LR_TO_TEST; do
     LR_RUN_NAME="${RUN_NAME}_lr_${lr}"
-    tune run --nnodes 1 --nproc-per-node "${SLURM_GPUS_ON_NODE:-4}" src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name="${MODEL_NAME}" run_name="${LR_RUN_NAME}" optimizer.lr="${lr}" "${EXTRA_ARGS[@]}"
+    tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name="${MODEL_NAME}" run_name="${LR_RUN_NAME}" optimizer.lr="${lr}" "${EXTRA_ARGS[@]}"
 done

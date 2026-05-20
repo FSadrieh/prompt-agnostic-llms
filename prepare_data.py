@@ -118,7 +118,7 @@ class DataPreparer:
         # Prepare the individual datasets
         prepared_dataset = self.prepare_individual_datasets(split, data_args)
 
-        if self.cfg.idx is not None:
+        if self.cfg.idx is not None or prepared_dataset is None:
             logger.info(f"Prepared dataset for idx={self.cfg.idx} and split={split}.")
             return
 
@@ -187,7 +187,7 @@ class DataPreparer:
 
         logger.info("All individual datasets are prepared.")
         # Merge datasets
-        if data_args["all"]:
+        if data_args["batch_mode"] == "all":
             return
 
         return concatenate_datasets(datasets)

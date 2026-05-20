@@ -6,7 +6,7 @@
 model_name: null
 
 ### Shared config
-project_dir: /sc/projects/sci-aisc/prompt-agnostic-llms
+project_dir: data #/sc/projects/sci-aisc/prompt-agnostic-llms
 preprocessing_workers: 16
 seed: 42
 debug: False
@@ -46,5 +46,5 @@ limit_samples_per_dataset_split: # Set to a positive integer to limit the number
 template_mode: all
 filter_templates: True # Whether to remove annotated bad/off-task templates (adds _filtered suffix to dataset path)
 
-batch_mode: batched # Options: all, batched, coin, single_one, single_all_random, single_one_template_per_batch, single_all_templates_per_batch
+batch_mode: all # Options: all, batched, coin, single_one, single_all_random, single_one_template_per_batch, single_all_templates_per_batch
 idx: null
