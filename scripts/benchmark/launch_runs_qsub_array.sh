@@ -16,6 +16,7 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PROJECT_ROOT=$(CDPATH= cd -- "${SCRIPT_DIR}/../.." && pwd)
+VENV_ACTIVATE="${PROJECT_ROOT}/.venv/bin/activate"
 DRY_RUN=${DRY_RUN:-0}
 TASK_INDEX=${PBS_ARRAY_INDEX:-${PBS_ARRAYID:-${TASK_INDEX:-}}}
 
@@ -25,9 +26,12 @@ else
     cd "${PROJECT_ROOT}"
 fi
 
-if [ -f ".venv/bin/activate" ]; then
-    . ".venv/bin/activate"
+if [ ! -f "${VENV_ACTIVATE}" ]; then
+    printf '%s\n' "Error: expected local virtualenv at ${VENV_ACTIVATE}. Create it with 'uv venv' and 'uv sync' as described in README.md." >&2
+    exit 1
 fi
+
+. "${VENV_ACTIVATE}"
 
 get_lr() {
     MODEL=$1
@@ -132,7 +136,7 @@ if [ "$DRY_RUN" = "1" ]; then
 fi
 
 if ! command -v tune >/dev/null 2>&1; then
-    printf '%s\n' "Error: 'tune' was not found in PATH. Activate the project environment before submitting." >&2
+    printf '%s\n' "Error: 'tune' was not found after activating ${VENV_ACTIVATE}. Rebuild the local .venv with 'uv sync'." >&2
     exit 1
 fi
 
