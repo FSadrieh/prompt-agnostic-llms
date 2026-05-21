@@ -85,7 +85,7 @@ EOF
 JOB_NAME="sweep-${BATCH_MODE}-${MODEL_NAME}-${LR}"
 
 set -- model_name="${MODEL_NAME}" run_name="${JOB_NAME}" batch_mode="${BATCH_MODE}" \
-       optimizer.lr="${LR}" run_test_after_training=0 max_steps_per_epoch=2000
+       optimizer.lr="${LR}" run_test_after_training=0 max_steps_per_epoch=2000 run_val_every_n_steps=500
 
 if [ "$IS_LARGE" = "1" ]; then
     set -- "$@" lora=1

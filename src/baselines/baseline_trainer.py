@@ -27,9 +27,6 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
         if cfg.batch_mode == "coin":
             coin_loss = CoinLoss(self._loss_fn)
             self._loss_fn = coin_loss._coin_loss
-            self._ignore_index = coin_loss._instruction_loss_fn.ignore_index
-        else:
-            self._ignore_index = self._loss_fn.ignore_index
 
     def _baseline_step(self, batch: dict[str, torch.Tensor]) -> tuple[float, int]:
         batch = batch[0]
@@ -151,6 +148,7 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
                 self.global_step,
                 self._adapter_config,
             )
+            self.validate("val")
 
         self._profiler.stop()
 
