@@ -54,6 +54,19 @@ tune download Qwen/Qwen3-8B-Base \
 
 
 ## Data preparation:
+python scripts/download_benchmark_from_hub.py 
+
+## Sweeps
+qsub -v BATCH_MODE=single_one sweep_qsub_array.sh
+qsub -v BATCH_MODE=coin sweep_qsub_array.sh
+
+
+## Run experiments
+qsub scripts/benchmark/launch_runs_qsub_array.sh
+
+
+
+## OLD
 I have prepared the script:
 ```scripts/benchmark/prepare_data.sh```
 
@@ -61,7 +74,6 @@ Note: the `story_cloze` dataset is special-cased. For the benchmark's current `2
 
 It has two modes parallel which creates one python command per dataset, which is good for preparing the datasets in parallel. If you do not have the capability to launch so many runs you can use the batched version which is much slower but does everything in one python call.
 
-## Sweeps
 To get the learning rates we would want to sweep some learning rates. I have created the script ```scripts/benchmark/launch_sweep.sh``` this launches for each model and lr one run. Again I would let it launch one slurm job per run.
 
 Currently we have two modes so run:
@@ -72,7 +84,7 @@ Currently we have two modes so run:
     ./scripts/benchmark/launch_sweep.sh coin
 ```
 
-## Run experiments
+
 Based on the sweeps we need to fill in the LRs in ```scripts/benchmark/launch_runs.sh```
 
 Same concept as for all scripts applies. By default it creates all runs back-to-back but if you change out the run with am sbatch or something similar you can paralleize it.

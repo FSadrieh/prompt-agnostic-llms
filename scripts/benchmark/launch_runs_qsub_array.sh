@@ -38,26 +38,26 @@ get_lr() {
     case "$MODEL" in
         Llama-1B)
             case "$METHOD" in
-                single_one|single_all_random|single_one_template_per_batch|single_all_templates_per_batch) LR="" ;;
-                coin) LR="" ;;
+                single_one|single_all_random|single_one_template_per_batch|single_all_templates_per_batch) LR="2e-5" ;;
+                coin) LR="2e-5" ;;
             esac
             ;;
         Qwen-1B)
             case "$METHOD" in
-                single_one|single_all_random|single_one_template_per_batch|single_all_templates_per_batch) LR="" ;;
-                coin) LR="" ;;
+                single_one|single_all_random|single_one_template_per_batch|single_all_templates_per_batch) LR="2e-5" ;;
+                coin) LR="2e-5" ;;
             esac
             ;;
         Llama-8B)
             case "$METHOD" in
-                single_one|single_all_random|single_one_template_per_batch|single_all_templates_per_batch) LR="" ;;
-                coin) LR="" ;;
+                single_one|single_all_random|single_one_template_per_batch|single_all_templates_per_batch) LR="2e-5" ;;
+                coin) LR="2e-5" ;;
             esac
             ;;
         Qwen-8B)
             case "$METHOD" in
-                single_one|single_all_random|single_one_template_per_batch|single_all_templates_per_batch) LR="" ;;
-                coin) LR="" ;;
+                single_one|single_all_random|single_one_template_per_batch|single_all_templates_per_batch) LR="2e-5" ;;
+                coin) LR="2e-5" ;;
             esac
             ;;
     esac
