@@ -39,10 +39,34 @@ def _resolve_model_dir(model_root: str, *candidate_names: str) -> str:
     return os.path.join(model_root, candidate_names[0])
 
 
+def _resolve_model_root(project_dir: str) -> str:
+    """Find the base_models directory across common workspace layouts."""
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    abs_project_dir = os.path.abspath(project_dir)
+    candidate_roots = [
+        os.path.join(abs_project_dir, "base_models"),
+        os.path.join(os.getcwd(), "base_models"),
+        os.path.join(repo_root, "base_models"),
+    ]
+    if os.path.basename(abs_project_dir) == "data":
+        candidate_roots.append(os.path.join(os.path.dirname(abs_project_dir), "base_models"))
+
+    seen = set()
+    for candidate_root in candidate_roots:
+        candidate_root = os.path.abspath(candidate_root)
+        if candidate_root in seen:
+            continue
+        seen.add(candidate_root)
+        if os.path.isdir(candidate_root):
+            return candidate_root
+
+    return os.path.abspath(candidate_roots[0])
+
+
 # Model-specific configurations
 def get_model_cfg(model_name: str, project_dir: str, lora: bool, instruct: bool) -> dict:
     """Retrieve model-specific configuration."""
-    model_dir = os.path.join(project_dir, "base_models")
+    model_dir = _resolve_model_root(project_dir)
     model_name = normalize_model_name(model_name)
 
     llama_1b_base_dir = _resolve_model_dir(model_dir, "Llama-1B", "Llama-3.2-1B")
