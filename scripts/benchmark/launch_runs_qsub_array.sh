@@ -15,16 +15,17 @@ fi
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-PROJECT_ROOT=$(CDPATH= cd -- "${SCRIPT_DIR}/../.." && pwd)
-VENV_ACTIVATE="${PROJECT_ROOT}/.venv/bin/activate"
 DRY_RUN=${DRY_RUN:-0}
 TASK_INDEX=${PBS_ARRAY_INDEX:-${PBS_ARRAYID:-${TASK_INDEX:-}}}
 
 if [ -n "${PBS_O_WORKDIR:-}" ]; then
-    cd "${PBS_O_WORKDIR}"
+    PROJECT_ROOT="${PBS_O_WORKDIR}"
 else
-    cd "${PROJECT_ROOT}"
+    PROJECT_ROOT=$(CDPATH= cd -- "${SCRIPT_DIR}/../.." && pwd)
 fi
+
+cd "${PROJECT_ROOT}"
+VENV_ACTIVATE="${PROJECT_ROOT}/.venv/bin/activate"
 
 if [ ! -f "${VENV_ACTIVATE}" ]; then
     printf '%s\n' "Error: expected local virtualenv at ${VENV_ACTIVATE}. Create it with 'uv venv' and 'uv sync' as described in README.md." >&2
