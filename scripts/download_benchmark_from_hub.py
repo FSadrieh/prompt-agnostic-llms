@@ -12,25 +12,26 @@ from datasets import load_dataset
 
 _cfg = yaml.safe_load((Path(__file__).parent.parent / "cfgs" / "base_config.yaml").read_text())
 BASE = Path(_cfg["project_dir"]) / "data" / _cfg["dataset_name"]
-print(BASE)
 
 DATASETS = [
-    ("test", "llama3_tokenizer", "batched", "full/32/filtered/all"),
-    ("test", "qwen3_tokenizer", "batched", "full/32/filtered/all"),
-    ("train", "llama3_tokenizer", "batched", "10240/64/filtered/all"),
-    ("train", "llama3_tokenizer", "coin", "10240/64/filtered/majority"),
-    ("train", "llama3_tokenizer", "single_all_random", "10240/64/filtered/all"),
-    ("train", "llama3_tokenizer", "single_all_templates_per_batch", "10240/64/filtered/all"),
-    ("train", "llama3_tokenizer", "single_one", "10240/64/filtered/all"),
-    ("train", "llama3_tokenizer", "single_one_template_per_batch", "10240/64/filtered/all"),
-    ("train", "qwen3_tokenizer", "batched", "10240/64/filtered/all"),
-    ("train", "qwen3_tokenizer", "coin", "10240/64/filtered/majority"),
-    ("train", "qwen3_tokenizer", "single_all_random", "10240/64/filtered/all"),
-    ("train", "qwen3_tokenizer", "single_all_templates_per_batch", "10240/64/filtered/all"),
-    ("train", "qwen3_tokenizer", "single_one", "10240/64/filtered/all"),
-    ("train", "qwen3_tokenizer", "single_one_template_per_batch", "10240/64/filtered/all"),
-    ("validation", "llama3_tokenizer", "batched", "2048/32/filtered/all"),
-    ("validation", "qwen3_tokenizer", "batched", "2048/32/filtered/all"),
+    # ("test", "llama3_tokenizer", "batched", "full/32/filtered/all"),
+    # ("test", "qwen3_tokenizer", "batched", "full/32/filtered/all"),
+    # ("train", "llama3_tokenizer", "batched", "10240/64/filtered/all"),
+    # ("train", "llama3_tokenizer", "coin", "10240/64/filtered/majority"),
+    ("train", "llama3_tokenizer", "ppcl", "10240/64/filtered/majority"),
+    # ("train", "llama3_tokenizer", "single_all_random", "10240/64/filtered/all"),
+    # ("train", "llama3_tokenizer", "single_all_templates_per_batch", "10240/64/filtered/all"),
+    # ("train", "llama3_tokenizer", "single_one", "10240/64/filtered/all"),
+    # ("train", "llama3_tokenizer", "single_one_template_per_batch", "10240/64/filtered/all"),
+    # ("train", "qwen3_tokenizer", "batched", "10240/64/filtered/all"),
+    # ("train", "qwen3_tokenizer", "coin", "10240/64/filtered/majority"),
+    ("train", "qwen3_tokenizer", "ppcl", "10240/64/filtered/majority"),
+    # ("train", "qwen3_tokenizer", "single_all_random", "10240/64/filtered/all"),
+    # ("train", "qwen3_tokenizer", "single_all_templates_per_batch", "10240/64/filtered/all"),
+    # ("train", "qwen3_tokenizer", "single_one", "10240/64/filtered/all"),
+    # ("train", "qwen3_tokenizer", "single_one_template_per_batch", "10240/64/filtered/all"),
+    # ("validation", "llama3_tokenizer", "batched", "2048/32/filtered/all"),
+    # ("validation", "qwen3_tokenizer", "batched", "2048/32/filtered/all"),
 ]
 
 

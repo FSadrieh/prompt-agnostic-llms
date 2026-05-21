@@ -108,7 +108,10 @@ EOF
            optimizer.lr="${LR}" run_test_after_training=0 max_steps_per_epoch=2000 run_val_every_n_steps=500
 
     if [ "$IS_LARGE" = "1" ]; then
-        set -- "$@" lora=1
+        set -- "$@" lora=1 train_micro_batch_size=32
+        NUMGPU=2
+    else
+        NUMGPU=1
     fi
 
     if [ "$BATCH_MODE" = "coin" ]; then
@@ -118,9 +121,9 @@ EOF
     printf 'Task %s → GPU %s: %s\n' "$TASK_INDEX" "$gpu" "$JOB_NAME"
 
     if [ "$DRY_RUN" = "1" ]; then
-        printf '+ CUDA_VISIBLE_DEVICES=%s tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml %s\n' "$gpu" "$*"
+        printf '+ CUDA_VISIBLE_DEVICES=%s tune run --nnodes 1 --nproc-per-node ${NUMGPU} src/baselines/baseline_trainer.py --config cfgs/base_config.yaml %s\n' "$gpu" "$*"
     else
-        CUDA_VISIBLE_DEVICES=$gpu tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml "$@" &
+        CUDA_VISIBLE_DEVICES=$gpu tune run --nnodes 1 --nproc-per-node $NUMGPU src/baselines/baseline_trainer.py --config cfgs/base_config.yaml "$@" &
     fi
 
     gpu=$((gpu + 1))
