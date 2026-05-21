@@ -1,7 +1,7 @@
 #!/bin/sh
-#PBS -q rt_HF
+#PBS -q rt_HG
 #PBS -l select=1
-#PBS -l walltime=12:00:00
+#PBS -l walltime=2:00:00
 #PBS -P gcg51557
 #PBS -S /bin/bash
 
