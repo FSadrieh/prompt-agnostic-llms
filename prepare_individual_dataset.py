@@ -66,6 +66,34 @@ BATCH_MODES = [
 ]
 
 
+def _get_all_mode_batched_paths(
+    data_location: str,
+    tokenizer_name: str,
+    hf_dataset_id: str,
+    subset: str | None,
+    hf_split: str,
+    data_args: dict,
+) -> dict[str, str]:
+    """Return output batched paths for all concrete modes implied by batch_mode='all'."""
+    batched_paths = {}
+    for batch_mode in BATCH_MODES:
+        if batch_mode == "all":
+            continue
+        mode_data_args = data_args.copy()
+        mode_data_args["batch_mode"] = batch_mode
+        if batch_mode == "coin":
+            mode_data_args["template_mode"] = "majority"
+        batched_paths[batch_mode] = get_individual_dataset_paths(
+            data_location=data_location,
+            hf_dataset_id=hf_dataset_id,
+            subset=subset,
+            split=hf_split,
+            tokenizer_name=tokenizer_name,
+            data_args=mode_data_args,
+        )["batched"]
+    return batched_paths
+
+
 def prepare(
     tokenizer: BaseTokenizer,
     batcher: Batcher,
@@ -80,6 +108,21 @@ def prepare(
     split: str,
     save_intermediate: bool,
 ) -> Dataset | dict[str, Dataset]:
+    if data_args["batch_mode"] == "all" and not overwrite:
+        all_mode_batched_paths = _get_all_mode_batched_paths(
+            data_location=data_location,
+            tokenizer_name=tokenizer.name,
+            hf_dataset_id=hf_dataset_id,
+            subset=subset,
+            hf_split=hf_split,
+            data_args=data_args,
+        )
+        if all(check_done(path) for path in all_mode_batched_paths.values()):
+            logger.info(
+                f"Skipping {hf_dataset_id} subset={subset} split={hf_split} for batch_mode=all — all concrete batch modes already exist."
+            )
+            return {}
+
     individual_dataset_paths = get_individual_dataset_paths(
         data_location=data_location,
         hf_dataset_id=hf_dataset_id,
@@ -100,7 +143,7 @@ def prepare(
         data_args=data_args,
         save_intermediate=save_intermediate,
     )
-    if not dataset:
+    if dataset is None:
         raise ValueError(f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}.")
 
     if already_batched:
@@ -114,7 +157,7 @@ def prepare(
     else:
         raw_dataset = dataset
         del dataset
-        if not (templates and majority_template_count):
+        if templates is None or majority_template_count is None:
             raise ValueError(
                 "Templates and majority template count must be provided if the dataset is not already tokenized. "
                 f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}."

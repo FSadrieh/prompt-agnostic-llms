@@ -105,17 +105,18 @@ def load_raw_dataset(
     templates_path = os.path.join(raw_dataset_path, "templates.pkl")
     if check_done(raw_dataset_path):
         raw_dataset = try_to_load_dataset(raw_dataset_path, hf_split, f"Raw {hf_dataset_id}")
-        if not raw_dataset:
+        if raw_dataset is None:
             remove_done_marker(raw_dataset_path)
-        try:
-            with open(templates_path, "rb") as f:
-                template_info = pickle.load(f)
-                templates = template_info["templates"]
-                majority_template_count = template_info["majority_template_count"]
-            logger.info(f"Loaded raw {hf_dataset_id} and templates from cache.")
-            return raw_dataset, templates, majority_template_count, False, False
-        except Exception as e:
-            logger.info(f"Failed to load templates from cache: {e}")
+        else:
+            try:
+                with open(templates_path, "rb") as f:
+                    template_info = pickle.load(f)
+                    templates = template_info["templates"]
+                    majority_template_count = template_info["majority_template_count"]
+                logger.info(f"Loaded raw {hf_dataset_id} and templates from cache.")
+                return raw_dataset, templates, majority_template_count, False, False
+            except Exception as e:
+                logger.info(f"Failed to load templates from cache: {e}")
 
     logger.info(f"Raw dataset for {hf_dataset_id} not found in cache. Downloading...")
 
