@@ -77,5 +77,17 @@ Based on the sweeps we need to fill in the LRs in ```scripts/benchmark/launch_ru
 
 Same concept as for all scripts applies. By default it creates all runs back-to-back but if you change out the run with am sbatch or something similar you can paralleize it.
 
+For PBS/qsub-based clusters, use ```scripts/benchmark/launch_runs_qsub_array.sh```. It defines a 20-task array job where each array index launches exactly one `(model, batch_mode)` combination.
+
+```shell
+qsub scripts/benchmark/launch_runs_qsub_array.sh
+```
+
+To inspect a single task locally without starting training, you can dry-run one array index:
+
+```shell
+DRY_RUN=1 TASK_INDEX=1 bash scripts/benchmark/launch_runs_qsub_array.sh
+```
+
 ## Eval
 TODO
