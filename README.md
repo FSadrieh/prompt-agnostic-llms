@@ -57,6 +57,8 @@ tune download Qwen/Qwen3-8B-Base \
 I have prepared the script:
 ```scripts/benchmark/prepare_data.sh```
 
+Note: the `story_cloze` dataset is special-cased. For the benchmark's current `2016` split, the code will try to auto-download public CSV mirrors if the files are missing. If that fallback is unavailable or you use another split/config, download the CSVs via the official form linked by Hugging Face (`http://goo.gl/forms/aQz39sdDrO`) and place them in `data/` or point `STORY_CLOZE_DIR` to the folder containing the extracted CSV files.
+
 It has two modes parallel which creates one python command per dataset, which is good for preparing the datasets in parallel. If you do not have the capability to launch so many runs you can use the batched version which is much slower but does everything in one python call.
 
 ## Sweeps
