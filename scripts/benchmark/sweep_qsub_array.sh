@@ -4,11 +4,10 @@
 #PBS -l walltime=3:00:00
 #PBS -P gcg51557
 #PBS -S /bin/bash
-#PBS -J 1-24
+#PBS -J 1-48
 
-# Submit with: qsub -v BATCH_MODE=<mode> sweep_qsub_array.sh
-# e.g.:        qsub -v BATCH_MODE=single_one sweep_qsub_array.sh
-# Dry-run:     TASK_INDEX=1 DRY_RUN=1 BATCH_MODE=coin ./sweep_qsub_array.sh
+# Submit with: qsub sweep_qsub_array.sh
+# Dry-run:     TASK_INDEX=1 DRY_RUN=1 ./sweep_qsub_array.sh
 
 if [ -f /etc/profile.d/modules.sh ]; then
     source /etc/profile.d/modules.sh
@@ -20,7 +19,7 @@ set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PROJECT_ROOT=$(CDPATH= cd -- "${SCRIPT_DIR}/../.." && pwd)
 DRY_RUN=${DRY_RUN:-0}
-TASK_INDEX=${PBS_ARRAY_INDEX:-${PBS_ARRAYID:-${TASK_INDEX:-}}}
+TASK_INDEX=${PBS_ARRAY_INDEX:-${PBS_ARRAYID:-${PBS_ARRAY_ID:-${TASK_INDEX:-}}}}
 
 if [ -n "${PBS_O_WORKDIR:-}" ]; then
     cd "${PBS_O_WORKDIR}"
@@ -32,53 +31,74 @@ if [ -f ".venv/bin/activate" ]; then
     . ".venv/bin/activate"
 fi
 
-if [ -z "${BATCH_MODE:-}" ]; then
-    printf '%s\n' "Error: BATCH_MODE is not set. Submit with: qsub -v BATCH_MODE=<mode> $0" >&2
-    exit 1
-fi
-
-# Matrix: MODEL_NAME | LR | IS_LARGE (1 = add lora=1)
-# 4 models x 6 LRs = 24 tasks
+# Matrix: MODEL_NAME | BATCH_MODE | LR | IS_LARGE (1 = add lora=1)
+# 4 models x 2 batch_modes x 6 LRs = 48 tasks
 RUN_MATRIX=$(cat <<'EOF'
-Llama-1B|1e-5|0
-Llama-1B|3e-5|0
-Llama-1B|5e-5|0
-Llama-1B|7e-5|0
-Llama-1B|9e-5|0
-Llama-1B|1e-4|0
-Qwen-1B|1e-5|0
-Qwen-1B|3e-5|0
-Qwen-1B|5e-5|0
-Qwen-1B|7e-5|0
-Qwen-1B|9e-5|0
-Qwen-1B|1e-4|0
-Llama-8B|1e-5|1
-Llama-8B|3e-5|1
-Llama-8B|5e-5|1
-Llama-8B|7e-5|1
-Llama-8B|9e-5|1
-Llama-8B|1e-4|1
-Qwen-8B|1e-5|1
-Qwen-8B|3e-5|1
-Qwen-8B|5e-5|1
-Qwen-8B|7e-5|1
-Qwen-8B|9e-5|1
-Qwen-8B|1e-4|1
+Llama-1B|single_one|1e-5|0
+Llama-1B|single_one|3e-5|0
+Llama-1B|single_one|5e-5|0
+Llama-1B|single_one|7e-5|0
+Llama-1B|single_one|9e-5|0
+Llama-1B|single_one|1e-4|0
+Llama-1B|coin|1e-5|0
+Llama-1B|coin|3e-5|0
+Llama-1B|coin|5e-5|0
+Llama-1B|coin|7e-5|0
+Llama-1B|coin|9e-5|0
+Llama-1B|coin|1e-4|0
+Qwen-1B|single_one|1e-5|0
+Qwen-1B|single_one|3e-5|0
+Qwen-1B|single_one|5e-5|0
+Qwen-1B|single_one|7e-5|0
+Qwen-1B|single_one|9e-5|0
+Qwen-1B|single_one|1e-4|0
+Qwen-1B|coin|1e-5|0
+Qwen-1B|coin|3e-5|0
+Qwen-1B|coin|5e-5|0
+Qwen-1B|coin|7e-5|0
+Qwen-1B|coin|9e-5|0
+Qwen-1B|coin|1e-4|0
+Llama-8B|single_one|1e-5|1
+Llama-8B|single_one|3e-5|1
+Llama-8B|single_one|5e-5|1
+Llama-8B|single_one|7e-5|1
+Llama-8B|single_one|9e-5|1
+Llama-8B|single_one|1e-4|1
+Llama-8B|coin|1e-5|1
+Llama-8B|coin|3e-5|1
+Llama-8B|coin|5e-5|1
+Llama-8B|coin|7e-5|1
+Llama-8B|coin|9e-5|1
+Llama-8B|coin|1e-4|1
+Qwen-8B|single_one|1e-5|1
+Qwen-8B|single_one|3e-5|1
+Qwen-8B|single_one|5e-5|1
+Qwen-8B|single_one|7e-5|1
+Qwen-8B|single_one|9e-5|1
+Qwen-8B|single_one|1e-4|1
+Qwen-8B|coin|1e-5|1
+Qwen-8B|coin|3e-5|1
+Qwen-8B|coin|5e-5|1
+Qwen-8B|coin|7e-5|1
+Qwen-8B|coin|9e-5|1
+Qwen-8B|coin|1e-4|1
 EOF
 )
 
 if [ -z "$TASK_INDEX" ]; then
     printf '%s\n' "Error: no array index found. Submit with qsub so PBS_ARRAY_INDEX is set, or pass TASK_INDEX=<n> for a local dry run." >&2
+    printf '%s\n' "PBS-related env vars present:" >&2
+    env | grep -i pbs | sort >&2 || true
     exit 1
 fi
 
 RUN_SPEC=$(printf '%s\n' "$RUN_MATRIX" | sed -n "${TASK_INDEX}p")
 if [ -z "$RUN_SPEC" ]; then
-    printf '%s\n' "Error: TASK_INDEX ${TASK_INDEX} is out of range for the 24 configured runs." >&2
+    printf '%s\n' "Error: TASK_INDEX ${TASK_INDEX} is out of range for the 48 configured runs." >&2
     exit 1
 fi
 
-IFS='|' read -r MODEL_NAME LR IS_LARGE <<EOF
+IFS='|' read -r MODEL_NAME BATCH_MODE LR IS_LARGE <<EOF
 $RUN_SPEC
 EOF
 
