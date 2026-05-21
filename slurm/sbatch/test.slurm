@@ -18,7 +18,7 @@
 # sbatch --job-name=<run_name> slurm/sbatch/test.slurm <model_name>
 #
 # Arguments:
-#   <model_name>  - One of the models defined in models.py (e.g., Llama-1B, Llama-3B, Qwen-1B)
+#   <model_name>  - One of the models defined in models.py (e.g., Llama-1B, Llama-8B, Qwen-1B, Qwen-8B)
 #   <run_name>    - Specified via --job-name, used for wandb run name and checkpoint saving
 #
 # Example:

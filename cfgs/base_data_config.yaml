@@ -2,7 +2,7 @@
 
 # REQUIRED: You must specify model_name
 # Example: tune run --config cfgs/base_config.yaml model_name=Llama-1B
-# Available models: Llama-1B, Llama-3B, Qwen-1B
+# Available models: Llama-1B, Llama-8B, Qwen-1B, Qwen-8B
 model_name: null
 
 ### Shared config

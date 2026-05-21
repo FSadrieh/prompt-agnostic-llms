@@ -3,7 +3,7 @@
 # 
 # REQUIRED: You must specify model_name and run_name
 # Example: tune run --config cfgs/base_config.yaml model_name=Llama-1B run_name=debug
-# Available models: Llama-1B, Llama-3B, Qwen-1B
+# Available models: Llama-1B, Llama-8B, Qwen-1B, Qwen-8B
 model_name: null
 # The run_name is not needed if offline=True. It will be used for the wandb run name and checkpoint saving.
 # If you are using run_test. Please use the run_name of the model you want to test. The correct checkpoint is loaded automatically.
