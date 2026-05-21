@@ -4,7 +4,6 @@
 #PBS -l walltime=12:00:00
 #PBS -P gcg51557
 #PBS -S /bin/bash
-#PBS -J 1-20
 
 # cd ${PBS_O_WORKDIR}
 
