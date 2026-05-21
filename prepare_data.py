@@ -127,13 +127,30 @@ class DataPreparer:
         else:
             self.save_prepared_dataset(prepared_dataset, split, data_args)
 
+    def _get_split_datasets(self, split: str) -> list[tuple[str, str | None, str, bool]]:
+        """Return the datasets for one split, skipping invalid indexed requests gracefully."""
+        datasets = DATASETS["all"][split]
+        if self.cfg.idx is None:
+            return datasets
+
+        if self.cfg.idx < 0 or self.cfg.idx >= len(datasets):
+            logger.info(
+                f"Skipping split={split} for idx={self.cfg.idx}: split only has {len(datasets)} datasets defined."
+            )
+            return []
+
+        return [datasets[self.cfg.idx]]
+
     def _merge_all_batch_modes(self, split: str, data_args: dict) -> None:
         """Merge individual datasets into one combined dataset per batch_mode.
 
         Called after all individual datasets are saved to disk. Processes one
         batch_mode at a time so at most 48 datasets are in memory simultaneously.
         """
-        datasets_list = DATASETS["all"][split] if self.cfg.idx is None else [DATASETS["all"][split][self.cfg.idx]]
+        datasets_list = self._get_split_datasets(split)
+        if not datasets_list:
+            logger.info(f"No datasets to merge for split={split} and idx={self.cfg.idx}. Skipping merge.")
+            return
 
         for batch_mode in BATCH_MODES:
             if batch_mode == "all":
@@ -210,7 +227,10 @@ class DataPreparer:
 
     def prepare_individual_datasets(self, split: str, data_args: dict) -> Dataset | None:
         """Handles individual datasets by tokenizing and saving them to disk."""
-        datasets = DATASETS["all"][split] if self.cfg.idx is None else [DATASETS["all"][split][self.cfg.idx]]
+        datasets = self._get_split_datasets(split)
+        if not datasets:
+            logger.info(f"No datasets to prepare for split={split} and idx={self.cfg.idx}. Skipping split.")
+            return None
         if self.cfg.launch_sbatch and not self.cfg.debug:
             if not self.cfg.save_intermediate:
                 raise ValueError("Launching sbatch jobs requires save_intermediate to be True.")
