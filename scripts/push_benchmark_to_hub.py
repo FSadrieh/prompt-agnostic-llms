@@ -12,9 +12,11 @@ Load example:
 import argparse
 from pathlib import Path
 
+import yaml
 from datasets import load_from_disk
 
-BASE = Path("/sc/projects/sci-aisc/prompt-agnostic-llms/data/benchmark")
+_cfg = yaml.safe_load((Path(__file__).parent.parent / "cfgs" / "base_config.yaml").read_text())
+BASE = Path(_cfg["project_dir"]) / "data" / _cfg["dataset_name"]
 
 # (split, tokenizer_dir, variant_dir, ...) → (config_name, hf_split, local_path)
 DATASETS = [

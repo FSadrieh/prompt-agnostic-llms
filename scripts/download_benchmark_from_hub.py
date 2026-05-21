@@ -7,9 +7,12 @@ is saved back to BASE/<split>/<tokenizer>_tokenizer/<variant>/<suffix>.
 import argparse
 from pathlib import Path
 
+import yaml
 from datasets import load_dataset
 
-BASE = Path("/sc/projects/sci-aisc/prompt-agnostic-llms/data/benchmark")
+_cfg = yaml.safe_load((Path(__file__).parent.parent / "cfgs" / "base_config.yaml").read_text())
+BASE = Path(_cfg["project_dir"]) / "data" / _cfg["dataset_name"]
+print(BASE)
 
 DATASETS = [
     ("test", "llama3_tokenizer", "batched", "full/32/filtered/all"),
