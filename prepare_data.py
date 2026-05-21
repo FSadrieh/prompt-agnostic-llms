@@ -246,7 +246,7 @@ class DataPreparer:
         prepared_datasets = []
 
         # If we do not launch sbatch jobs we prepare all datasets sequentially to merge them
-        for hf_dataset_id, subset, hf_split, is_old_dataset in tqdm(datasets, desc="Iterating over datasets"):
+        for hf_dataset_id, subset, hf_split, is_old_dataset in tqdm(reversed(datasets), desc="Iterating over datasets"):
             result = prepare(
                 tokenizer=self.tokenizer,
                 batcher=self.batcher,
