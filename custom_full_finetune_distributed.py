@@ -299,6 +299,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._loss_fn = config.instantiate(cfg.loss)
         if isinstance(self._loss_fn, SFTLoss):
             self._loss_fn.set_model_output(self._model_module)
+        self._ignore_index = self._loss_fn.ignore_index
 
         if self._compile_loss:
             training.compile_loss(self._loss_fn, verbose=self._is_rank_zero)
@@ -633,7 +634,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             templates = single_template_batch.pop("templates", None)
             utils.batch_to_device(single_template_batch, self._device)
             # Calculate the number of unmasked tokens in the current batch
-            current_num_tokens = (single_template_batch["labels"] != self._loss_fn.ignore_index).sum()
+            current_num_tokens = (single_template_batch["labels"] != self._ignore_index).sum()
             loss, logits = self._loss_step(single_template_batch)
 
             # Loss is normalized by default so we multiply by the number of tokens
