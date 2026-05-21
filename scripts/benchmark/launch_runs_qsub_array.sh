@@ -1,7 +1,7 @@
 #!/bin/sh
 #PBS -q rt_HF
 #PBS -l select=1
-#PBS -l walltime=12:00:00
+#PBS -l walltime=5:00:00
 #PBS -P gcg51557
 #PBS -S /bin/bash
 
@@ -70,16 +70,6 @@ get_lr() {
 }
 
 RUN_MATRIX=$(cat <<'EOF'
-Llama-1B|single_one|0
-Llama-1B|single_all_random|0
-Llama-1B|single_one_template_per_batch|0
-Llama-1B|single_all_templates_per_batch|0
-Llama-1B|coin|0
-Qwen-1B|single_one|0
-Qwen-1B|single_all_random|0
-Qwen-1B|single_one_template_per_batch|0
-Qwen-1B|single_all_templates_per_batch|0
-Qwen-1B|coin|0
 Llama-8B|single_one|1
 Llama-8B|single_all_random|1
 Llama-8B|single_one_template_per_batch|1
@@ -90,11 +80,21 @@ Qwen-8B|single_all_random|1
 Qwen-8B|single_one_template_per_batch|1
 Qwen-8B|single_all_templates_per_batch|1
 Qwen-8B|coin|1
+Llama-1B|single_one|0
+Llama-1B|single_all_random|0
+Llama-1B|single_one_template_per_batch|0
+Llama-1B|single_all_templates_per_batch|0
+Llama-1B|coin|0
+Qwen-1B|single_one|0
+Qwen-1B|single_all_random|0
+Qwen-1B|single_one_template_per_batch|0
+Qwen-1B|single_all_templates_per_batch|0
+Qwen-1B|coin|0
 EOF
 )
 
 if [ -z "$TASK_INDEX" ]; then
-    printf '%s\n' "Error: no array index found. Submit with qsub so PBS_ARRAY_INDEX is set, or pass TASK_INDEX=<n> for a local dry run." >&2
+    printf '%s\n' "Error: no TASK_INDEX found. Submit via 'bash scripts/benchmark/submit_runs.sh', or directly with 'qsub -v TASK_INDEX=<n> scripts/benchmark/launch_runs_qsub_array.sh'. For a local dry run use 'TASK_INDEX=<n> DRY_RUN=1 bash scripts/benchmark/launch_runs_qsub_array.sh'." >&2
     exit 1
 fi
 
