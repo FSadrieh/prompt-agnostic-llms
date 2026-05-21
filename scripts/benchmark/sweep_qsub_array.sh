@@ -4,10 +4,9 @@
 #PBS -l walltime=3:00:00
 #PBS -P gcg51557
 #PBS -S /bin/bash
-#PBS -J 1-48
 
-# Submit with: qsub sweep_qsub_array.sh
-# Dry-run:     TASK_INDEX=1 DRY_RUN=1 ./sweep_qsub_array.sh
+# Do not submit directly — use submit_sweep.sh which sets TASK_INDEX via -v.
+# Dry-run: TASK_INDEX=1 DRY_RUN=1 ./sweep_qsub_array.sh
 
 if [ -f /etc/profile.d/modules.sh ]; then
     source /etc/profile.d/modules.sh
