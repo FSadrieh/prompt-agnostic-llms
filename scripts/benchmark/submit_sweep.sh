@@ -1,27 +1,25 @@
 #!/bin/bash
-# Submits one qsub job per (model, lr) combination for the LR sweep.
-# Each job runs sweep_qsub_array.sh with TASK_INDEX and BATCH_MODE set via -v.
+# Submits 6 qsub jobs, each running 8 sweep tasks in parallel across all 8 GPUs on the node.
+# Total: 4 models x 2 batch_modes x 6 LRs = 48 tasks, grouped into 6 x 8.
 #
 # Usage:
-#   bash scripts/benchmark/submit_sweep.sh <batch_mode>           # all 24 tasks
-#   bash scripts/benchmark/submit_sweep.sh <batch_mode> 1        # task 1 only (for testing)
-#   bash scripts/benchmark/submit_sweep.sh <batch_mode> 1 6      # tasks 1 through 6
-#
-# Examples:
-#   bash scripts/benchmark/submit_sweep.sh single_one
-#   bash scripts/benchmark/submit_sweep.sh coin 1 1
+#   bash scripts/benchmark/submit_sweep.sh        # all 6 jobs (48 tasks)
+#   bash scripts/benchmark/submit_sweep.sh 1 1    # first job only (tasks 1-8, for testing)
 
 set -euo pipefail
 
-BATCH_MODE=${1:?Usage: $0 <batch_mode> [first_task] [last_task]   e.g. $0 single_one}
-FIRST_TASK=${2:-1}
-LAST_TASK=${3:-24}
+TASKS_PER_JOB=8
+TOTAL_TASKS=48
+
+FIRST_JOB=${1:-1}
+LAST_JOB=${2:-$((TOTAL_TASKS / TASKS_PER_JOB))}
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 JOB_SCRIPT="${SCRIPT_DIR}/sweep_qsub_array.sh"
 
-for i in $(seq "$FIRST_TASK" "$LAST_TASK"); do
-    echo "Submitting sweep task ${i} (BATCH_MODE=${BATCH_MODE}) ..."
-    qsub -v TASK_INDEX="${i}",BATCH_MODE="${BATCH_MODE}" "${JOB_SCRIPT}"
+for job in $(seq "$FIRST_JOB" "$LAST_JOB"); do
+    first=$(( (job - 1) * TASKS_PER_JOB + 1 ))
+    last=$(( job * TASKS_PER_JOB ))
+    printf 'Submitting job %s (tasks %s-%s) ...\n' "$job" "$first" "$last"
+    qsub -v FIRST_TASK="${first}",LAST_TASK="${last}" "${JOB_SCRIPT}"
 done
-
