@@ -5,8 +5,8 @@
 #PBS -P gcg51557
 #PBS -S /bin/bash
 
-# Do not submit directly — use submit_sweep.sh which sets TASK_INDEX via -v.
-# Dry-run: TASK_INDEX=1 DRY_RUN=1 ./sweep_qsub_array.sh
+# Do not submit directly — use submit_sweep.sh which sets FIRST_TASK/LAST_TASK via -v.
+# Dry-run: FIRST_TASK=1 LAST_TASK=8 DRY_RUN=1 ./sweep_qsub_array.sh
 
 if [ -f /etc/profile.d/modules.sh ]; then
     source /etc/profile.d/modules.sh
@@ -18,7 +18,8 @@ set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PROJECT_ROOT=$(CDPATH= cd -- "${SCRIPT_DIR}/../.." && pwd)
 DRY_RUN=${DRY_RUN:-0}
-TASK_INDEX=${PBS_ARRAY_INDEX:-${PBS_ARRAYID:-${PBS_ARRAY_ID:-${TASK_INDEX:-}}}}
+FIRST_TASK=${FIRST_TASK:-1}
+LAST_TASK=${LAST_TASK:-8}
 
 if [ -n "${PBS_O_WORKDIR:-}" ]; then
     cd "${PBS_O_WORKDIR}"
@@ -28,6 +29,11 @@ fi
 
 if [ -f ".venv/bin/activate" ]; then
     . ".venv/bin/activate"
+fi
+
+if ! command -v tune >/dev/null 2>&1; then
+    printf '%s\n' "Error: 'tune' was not found in PATH. Activate the project environment before submitting." >&2
+    exit 1
 fi
 
 # Matrix: MODEL_NAME | BATCH_MODE | LR | IS_LARGE (1 = add lora=1)
@@ -84,50 +90,42 @@ Qwen-8B|coin|1e-4|1
 EOF
 )
 
-if [ -z "$TASK_INDEX" ]; then
-    printf '%s\n' "Error: no array index found. Submit with qsub so PBS_ARRAY_INDEX is set, or pass TASK_INDEX=<n> for a local dry run." >&2
-    printf '%s\n' "PBS-related env vars present:" >&2
-    env | grep -i pbs | sort >&2 || true
-    exit 1
-fi
+gpu=0
+for TASK_INDEX in $(seq "$FIRST_TASK" "$LAST_TASK"); do
+    RUN_SPEC=$(printf '%s\n' "$RUN_MATRIX" | sed -n "${TASK_INDEX}p")
+    if [ -z "$RUN_SPEC" ]; then
+        printf '%s\n' "Error: TASK_INDEX ${TASK_INDEX} is out of range for the 48 configured runs." >&2
+        exit 1
+    fi
 
-RUN_SPEC=$(printf '%s\n' "$RUN_MATRIX" | sed -n "${TASK_INDEX}p")
-if [ -z "$RUN_SPEC" ]; then
-    printf '%s\n' "Error: TASK_INDEX ${TASK_INDEX} is out of range for the 48 configured runs." >&2
-    exit 1
-fi
-
-IFS='|' read -r MODEL_NAME BATCH_MODE LR IS_LARGE <<EOF
+    IFS='|' read -r MODEL_NAME BATCH_MODE LR IS_LARGE <<EOF
 $RUN_SPEC
 EOF
 
-JOB_NAME="sweep-${BATCH_MODE}-${MODEL_NAME}-${LR}"
+    JOB_NAME="sweep-${BATCH_MODE}-${MODEL_NAME}-${LR}"
 
-set -- model_name="${MODEL_NAME}" run_name="${JOB_NAME}" batch_mode="${BATCH_MODE}" \
-       optimizer.lr="${LR}" run_test_after_training=0 max_steps_per_epoch=2000 run_val_every_n_steps=500
+    set -- model_name="${MODEL_NAME}" run_name="${JOB_NAME}" batch_mode="${BATCH_MODE}" \
+           optimizer.lr="${LR}" run_test_after_training=0 max_steps_per_epoch=2000 run_val_every_n_steps=500
 
-if [ "$IS_LARGE" = "1" ]; then
-    set -- "$@" lora=1
+    if [ "$IS_LARGE" = "1" ]; then
+        set -- "$@" lora=1
+    fi
+
+    if [ "$BATCH_MODE" = "coin" ]; then
+        set -- "$@" template_mode=majority
+    fi
+
+    printf 'Task %s → GPU %s: %s\n' "$TASK_INDEX" "$gpu" "$JOB_NAME"
+
+    if [ "$DRY_RUN" = "1" ]; then
+        printf '+ CUDA_VISIBLE_DEVICES=%s tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml %s\n' "$gpu" "$*"
+    else
+        CUDA_VISIBLE_DEVICES=$gpu tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml "$@" &
+    fi
+
+    gpu=$((gpu + 1))
+done
+
+if [ "$DRY_RUN" = "0" ]; then
+    wait
 fi
-
-if [ "$BATCH_MODE" = "coin" ]; then
-    set -- "$@" template_mode=majority
-fi
-
-printf 'Array task %s launching %s\n' "$TASK_INDEX" "$JOB_NAME"
-
-if [ "$DRY_RUN" = "1" ]; then
-    printf '+'
-    for arg in tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml "$@"; do
-        printf ' %s' "$arg"
-    done
-    printf '\n'
-    exit 0
-fi
-
-if ! command -v tune >/dev/null 2>&1; then
-    printf '%s\n' "Error: 'tune' was not found in PATH. Activate the project environment before submitting." >&2
-    exit 1
-fi
-
-exec tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml "$@"
