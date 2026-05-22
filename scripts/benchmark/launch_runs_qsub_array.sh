@@ -45,24 +45,28 @@ get_lr() {
             case "$METHOD" in
                 single_one|single_all_random|single_one_template_per_batch|single_all_templates_per_batch) LR="2e-5" ;;
                 coin) LR="2e-5" ;;
+                ppcl) LR="2e-5" ;;
             esac
             ;;
         Qwen-1B)
             case "$METHOD" in
                 single_one|single_all_random|single_one_template_per_batch|single_all_templates_per_batch) LR="2e-5" ;;
                 coin) LR="2e-5" ;;
+                ppcl) LR="2e-5" ;;
             esac
             ;;
         Llama-8B)
             case "$METHOD" in
                 single_one|single_all_random|single_one_template_per_batch|single_all_templates_per_batch) LR="2e-5" ;;
                 coin) LR="2e-5" ;;
+                ppcl) LR="2e-5" ;;
             esac
             ;;
         Qwen-8B)
             case "$METHOD" in
                 single_one|single_all_random|single_one_template_per_batch|single_all_templates_per_batch) LR="2e-5" ;;
                 coin) LR="2e-5" ;;
+                ppcl) LR="2e-5" ;;
             esac
             ;;
     esac
@@ -101,7 +105,7 @@ fi
 
 RUN_SPEC=$(printf '%s\n' "$RUN_MATRIX" | sed -n "${TASK_INDEX}p")
 if [ -z "$RUN_SPEC" ]; then
-    printf '%s\n' "Error: TASK_INDEX ${TASK_INDEX} is out of range for the 20 configured runs." >&2
+    printf '%s\n' "Error: TASK_INDEX ${TASK_INDEX} is out of range for the 24 configured runs." >&2
     exit 1
 fi
 
@@ -115,7 +119,10 @@ lr=$(get_lr "$MODEL_NAME" "$BATCH_MODE")
 set -- model_name="${MODEL_NAME}" run_name="${JOB_NAME}" batch_mode="${BATCH_MODE}"
 
 if [ "$IS_LARGE" = "1" ]; then
-    set -- "$@" lora=1
+    set -- "$@" lora=1 train_micro_batch_size=32
+    NUMGPU=2
+else
+    NUMGPU=1
 fi
 
 if [ "$BATCH_MODE" = "coin" ]; then
@@ -130,7 +137,7 @@ printf 'Array task %s launching %s\n' "$TASK_INDEX" "$JOB_NAME"
 
 if [ "$DRY_RUN" = "1" ]; then
     printf '+'
-    for arg in tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml "$@"; do
+    for arg in tune run --nnodes $NUMGPU --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml "$@"; do
         printf ' %s' "$arg"
     done
     printf '\n'
@@ -142,5 +149,5 @@ if ! command -v tune >/dev/null 2>&1; then
     exit 1
 fi
 
-exec tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml "$@"
+exec tune run --nnodes 1 --nproc-per-node $NUMGPU src/baselines/baseline_trainer.py --config cfgs/base_config.yaml "$@"
 
