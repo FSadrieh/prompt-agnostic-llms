@@ -16,8 +16,7 @@ set -euo pipefail
 # Runs exactly one benchmark command per Slurm array task using two GPUs.
 # CUDA_VISIBLE_DEVICES is intentionally omitted so Slurm manages GPU visibility.
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+PROJECT_ROOT="/home/xstefan3/prompt-agnostic-llms"
 VENV_ACTIVATE="${PROJECT_ROOT}/.venv/bin/activate"
 
 if [[ ! -f "${VENV_ACTIVATE}" ]]; then
