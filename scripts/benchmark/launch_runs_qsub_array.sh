@@ -1,5 +1,5 @@
 #!/bin/sh
-#PBS -v RTYPE=rt_HG  # Note: this is overridden by -v from submit_runs.sh
+##PBS -v RTYPE=rt_HG  # Note: this is overridden by -v from submit_runs.sh
 #PBS -l select=1
 #PBS -l walltime=10:00:00
 #PBS -P gcg51557
@@ -136,7 +136,7 @@ set -- model_name="${MODEL_NAME}" run_name="${JOB_NAME}" batch_mode="${BATCH_MOD
 
 if [ "$IS_LARGE" = "1" ]; then
     set -- "$@" lora=1 train_micro_batch_size=32
-    NUMGPU=2
+    NUMGPU=8
 else
     NUMGPU=1
 fi
