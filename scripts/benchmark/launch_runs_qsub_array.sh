@@ -1,9 +1,11 @@
 #!/bin/sh
+#PBS -N 0296_gated_attn
 ##PBS -v RTYPE=rt_HG  # Note: this is overridden by -v from submit_runs.sh
 #PBS -l select=1
-#PBS -l walltime=10:00:00
+#PBS -l walltime=24:00:00
 #PBS -P gcg51557
 #PBS -S /bin/bash
+#PBS -l select=1:ngpus=2
 #PBS -q R9920261000
 
 # cd ${PBS_O_WORKDIR}
