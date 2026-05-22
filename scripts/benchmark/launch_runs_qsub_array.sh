@@ -1,5 +1,5 @@
 #!/bin/sh
-#PBS -v RTYPE=rt_HG
+#PBS -v RTYPE=rt_HG  # Note: this is overridden by -v from submit_runs.sh
 #PBS -l select=1
 #PBS -l walltime=10:00:00
 #PBS -P gcg51557
