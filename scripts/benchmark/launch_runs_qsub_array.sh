@@ -35,13 +35,28 @@ fi
 
 . "${VENV_ACTIVATE}"
 
-CUDA_VISIBLE_DEVICES=0 tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-1B run_name=Llama-1B_single_all_random train_micro_batch_size=64 optimizer.lr=5e-05 &
-CUDA_VISIBLE_DEVICES=1 tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-1B run_name=Llama-1B_single_all_templates_per_batch train_micro_batch_size=64 optimizer.lr=5e-05 &
-CUDA_VISIBLE_DEVICES=2 tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-1B run_name=Llama-1B_single_one train_micro_batch_size=64 optimizer.lr=5e-05 &
-CUDA_VISIBLE_DEVICES=3 tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-1B run_name=Llama-1B_single_one_template_per_batch train_micro_batch_size=64 optimizer.lr=5e-05 &
-CUDA_VISIBLE_DEVICES=4 tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-1B run_name=Qwen-1B_single_all_random train_micro_batch_size=64 optimizer.lr=3e-05 &
-CUDA_VISIBLE_DEVICES=5 tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-1B run_name=Qwen-1B_single_all_templates_per_batch train_micro_batch_size=64 optimizer.lr=3e-05 &
-CUDA_VISIBLE_DEVICES=6 tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-1B run_name=Qwen-1B_single_one train_micro_batch_size=64 optimizer.lr=3e-05 &
-CUDA_VISIBLE_DEVICES=7 tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-1B run_name=Qwen-1B_single_one_template_per_batch train_micro_batch_size=64 optimizer.lr=3e-05 &
+case "${GROUP:?GROUP variable not set}" in
+    1)
+        CUDA_VISIBLE_DEVICES=0 tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-1B batch_mode=single_all_random run_name=Llama-1B_single_all_random train_micro_batch_size=64 optimizer.lr=5e-05 &
+        CUDA_VISIBLE_DEVICES=1 tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-1B batch_mode=single_all_templates_per_batch run_name=Llama-1B_single_all_templates_per_batch train_micro_batch_size=64 optimizer.lr=5e-05 &
+        CUDA_VISIBLE_DEVICES=2 tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-1B batch_mode=single_one run_name=Llama-1B_single_one train_micro_batch_size=64 optimizer.lr=5e-05 &
+        CUDA_VISIBLE_DEVICES=3 tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-1B batch_mode=single_one_template_per_batch run_name=Llama-1B_single_one_template_per_batch train_micro_batch_size=64 optimizer.lr=5e-05 &
+        CUDA_VISIBLE_DEVICES=4 tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-1B batch_mode=single_all_random run_name=Qwen-1B_single_all_random train_micro_batch_size=64 optimizer.lr=3e-05 &
+        CUDA_VISIBLE_DEVICES=5 tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-1B batch_mode=single_all_templates_per_batch run_name=Qwen-1B_single_all_templates_per_batch train_micro_batch_size=64 optimizer.lr=3e-05 &
+        CUDA_VISIBLE_DEVICES=6 tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-1B batch_mode=single_one run_name=Qwen-1B_single_one train_micro_batch_size=64 optimizer.lr=3e-05 &
+        CUDA_VISIBLE_DEVICES=7 tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-1B batch_mode=single_one_template_per_batch run_name=Qwen-1B_single_one_template_per_batch train_micro_batch_size=64 optimizer.lr=3e-05 &
+        ;;
+    2)
+        CUDA_VISIBLE_DEVICES=0 tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-1B batch_mode=coin run_name=Llama-1B_coin train_micro_batch_size=64 template_mode=majority optimizer.lr=7e-05 &
+        CUDA_VISIBLE_DEVICES=1 tune run --nnodes 1 --nproc-per-node 1 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-1B batch_mode=coin run_name=Qwen-1B_coin train_micro_batch_size=64 template_mode=majority optimizer.lr=5e-05 &
+        CUDA_VISIBLE_DEVICES=2,3 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-8B batch_mode=single_one run_name=Qwen-8B_single_one train_micro_batch_size=16 lora=True optimizer.lr=1e-05 &
+        CUDA_VISIBLE_DEVICES=4,5 tune run --nnodes 1 --nproc-per-node 4 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-8B batch_mode=single_all_random run_name=Qwen-8B_single_all_random train_micro_batch_size=16 lora=True optimizer.lr=1e-05 &
+        CUDA_VISIBLE_DEVICES=6,7 tune run --nnodes 1 --nproc-per-node 4 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-8B batch_mode=single_all_templates_per_batch run_name=Qwen-8B_single_all_templates_per_batch train_micro_batch_size=16 lora=True optimizer.lr=1e-05 &
+        ;;
+    *)
+        printf '%s\n' "Error: unknown group '${GROUP}'" >&2
+        exit 1
+        ;;
+esac
 
 wait
