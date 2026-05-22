@@ -5,6 +5,7 @@
 #PBS -P gcg51557
 #PBS -S /bin/bash
 #PBS -l select=1:ngpus=2
+#PBS -q R9920261000
 
 # cd ${PBS_O_WORKDIR}
 
