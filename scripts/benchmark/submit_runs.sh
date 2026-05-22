@@ -17,6 +17,6 @@ LAST_TASK=${2:-20}
 
 for i in $(seq "$FIRST_TASK" "$LAST_TASK"); do
     echo "Submitting task ${i} ..."
-    qsub -v RTYPE=rt_HG,TASK_INDEX="${i}" "${JOB_SCRIPT}"
+    qsub -v RTYPE=rt_HF,TASK_INDEX="${i}" "${JOB_SCRIPT}"
 done
 
