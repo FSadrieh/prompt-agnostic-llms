@@ -1,13 +1,16 @@
 #!/bin/sh
+#PBS -N 0296_gated_attn
 ##PBS -v RTYPE=rt_HG  # Note: this is overridden by -v from submit_runs.sh
 #PBS -l select=1
-#PBS -l walltime=10:00:00
+#PBS -l walltime=24:00:00
 #PBS -P gcg51557
 #PBS -S /bin/bash
 #PBS -l select=1:ngpus=2
 #PBS -q R9920261000
 
 # cd ${PBS_O_WORKDIR}
+
+nvidia-smi
 
 if [ -f /etc/profile.d/modules.sh ]; then
     source /etc/profile.d/modules.sh
@@ -44,15 +47,15 @@ get_lr() {
     case "$MODEL" in
         Llama-1B)
             case "$METHOD" in
-                single_one|single_all_random|single_one_template_per_batch|single_all_templates_per_batch) LR="2e-5" ;;
-                coin) LR="2e-5" ;;
+                single_one|single_all_random|single_one_template_per_batch|single_all_templates_per_batch) LR="5e-5" ;;
+                coin) LR="7e-5" ;;
                 ppcl) LR="2e-5" ;;
             esac
             ;;
         Qwen-1B)
             case "$METHOD" in
-                single_one|single_all_random|single_one_template_per_batch|single_all_templates_per_batch) LR="2e-5" ;;
-                coin) LR="2e-5" ;;
+                single_one|single_all_random|single_one_template_per_batch|single_all_templates_per_batch) LR="3e-5" ;;
+                coin) LR="5e-5" ;;
                 ppcl) LR="2e-5" ;;
             esac
             ;;
@@ -136,7 +139,7 @@ set -- model_name="${MODEL_NAME}" run_name="${JOB_NAME}" batch_mode="${BATCH_MOD
 
 if [ "$IS_LARGE" = "1" ]; then
     set -- "$@" lora=1 train_micro_batch_size=32
-    NUMGPU=8
+    NUMGPU=2
 else
     NUMGPU=1
 fi
