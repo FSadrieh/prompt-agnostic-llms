@@ -723,7 +723,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._profiler.start()
 
         if self._run_test:
-            self.validate("test", test_on_val_data=self.test_on_val_data)
+            self.validate("test", test_on_val_data=self.test_on_val_data, full_dataset=True)
             self._profiler.stop()
             return
 

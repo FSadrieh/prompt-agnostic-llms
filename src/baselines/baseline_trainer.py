@@ -67,7 +67,10 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
 
     @staticmethod
     def _js_divergence(p: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
-        m = 0.5 * (p + q)
+        eps = torch.finfo(p.dtype).tiny
+        p = p.clamp_min(eps)
+        q = q.clamp_min(eps)
+        m = (0.5 * (p + q)).clamp_min(eps)
         kl_pm = (p * (p.log() - m.log())).sum()
         kl_qm = (q * (q.log() - m.log())).sum()
         return 0.5 * (kl_pm + kl_qm)
@@ -146,6 +149,10 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
         running_loss = 0
         running_num_tokens = 0
         running_log_losses = self.get_running_loss()
+
+        if self._run_test:
+            self.validate("test", test_on_val_data=self.test_on_val_data, full_dataset=True)
+            return
 
         self._profiler.start()
         for curr_epoch in range(self.total_epochs):
