@@ -30,14 +30,14 @@ cd "${PROJECT_ROOT}"
 source "${VENV_ACTIVATE}"
 
 COMMANDS=(
-    'tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-1B batch_mode=single_all_random run_name=Llama-1B_single_all_random train_micro_batch_size=32 optimizer.lr=5e-05'
-    'tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-1B batch_mode=single_all_templates_per_batch run_name=Llama-1B_single_all_templates_per_batch train_micro_batch_size=32 optimizer.lr=5e-05'
-    'tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-1B batch_mode=single_one run_name=Llama-1B_single_one train_micro_batch_size=32 optimizer.lr=5e-05'
     'tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-1B batch_mode=single_one_template_per_batch run_name=Llama-1B_single_one_template_per_batch train_micro_batch_size=32 optimizer.lr=5e-05'
-    'tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-1B batch_mode=single_all_random run_name=Qwen-1B_single_all_random train_micro_batch_size=32 optimizer.lr=3e-05'
-    'tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-1B batch_mode=single_all_templates_per_batch run_name=Qwen-1B_single_all_templates_per_batch train_micro_batch_size=32 optimizer.lr=3e-05'
-    'tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-1B batch_mode=single_one run_name=Qwen-1B_single_one train_micro_batch_size=32 optimizer.lr=3e-05'
+    'tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-1B batch_mode=single_one run_name=Llama-1B_single_one train_micro_batch_size=32 optimizer.lr=5e-05'
+    'tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-1B batch_mode=single_all_templates_per_batch run_name=Llama-1B_single_all_templates_per_batch train_micro_batch_size=32 optimizer.lr=5e-05'
+    'tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-1B batch_mode=single_all_random run_name=Llama-1B_single_all_random train_micro_batch_size=32 optimizer.lr=5e-05'
     'tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-1B batch_mode=single_one_template_per_batch run_name=Qwen-1B_single_one_template_per_batch train_micro_batch_size=32 optimizer.lr=3e-05'
+    'tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-1B batch_mode=single_one run_name=Qwen-1B_single_one train_micro_batch_size=32 optimizer.lr=3e-05'
+    'tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-1B batch_mode=single_all_templates_per_batch run_name=Qwen-1B_single_all_templates_per_batch train_micro_batch_size=32 optimizer.lr=3e-05'
+    'tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-1B batch_mode=single_all_random run_name=Qwen-1B_single_all_random train_micro_batch_size=32 optimizer.lr=3e-05'
     'tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-1B batch_mode=coin run_name=Llama-1B_coin train_micro_batch_size=32 template_mode=majority optimizer.lr=7e-05'
     'tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-1B batch_mode=coin run_name=Qwen-1B_coin train_micro_batch_size=32 template_mode=majority optimizer.lr=5e-05'
 )
