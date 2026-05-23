@@ -251,7 +251,7 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
         if self._run_test_after_training:
             checkpoint_dict = self._checkpointer.prepare_for_post_training_test()
             self._model_module.load_state_dict(checkpoint_dict[training.MODEL_KEY])
-            self.validate("test", test_on_val_data=self.test_on_val_data)
+            self.validate("test", test_on_val_data=False, full_dataset=True)
 
 
 @config.parse
