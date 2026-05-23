@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from collections import defaultdict
 from glob import glob
 from pathlib import Path
@@ -10,11 +9,16 @@ from typing import Any
 
 import pandas as pd
 import yaml
+from datasets import Dataset, load_dataset
+from huggingface_hub import HfApi, hf_hub_download, list_repo_files
+from huggingface_hub.utils import RepositoryNotFoundError
 from torchmetrics.text import ROUGEScore
 from tqdm import tqdm
 
 _cfg = yaml.safe_load((Path(__file__).parent.parent.parent / "cfgs" / "base_config.yaml").read_text())
 PROJECT_DIR = Path(_cfg["project_dir"])
+
+HF_RESULTS_REPO = "prompt-agnostic-language-models/pal-results"
 
 ROUGE = ROUGEScore(rouge_keys=("rougeL",))
 
@@ -124,6 +128,44 @@ def _compute_summary(df: pd.DataFrame, rouge_threshold: float = 0.5) -> dict:
     return {"overall": overall, "per_dataset": per_dataset, "per_template": per_template}
 
 
+def _hf_config_name(run_name: str, split: str) -> str:
+    return f"{run_name}__{split}"
+
+
+def _hf_summary_path(run_name: str, split: str) -> str:
+    return f"{run_name}/{split}/summary.json"
+
+
+def _results_exist_on_hf(run_name: str, split: str) -> bool:
+    try:
+        files = list(list_repo_files(HF_RESULTS_REPO, repo_type="dataset"))
+        return _hf_summary_path(run_name, split) in files
+    except (RepositoryNotFoundError, Exception):
+        return False
+
+
+def _load_from_hf(run_name: str, split: str) -> tuple[pd.DataFrame, dict]:
+    df = load_dataset(HF_RESULTS_REPO, _hf_config_name(run_name, split), split="train").to_pandas()
+    local_summary = hf_hub_download(HF_RESULTS_REPO, _hf_summary_path(run_name, split), repo_type="dataset")
+    with open(local_summary, encoding="utf-8") as f:
+        summary = json.load(f)
+    return df, summary
+
+
+def _upload_to_hf(df: pd.DataFrame, summary: dict, run_name: str, split: str) -> None:
+    api = HfApi()
+    api.create_repo(HF_RESULTS_REPO, repo_type="dataset", private=True, exist_ok=True)
+    Dataset.from_pandas(df).push_to_hub(
+        HF_RESULTS_REPO, config_name=_hf_config_name(run_name, split), split="train", private=True
+    )
+    api.upload_file(
+        path_or_fileobj=json.dumps(summary, indent=4).encode("utf-8"),
+        path_in_repo=_hf_summary_path(run_name, split),
+        repo_id=HF_RESULTS_REPO,
+        repo_type="dataset",
+    )
+
+
 def get_generation_results(run_name: str, model_name: str, split: str) -> tuple[dict[str, Any], Path]:
     root_dir = f"{PROJECT_DIR}/artifacts/{model_name}/{run_name}"
     if split == "test":
@@ -149,14 +191,24 @@ def build_results(
     run_name: str, model_name: str | None, split: str, overwrite: bool = False, rouge_threshold: float = 0.5
 ) -> tuple[pd.DataFrame, dict]:
     out_dir = Path(PROJECT_DIR) / "results" / run_name / split
-    os.makedirs(out_dir, exist_ok=True)
     parquet_path = out_dir / "scores.parquet"
     summary_path = out_dir / "summary.json"
-    if parquet_path.exists() and summary_path.exists() and not overwrite:
-        df = pd.read_parquet(parquet_path)
-        with open(summary_path, encoding="utf-8") as f:
-            summary = json.load(f)
-        return df, summary
+
+    if not overwrite:
+        if _results_exist_on_hf(run_name, split):
+            df, summary = _load_from_hf(run_name, split)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            df.to_parquet(parquet_path, index=False)
+            with open(summary_path, "w", encoding="utf-8") as f:
+                json.dump(summary, f, indent=4)
+            return df, summary
+
+        if parquet_path.exists() and summary_path.exists():
+            df = pd.read_parquet(parquet_path)
+            with open(summary_path, encoding="utf-8") as f:
+                summary = json.load(f)
+            _upload_to_hf(df, summary, run_name, split)
+            return df, summary
 
     if not model_name:
         raise ValueError(
@@ -177,6 +229,7 @@ def build_results(
     with open(source_file, "w", encoding="utf-8") as f:
         json.dump(enriched_payload, f)
 
+    _upload_to_hf(df, summary, run_name, split)
     return df, summary
 
 

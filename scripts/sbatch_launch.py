@@ -87,7 +87,7 @@ def js_sweep(extra_args: dict, num_gpus: int, trainer: str, model_name: str, lr:
     extra_args["optimizer.lr"] = lr
     for js in SWEEP_JS:
         run_name = f"{base_run_name}_js{js}"
-        extra_args["js_loss_factor"] = js
+        extra_args["ppcl.js_loss_factor"] = js
         commands.append(build_command(num_gpus, trainer, model_name, run_name, extra_args))
     launch_run(build_sbatch(base_run_name, num_gpus, "\n".join(commands)))
 

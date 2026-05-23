@@ -65,6 +65,9 @@ class Checkpointer:
                 self._logger.warning(
                     f"resume_from_checkpoint=True but no step checkpoints found in {self._output_dir}. Starting from scratch."
                 )
+                # Prevent the checkpoint client from requesting recipe state when loading the base model
+                self._checkpoint_client._resume_from_checkpoint = False
+                self._checkpoint_client._checkpointer = None
             else:
                 self._logger.info(f"Resuming training from checkpoint: {checkpoint_dir}")
                 self.current_checkpoint_dir = checkpoint_dir
