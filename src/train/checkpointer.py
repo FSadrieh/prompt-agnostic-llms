@@ -24,14 +24,11 @@ class Checkpointer:
         self._cfg = cfg
         self._prev_training_state_path: str | None = None
 
-    def _find_last_checkpoint_dir(self) -> str:
-        """Returns the step_N directory with the highest step number in output_dir."""
+    def _find_last_checkpoint_dir(self) -> str | None:
+        """Returns the step_N directory with the highest step number in output_dir, or None if none exist."""
         checkpoint_dirs = glob(os.path.join(self._output_dir, "step_*"))
         if not checkpoint_dirs:
-            raise RuntimeError(
-                f"resume_from_checkpoint=True but no step checkpoints found in {self._output_dir}. "
-                "Run at least one training step before resuming."
-            )
+            return None
         return max(checkpoint_dirs, key=lambda x: int(x.split("step_")[-1]))
 
     def save_training_state(
@@ -64,26 +61,31 @@ class Checkpointer:
         # Resume training from the latest saved checkpoint
         if self._cfg.get("resume_from_checkpoint", False) and not self._cfg.run_test:
             checkpoint_dir = self._find_last_checkpoint_dir()
-            self._logger.info(f"Resuming training from checkpoint: {checkpoint_dir}")
-            self.current_checkpoint_dir = checkpoint_dir
-            self._point_checkpoint_client_to(checkpoint_dir)
-            checkpoint_dict = self._checkpoint_client.load_base_checkpoint()
-            training_state_path = os.path.join(checkpoint_dir, "training_state.pt")
-            if os.path.exists(training_state_path):
-                training_state = torch.load(training_state_path, map_location="cpu", weights_only=False)
-                checkpoint_dict["global_step"] = training_state.get("global_step", 0)
-                if "optimizer" in training_state:
-                    checkpoint_dict["optimizer"] = training_state["optimizer"]
-                self._logger.info(f"Restoring global_step={checkpoint_dict['global_step']}")
-            else:
-                dir_name = os.path.basename(checkpoint_dir)
-                inferred_step = int(dir_name.split("step_")[-1]) if dir_name.startswith("step_") else 0
-                checkpoint_dict["global_step"] = inferred_step
+            if checkpoint_dir is None:
                 self._logger.warning(
-                    f"No training_state.pt in {checkpoint_dir}; optimizer state not restored. "
-                    f"Inferred global_step={inferred_step} from directory name."
+                    f"resume_from_checkpoint=True but no step checkpoints found in {self._output_dir}. Starting from scratch."
                 )
-            return checkpoint_dict
+            else:
+                self._logger.info(f"Resuming training from checkpoint: {checkpoint_dir}")
+                self.current_checkpoint_dir = checkpoint_dir
+                self._point_checkpoint_client_to(checkpoint_dir)
+                checkpoint_dict = self._checkpoint_client.load_base_checkpoint()
+                training_state_path = os.path.join(checkpoint_dir, "training_state.pt")
+                if os.path.exists(training_state_path):
+                    training_state = torch.load(training_state_path, map_location="cpu", weights_only=False)
+                    checkpoint_dict["global_step"] = training_state.get("global_step", 0)
+                    if "optimizer" in training_state:
+                        checkpoint_dict["optimizer"] = training_state["optimizer"]
+                    self._logger.info(f"Restoring global_step={checkpoint_dict['global_step']}")
+                else:
+                    dir_name = os.path.basename(checkpoint_dir)
+                    inferred_step = int(dir_name.split("step_")[-1]) if dir_name.startswith("step_") else 0
+                    checkpoint_dict["global_step"] = inferred_step
+                    self._logger.warning(
+                        f"No training_state.pt in {checkpoint_dir}; optimizer state not restored. "
+                        f"Inferred global_step={inferred_step} from directory name."
+                    )
+                return checkpoint_dict
 
         # Default case we just load the base model
         if not self._cfg.run_test or self._cfg.test_base_model:

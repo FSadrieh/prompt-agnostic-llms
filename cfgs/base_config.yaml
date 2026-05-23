@@ -38,7 +38,7 @@ test_on_val_data: False
 checkpoint_selection_metric: val/rougeL_mean_across_datasets
 checkpoint_selection_comparator: greater # Select between 'greater' and 'less' depending on whether higher or lower metric is better
 
-resume_from_checkpoint: false  # If True, resume training from the latest step_N checkpoint in output_dir
+resume_from_checkpoint: true  # Resume from the latest step_N checkpoint if one exists, otherwise start from scratch
 
 checkpointer:
   _component_: torchtune.training.FullModelHFCheckpointer
