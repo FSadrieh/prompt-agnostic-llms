@@ -15,8 +15,10 @@ from huggingface_hub.utils import RepositoryNotFoundError
 from torchmetrics.text import ROUGEScore
 from tqdm import tqdm
 
-_cfg = yaml.safe_load((Path(__file__).parent.parent.parent / "cfgs" / "base_config.yaml").read_text())
-PROJECT_DIR = Path(_cfg["project_dir"])
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_cfg = yaml.safe_load((_REPO_ROOT / "cfgs" / "base_config.yaml").read_text())
+_project_dir = Path(_cfg["project_dir"])
+PROJECT_DIR = (_project_dir if _project_dir.is_absolute() else _REPO_ROOT / _project_dir).resolve()
 
 HF_RESULTS_REPO = "prompt-agnostic-language-models/pal-results"
 
