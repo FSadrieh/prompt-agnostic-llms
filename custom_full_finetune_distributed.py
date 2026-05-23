@@ -337,6 +337,12 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             "validation": cfg.limit_samples_per_dataset_split[1],
             "test": cfg.limit_samples_per_dataset_split[2],
         }
+        if cfg.batch_mode in ["coin", "ppcl"] and cfg.template_mode != "majority":
+            self._logger.warning(
+                f"{cfg.batch_mode} must be used with template_mode 'majority', but got {cfg.template_mode}."
+                "Setting template_mode to 'majority'."
+            )
+            cfg.template_mode = "majority"
 
         dataloaders = get_dataloaders(
             data_location=self._data_location,

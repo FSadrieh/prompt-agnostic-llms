@@ -11,7 +11,6 @@ from tqdm import tqdm
 
 from src.data.utils import check_done, log_done, try_to_load_dataset
 
-
 STORY_CLOZE_FILES = {
     "2016": {
         "validation": "cloze_test_val__spring2016 - cloze_test_ALL_val.csv",
@@ -39,7 +38,6 @@ def get_dataset(
     overwrite: bool,
     seed: int,
     data_args: dict,
-    save_intermediate: bool,
 ) -> tuple[Dataset | None, list[tuple[str, TemplateCollection]] | None, int | None, bool, bool]:
     """
     Try to load a dataset first from batched then tokenized cache, then from raw dataset cache,
@@ -78,7 +76,6 @@ def get_dataset(
         is_old_dataset,
         seed,
         data_args["limit"],
-        save_intermediate,
     )
 
 
@@ -99,7 +96,6 @@ def load_raw_dataset(
     is_old_dataset: bool,
     seed: int,
     limit: int | None,
-    save_intermediate: bool,
 ) -> tuple[Dataset | None, list[tuple[str, TemplateCollection]] | None, int | None, bool, bool]:
     # Step 1:  Try to load raw dataset and templates from the centralized cache
     templates_path = os.path.join(raw_dataset_path, "templates.pkl")
@@ -151,20 +147,19 @@ def load_raw_dataset(
         )
 
     # Step 5: Save everything
-    if save_intermediate:
-        raw_dataset.save_to_disk(raw_dataset_path)
-        log_done(raw_dataset_path)
-        logger.info(f"Saved raw {hf_dataset_id} dataset to centralized cache at {raw_dataset_path}.")
+    raw_dataset.save_to_disk(raw_dataset_path)
+    log_done(raw_dataset_path)
+    logger.info(f"Saved raw {hf_dataset_id} dataset to centralized cache at {raw_dataset_path}.")
 
-        with open(templates_path, "wb") as f:
-            pickle.dump(
-                {
-                    "templates": templates,
-                    "majority_template_count": majority_template_count,
-                },
-                f,
-            )
-        logger.info(f"Saved templates for {hf_dataset_id} to {templates_path}.")
+    with open(templates_path, "wb") as f:
+        pickle.dump(
+            {
+                "templates": templates,
+                "majority_template_count": majority_template_count,
+            },
+            f,
+        )
+    logger.info(f"Saved templates for {hf_dataset_id} to {templates_path}.")
 
     return raw_dataset, templates, majority_template_count, False, False
 
@@ -239,7 +234,7 @@ def _resolve_story_cloze_file(raw_dataset_path: str, subset: str | None, hf_spli
     split_to_file = STORY_CLOZE_FILES[config_name]
     if hf_split not in split_to_file:
         raise ValueError(
-            f"story_cloze subset '{config_name}' does not provide split '{hf_split}'. Available splits: {sorted(split_to_file)}."
+            f"story_cloze subset '{config_name}' does not provide split '{hf_split}'. Splits: {sorted(split_to_file)}."
         )
 
     file_name = split_to_file[hf_split]

@@ -17,19 +17,33 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
         super().__init__(cfg)
         self._grad_scaler = training.scale_grads_
         self._clip_grad_norm = cfg.get("clip_grad_norm", None)
-        if cfg.batch_mode == "coin" and cfg.template_mode != "majority":
-            raise ValueError("Use majority template mode for CoIN")
 
     def setup(self, cfg: DictConfig) -> None:
         super().setup(cfg)
         if self._compile_scale_grads:
             self._grad_scaler = torch.compile(self._grad_scaler, backend=self._compile_backend)
-        if cfg.batch_mode == "coin":
-            coin_loss = CoinLoss(self._loss_fn)
-            self._loss_fn = coin_loss._coin_loss
+        self._loss_train_fn = self.make_loss_fn(cfg.batch_mode)
 
-    def _baseline_step(self, batch: dict[str, torch.Tensor]) -> tuple[float, int]:
-        batch = batch[0]
+        self._ce_loss_factor = cfg.ppcl.ce_loss_factor
+        self._js_loss_factor = cfg.ppcl.js_loss_factor
+        if cfg.batch_mode == "ppcl":
+            self._step_fn = self._ppcl_step
+        else:
+            self._step_fn = self._baseline_step
+
+    def make_loss_fn(self, batch_mode: str) -> torch.nn.Module:
+        def loss_fn(outputs: torch.Tensor, labels: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+            return self._loss_fn(outputs, labels), {}
+
+        def coin_loss_fn(outputs: torch.Tensor, labels: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+            return self.coin_loss._coin_loss(outputs, labels)
+
+        if batch_mode == "coin":
+            self.coin_loss = CoinLoss(self._loss_fn)
+            return coin_loss_fn
+        return loss_fn
+
+    def _model_forward(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor, int, dict[str, torch.Tensor]]:
         if "templates" in batch:
             batch.pop("templates")
         utils.batch_to_device(batch, self._device)
@@ -40,12 +54,83 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
 
         with self.activations_handling_ctx:
             outputs = self._model(tokens=batch["tokens"], mask=attention_mask)
-
-        loss: torch.Tensor = self._loss_fn(outputs, batch["labels"])
+        loss, log_losses = self._loss_train_fn(outputs, batch["labels"])
         current_num_tokens = (batch["labels"] != self._ignore_index).sum()
         current_loss = loss * current_num_tokens
+        log_losses = {key: value * current_num_tokens for key, value in log_losses.items()}
+        return outputs, current_loss, current_num_tokens, log_losses
+
+    def _baseline_step(self, batch: tuple[dict[str, torch.Tensor]]) -> tuple[float, int, dict[str, torch.Tensor]]:
+        _, current_loss, current_num_tokens, log_losses = self._model_forward(batch[0])
         current_loss.backward()
-        return current_loss, current_num_tokens
+        return current_loss, current_num_tokens, log_losses
+
+    @staticmethod
+    def _js_divergence(p: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
+        m = 0.5 * (p + q)
+        kl_pm = (p * (p.log() - m.log())).sum()
+        kl_qm = (q * (q.log() - m.log())).sum()
+        return 0.5 * (kl_pm + kl_qm)
+
+    def _ppcl_step(self, batches: list[dict[str, torch.Tensor]]) -> tuple[float, int, dict[str, torch.Tensor]]:
+        total_instruction_loss = torch.tensor(0.0, device=self._device)
+        total_num_tokens = 0
+        avg_probs_per_template = []
+
+        for batch in batches:
+            outputs, instruction_loss, current_num_tokens, _ = self._model_forward(batch)
+            total_instruction_loss += instruction_loss
+            total_num_tokens += current_num_tokens
+
+            mask = batch["labels"] != self._ignore_index
+            answer_outputs = outputs.view(-1, outputs.size(-1))[mask.view(-1)]
+
+            answer_logits: torch.Tensor = self._model_module.output(answer_outputs)
+            answer_probs = torch.softmax(answer_logits, dim=-1)
+
+            answer_lenghts = mask.sum(dim=1)
+            batch_indices = torch.repeat_interleave(torch.arange(mask.size(0), device=mask.device), answer_lenghts)
+
+            per_example_probs = torch.zeros(
+                mask.size(0), answer_logits.size(-1), device=outputs.device, dtype=answer_probs.dtype
+            )
+            per_example_probs.scatter_add_(0, batch_indices.unsqueeze(-1).expand_as(answer_probs), answer_probs)
+            per_example_probs /= answer_lenghts.unsqueeze(-1).float()
+
+            avg_probs_per_template.append(per_example_probs)
+
+        num_templates = len(avg_probs_per_template)
+        js_total = torch.tensor(0.0, device=self._device)
+        num_pairs = 0
+        for i in range(num_templates):
+            for j in range(i + 1, num_templates):
+                for b in range(avg_probs_per_template[i].size(0)):
+                    js_total += self._js_divergence(avg_probs_per_template[i][b], avg_probs_per_template[j][b])
+                    num_pairs += 1
+        js_loss = (js_total / num_pairs if num_pairs > 0 else js_total) * total_num_tokens * self._js_loss_factor
+
+        total_instruction_loss *= self._ce_loss_factor
+
+        current_loss = total_instruction_loss + js_loss
+        current_loss.backward()
+        return (
+            current_loss,
+            total_num_tokens,
+            {"instruction_loss": total_instruction_loss.detach(), "js_loss": js_loss.detach()},
+        )
+
+    def get_running_loss(self) -> dict[str, torch.Tensor]:
+        if self._batch_mode == "ppcl":
+            return {
+                "instruction_loss": torch.tensor(0.0, device=self._device),
+                "js_loss": torch.tensor(0.0, device=self._device),
+            }
+        if self._batch_mode == "coin":
+            return {
+                "instruction_loss": torch.tensor(0.0, device=self._device),
+                "contrastive_loss": torch.tensor(0.0, device=self._device),
+            }
+        return {}
 
     def train(self) -> None:
         """
@@ -60,14 +145,17 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
         t0 = time.perf_counter()
         running_loss = 0
         running_num_tokens = 0
+        running_log_losses = self.get_running_loss()
 
         self._profiler.start()
         for curr_epoch in range(self.total_epochs):
             pbar = tqdm(total=self._steps_per_epoch, disable=not self._is_rank_zero)
             for idx, batch in enumerate(self._dataloader):
-                loss, num_tokens = self._baseline_step(batch)
+                loss, num_tokens, log_losses = self._step_fn(batch)
                 running_loss += loss
                 running_num_tokens += num_tokens
+                for key in log_losses:
+                    running_log_losses[key] += log_losses[key]
 
                 if (idx + 1) % self._gradient_accumulation_steps == 0:
                     # Get total number of tokens across all ranks to normalize gradients
@@ -99,6 +187,12 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
                     pbar.update(1)
                     pbar.set_description(f"{curr_epoch + 1}|{self.global_step}|Loss: {loss_to_log}")
 
+                    # Prepare log_losses for logging
+                    log_losses_to_log = {}
+                    for key, value in running_log_losses.items():
+                        torch.distributed.all_reduce(value)
+                        log_losses_to_log[key] = value / running_num_tokens
+
                     if self._is_rank_zero:
                         time_per_step = time.perf_counter() - t0
                         log_dict = {
@@ -106,6 +200,7 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
                             "lr": get_lr(self._optimizer),
                             "tokens_per_second_per_gpu": num_tokens / (time_per_step * self.world_size),
                         }
+                        log_dict.update(log_losses_to_log)
                         if self._log_peak_memory_stats:
                             log_dict.update(training.get_memory_stats(device=self._device))
                         if self._clip_grad_norm is not None:
@@ -135,6 +230,7 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
 
                     running_loss = 0
                     running_num_tokens = 0
+                    running_log_losses = self.get_running_loss()
                     t0 = time.perf_counter()
 
                 if ((idx + 1) // self._gradient_accumulation_steps) == self.max_steps_per_epoch:

@@ -108,7 +108,7 @@ def _get_collator(world_size: int, rank: int, batch_mode: str):
             collated_batch["templates"] = templates[batch_start:batch_end]
         return collated_batch
 
-    if batch_mode == "batched":
+    if batch_mode in ["batched", "ppcl"]:
 
         def collate(
             examples: list[dict[str, list[dict[str, list[list[int | str]]]]]],
@@ -139,8 +139,6 @@ def _get_collator(world_size: int, rank: int, batch_mode: str):
             return [_collate_single_template_batch(examples[0]["batches"][idx])]
 
     else:
-        raise ValueError(
-            f"Invalid batch mode: {batch_mode}. Must be in 'batched', 'single', 'single_batched', 'template_idx_X' or 'coin'."
-        )
+        raise ValueError(f"Invalid batch mode: {batch_mode}.")
 
     return collate

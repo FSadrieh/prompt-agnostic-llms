@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from get_results_for_run import DEFAULT_RESULTS_ROOT, build_results
+from get_results_for_run import PROJECT_DIR, build_results
 from t0_scatter_plot import plot_t0_scatter
 from tqdm import tqdm
 
@@ -202,9 +202,13 @@ def _check(output_path: Path, overwrite: bool) -> None:
 
 
 def build_table(
-    runs: dict[str, tuple[pd.DataFrame, dict]], split: str, overwrite: bool, metric: str, per_dataset: bool
+    runs: dict[str, tuple[pd.DataFrame, dict]],
+    split: str,
+    overwrite: bool,
+    metric: str,
+    per_dataset: bool,
 ) -> Path:
-    comparison_dir = Path(DEFAULT_RESULTS_ROOT) / "comparisons" / metric / split
+    comparison_dir = Path(PROJECT_DIR) / "results" / "comparisons" / metric / split
     comparison_dir.mkdir(parents=True, exist_ok=True)
     run_names = list(runs.keys())
 

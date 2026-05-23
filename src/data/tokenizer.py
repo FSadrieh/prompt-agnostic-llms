@@ -115,7 +115,6 @@ def tokenize_dataset(
     subset: str | None,
     individual_dataset_paths: dict[str, str],
     preprocessing_workers: int,
-    save_intermediate: bool,
     hf_split: str = "train",
 ) -> Dataset:
     """Tokenizes a dataset with the given templates."""
@@ -134,20 +133,19 @@ def tokenize_dataset(
             load_from_cache_file=False,
         )
         dataset.cleanup_cache_files()
-        if save_intermediate:
-            tokenized_dataset_path = individual_dataset_paths["tokenized"]
-            dataset.save_to_disk(tokenized_dataset_path, num_proc=1)
-            write_properties(
-                individual_dataset_paths["properties"],
-                {
-                    "tokenized": {
-                        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-                        "num_samples": len(dataset),
-                    }
-                },
-            )
-            log_done(tokenized_dataset_path)
-            logger.info(f"Tokenized and saved {dataset_id} dataset to disk at {tokenized_dataset_path}.")
+        tokenized_dataset_path = individual_dataset_paths["tokenized"]
+        dataset.save_to_disk(tokenized_dataset_path, num_proc=1)
+        write_properties(
+            individual_dataset_paths["properties"],
+            {
+                "tokenized": {
+                    "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "num_samples": len(dataset),
+                }
+            },
+        )
+        log_done(tokenized_dataset_path)
+        logger.info(f"Tokenized and saved {dataset_id} dataset to disk at {tokenized_dataset_path}.")
         return dataset
 
     except Exception as e:

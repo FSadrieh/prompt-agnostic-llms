@@ -35,10 +35,13 @@ class Batcher:
         data_args: dict,
         num_majority_templates: int,
     ) -> Dataset:
-        # Always run in the main process — avoids subprocess crashes when batch_data is
-        # called in a loop (batch_mode="all" iterates 6 modes per dataset × 48 datasets).
-        # Batching is fast enough that parallelism here gives negligible benefit.
-        batch_preprocessing_workers = None
+        # It only makes sense to use many workers if we have a lot of samples
+        batch_preprocessing_workers = min(
+            self.preprocessing_workers,
+            max(1, len(prepared_dataset) // data_args["batch_size"] // 50),
+        )
+        if batch_preprocessing_workers <= 1:
+            batch_preprocessing_workers = None
 
         if data_args["batch_mode"] == "coin":
             batched_dataset = prepare_coin_data(
@@ -255,7 +258,7 @@ def make_batch_function(
                     return {"batches": []}
 
         # Flush the batch
-        if batch_mode == "single_all_templates_per_batch":
+        if batch_mode == "single_all_templates_per_batch" or batch_mode == "ppcl":
             templates = list(single_template_batches.keys())
             num_templates = len(templates)
             for template_batch in single_template_batches.values():
@@ -264,20 +267,41 @@ def make_batch_function(
             num_samples = len(single_template_batches[templates[0]]["tokens"])
             samples_per_group = (num_samples + num_templates - 1) // num_templates  # ceil, no samples dropped
             batches = []
+            if batch_mode == "single_all_templates_per_batch":
+                # We want to create batches with all templates, but as one batch
+                for i in range(num_templates):
+                    start = i * samples_per_group
+                    if start >= num_samples:
+                        break
+                    end = min(start + samples_per_group, num_samples)
+                    group_batch = defaultdict(list)
+                    for template_batch in single_template_batches.values():
+                        for k in template_batch.keys():
+                            group_batch[k].extend(template_batch[k][start:end])
+                    batches.append(
+                        _flush_batch(
+                            dict(group_batch), finetune_pad_token_id, label_pad_token_id, generation_pad_token_id, is_training
+                        )
+                    )
+                return {"batches": batches}
+
+            # For ppcl: one group per sample-slice, each group is a list of per-template batches
             for i in range(num_templates):
                 start = i * samples_per_group
                 if start >= num_samples:
                     break
                 end = min(start + samples_per_group, num_samples)
-                group_batch = defaultdict(list)
-                for template_batch in single_template_batches.values():
-                    for k in template_batch.keys():
-                        group_batch[k].extend(template_batch[k][start:end])
-                batches.append(
-                    _flush_batch(
-                        dict(group_batch), finetune_pad_token_id, label_pad_token_id, generation_pad_token_id, is_training
+                group = []
+                for template in templates:
+                    per_template = {
+                        k: single_template_batches[template][k][start:end] for k in single_template_batches[template].keys()
+                    }
+                    group.append(
+                        _flush_batch(
+                            per_template, finetune_pad_token_id, label_pad_token_id, generation_pad_token_id, is_training
+                        )
                     )
-                )
+                batches.append(group)
             return {"batches": batches}
 
         template_batches = []
@@ -295,7 +319,7 @@ def make_batch_function(
         if batch_mode == "single_one_template_per_batch":
             # We return all batches with only one template each
             return {"batches": template_batches}
-        # We return one super batch with all templates
+        # We return one super batch with all templates for batched
         return {"batches": [template_batches]}
 
     return batch_function

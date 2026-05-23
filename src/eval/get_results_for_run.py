@@ -2,17 +2,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from collections import defaultdict
 from glob import glob
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import yaml
 from torchmetrics.text import ROUGEScore
 from tqdm import tqdm
 
-DEFAULT_ARTIFACTS_ROOT = "/sc/projects/sci-aisc/prompt-agnostic-llms/artifacts"
-DEFAULT_RESULTS_ROOT = "/sc/projects/sci-aisc/prompt-agnostic-llms/results"
+_cfg = yaml.safe_load((Path(__file__).parent.parent.parent / "cfgs" / "base_config.yaml").read_text())
+PROJECT_DIR = Path(_cfg["project_dir"])
 
 ROUGE = ROUGEScore(rouge_keys=("rougeL",))
 
@@ -123,7 +125,7 @@ def _compute_summary(df: pd.DataFrame, rouge_threshold: float = 0.5) -> dict:
 
 
 def get_generation_results(run_name: str, model_name: str, split: str) -> tuple[dict[str, Any], Path]:
-    root_dir = f"{DEFAULT_ARTIFACTS_ROOT}/{model_name}/{run_name}"
+    root_dir = f"{PROJECT_DIR}/artifacts/{model_name}/{run_name}"
     if split == "test":
         matches = glob(str(Path(root_dir) / "*/test_prediction_data.json"))
     else:
@@ -146,7 +148,8 @@ def get_generation_results(run_name: str, model_name: str, split: str) -> tuple[
 def build_results(
     run_name: str, model_name: str | None, split: str, overwrite: bool = False, rouge_threshold: float = 0.5
 ) -> tuple[pd.DataFrame, dict]:
-    out_dir = Path(DEFAULT_RESULTS_ROOT) / run_name / split
+    out_dir = Path(PROJECT_DIR) / "results" / run_name / split
+    os.makedirs(out_dir, exist_ok=True)
     parquet_path = out_dir / "scores.parquet"
     summary_path = out_dir / "summary.json"
     if parquet_path.exists() and summary_path.exists() and not overwrite:
