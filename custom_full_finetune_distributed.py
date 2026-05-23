@@ -7,6 +7,7 @@
 import os
 import sys
 import time
+from itertools import islice
 from typing import Any, Optional, Union
 
 import torch
@@ -268,6 +269,12 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self._metric_logger.log_config(cfg)
 
         checkpoint_dict = self._checkpointer.load_checkpoint()
+
+        # Restore training progress when resuming from a checkpoint
+        self.global_step = checkpoint_dict.pop("global_step", 0)
+        if self.global_step > 0:
+            utils.log_rank_zero(self._logger, f"Resuming training from global_step={self.global_step}")
+
         compile = cfg.get("compile")
         compile_bool = bool(compile)
         self._compile_backend = os.environ.get("TORCH_COMPILE_BACKEND", "inductor")
@@ -726,10 +733,22 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         self._metrics.setup_training_metrics()
 
-        for curr_epoch in range(self.total_epochs):
+        # When resuming, skip epochs already completed and fast-forward within the current epoch.
+        # batches_to_skip is always a multiple of gradient_accumulation_steps so gradient
+        # accumulation alignment is preserved after the islice skip.
+        start_epoch = self.global_step // self._steps_per_epoch if self._steps_per_epoch > 0 else 0
+        batches_to_skip_in_first_epoch = (
+            (self.global_step % self._steps_per_epoch) * self._gradient_accumulation_steps if self._steps_per_epoch > 0 else 0
+        )
+
+        for curr_epoch in range(start_epoch, self.total_epochs):
             pbar = tqdm(total=self._steps_per_epoch, disable=not self._is_rank_zero)
-            for idx, batch in enumerate(self._dataloader):
-                self._step(batch, idx)
+            batches_to_skip = batches_to_skip_in_first_epoch if curr_epoch == start_epoch else 0
+
+            for idx, batch in enumerate(islice(self._dataloader, batches_to_skip, None)):
+                # actual_idx is the position within the epoch (needed for logging and max_steps check)
+                actual_idx = idx + batches_to_skip
+                self._step(batch, actual_idx)
 
                 if (idx + 1) % self._gradient_accumulation_steps == 0:
                     # Get total number of tokens across all ranks to normalize gradients
@@ -768,9 +787,10 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                             self.global_step,
                             self._adapter_config,
                         )
+                        self._checkpointer.save_training_state(self._optimizer, self.global_step, self._is_rank_zero)
                         self.validate("val")
 
-                if ((idx + 1) // self._gradient_accumulation_steps) == self.max_steps_per_epoch:
+                if ((actual_idx + 1) // self._gradient_accumulation_steps) == self.max_steps_per_epoch:
                     break
 
             self._checkpointer.save_checkpoint(
@@ -781,6 +801,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 self.global_step,
                 self._adapter_config,
             )
+            self._checkpointer.save_training_state(self._optimizer, self.global_step, self._is_rank_zero)
 
         self._profiler.stop()
 

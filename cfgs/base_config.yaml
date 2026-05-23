@@ -38,6 +38,8 @@ test_on_val_data: False
 checkpoint_selection_metric: val/rougeL_mean_across_datasets
 checkpoint_selection_comparator: greater # Select between 'greater' and 'less' depending on whether higher or lower metric is better
 
+resume_from_checkpoint: false  # If True, resume training from the latest step_N checkpoint in output_dir
+
 checkpointer:
   _component_: torchtune.training.FullModelHFCheckpointer
   recipe_checkpoint: null
@@ -73,7 +75,7 @@ drop_grads_pct: 0.0 # Drop 0.0 * 100% of gradients needs to be in [0.0, 1.0)
 trim_mode: dare # Select between 'random' (uniform), 'ties' (magnitude), and 'dare' (bernoulli, with rescaling)
 
 # Data arguments
-batch_mode: "batched" # Options: batched, single, single_batched, template_idx_<n> Note: Coin is used by using the coin recipe.
+batch_mode: "batched" # Options: batched, single_one, single_all, coin, template_idx_<n>, single_one_template_per_batch, single_all_templates_per_batch
 filter_templates: True # Whether to remove annotated bad/off-task templates (adds _filtered suffix to dataset path)
 template_mode: all # Template mode for data preprocessing. Only applied if template_idx is None. Options: 'majority', 'other', 'all', 'fixed_<n>'
 limit_samples_per_dataset_split: # Set to a positive integer to limit the number of samples per dataset. Only applied after shuffling.
@@ -134,3 +136,7 @@ generation:
 
 sanity_check_generation: False
 sanity_check_dataloading: False
+
+ppcl:
+  ce_loss_factor: 1.0
+  js_loss_factor: 1.0

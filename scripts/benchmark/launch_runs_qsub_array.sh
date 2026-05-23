@@ -53,6 +53,17 @@ case "${GROUP:?GROUP variable not set}" in
         CUDA_VISIBLE_DEVICES=4,5 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-8B batch_mode=single_all_random run_name=Qwen-8B_single_all_random train_micro_batch_size=32 lora=True optimizer.lr=1e-05 &
         CUDA_VISIBLE_DEVICES=6,7 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-8B batch_mode=single_all_templates_per_batch run_name=Qwen-8B_single_all_templates_per_batch train_micro_batch_size=32 lora=True optimizer.lr=1e-05 &
         ;;
+    3)
+        CUDA_VISIBLE_DEVICES=0,1 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-8B batch_mode=single_one_template_per_batch run_name=Qwen-8B_single_one_template_per_batch train_micro_batch_size=32 lora=True optimizer.lr=1e-05 &
+        CUDA_VISIBLE_DEVICES=2,3 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-8B batch_mode=single_one run_name=Llama-8B_single_one train_micro_batch_size=32 lora=True optimizer.lr=5e-05 &
+        CUDA_VISIBLE_DEVICES=4,5 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-8B batch_mode=single_all_random run_name=Llama-8B_single_all_random train_micro_batch_size=32 lora=True optimizer.lr=5e-05 &
+        CUDA_VISIBLE_DEVICES=6,7 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-8B batch_mode=single_all_templates_per_batch run_name=Llama-8B_single_all_templates_per_batch train_micro_batch_size=32 lora=True optimizer.lr=5e-05 &
+        ;;
+    4)
+        CUDA_VISIBLE_DEVICES=0,1 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-8B batch_mode=single_one_template_per_batch run_name=Llama-8B_single_one_template_per_batch train_micro_batch_size=32 lora=True optimizer.lr=5e-05 &
+        CUDA_VISIBLE_DEVICES=2,3 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-8B run_name=Llama-8B_coin batch_mode=coin template_mode=majority train_micro_batch_size=32 lora=True optimizer.lr=9e-05 &
+        CUDA_VISIBLE_DEVICES=4,5 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-8B run_name=Qwen-8B_coin batch_mode=coin template_mode=majority train_micro_batch_size=32 lora=True optimizer.lr=5e-05 &
+        ;;
     *)
         printf '%s\n' "Error: unknown group '${GROUP}'" >&2
         exit 1
