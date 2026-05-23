@@ -10,6 +10,7 @@ model_name: null
 run_name: null
 
 project_dir: . #/sc/projects/sci-aisc/prompt-agnostic-llms
+data_dir: null # Optional override for the directory that contains <dataset_name>/..., relative paths resolve from project_dir.
 
 # Dataset and Sampler
 dataset_name: benchmark

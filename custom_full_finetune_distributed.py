@@ -42,6 +42,13 @@ from src.train.models import merge_model_config
 from src.utils import wait_for_debugger
 
 
+def _resolve_data_location(project_dir: str, data_dir: Optional[str]) -> str:
+    project_root = os.path.abspath(project_dir)
+    if data_dir:
+        return data_dir if os.path.isabs(data_dir) else os.path.abspath(os.path.join(project_root, data_dir))
+    return os.path.join(project_root, "data")
+
+
 class FullFinetuneRecipeDistributed(FTRecipeInterface):
     """
     Full finetuning recipe for dense transformer-based LLMs such as Llama2. This recipe supports
@@ -126,7 +133,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             wait_for_debugger(self._is_rank_zero)
 
         # ==================== DATA ARGUMENTS ====================
-        self._data_location = os.path.join(cfg.project_dir, "data")
+        self._data_location = _resolve_data_location(cfg.project_dir, cfg.get("data_dir"))
         self._dataset_name = cfg.dataset_name
 
         # Baselines

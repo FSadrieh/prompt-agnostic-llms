@@ -11,6 +11,7 @@ set -euo pipefail
 
 # Usage:
 #   sbatch scripts/benchmark/launch_runs_array.sbatch
+#   DATA_DIR=/path/to/data sbatch scripts/benchmark/launch_runs_array.sbatch
 #   DRY_RUN=1 SLURM_ARRAY_TASK_ID=1 bash scripts/benchmark/launch_runs_array.sbatch
 #
 # Runs exactly one benchmark command per Slurm array task using two GPUs.
@@ -18,6 +19,7 @@ set -euo pipefail
 
 PROJECT_ROOT="/home/xstefan3/prompt-agnostic-llms"
 VENV_ACTIVATE="${PROJECT_ROOT}/.venv/bin/activate"
+DATA_DIR="${DATA_DIR:-${PROJECT_ROOT}/data}"
 
 if [[ ! -f "${VENV_ACTIVATE}" ]]; then
     echo "Error: expected local virtualenv at ${VENV_ACTIVATE}. Create it with 'uv venv' and 'uv sync'." >&2
@@ -60,14 +62,16 @@ fi
 
 COMMAND_INDEX=$((TASK_ID - 1))
 COMMAND=${COMMANDS[COMMAND_INDEX]}
+printf -v DATA_DIR_OVERRIDE '%q' "data_dir=${DATA_DIR}"
 
 echo
-echo "[${TASK_ID}/${TOTAL_RUNS}] ${COMMAND}"
+echo "Using DATA_DIR=${DATA_DIR}"
+echo "[${TASK_ID}/${TOTAL_RUNS}] ${COMMAND} ${DATA_DIR_OVERRIDE}"
 
 if [[ "${DRY_RUN:-0}" == "1" ]]; then
     echo "Dry run completed."
 else
-    eval "${COMMAND}"
+    eval "${COMMAND} ${DATA_DIR_OVERRIDE}"
     echo "Run completed."
 fi
 
