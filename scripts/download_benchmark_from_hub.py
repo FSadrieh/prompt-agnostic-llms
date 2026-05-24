@@ -15,24 +15,26 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 _cfg = yaml.safe_load((REPO_ROOT / "cfgs" / "base_config.yaml").read_text())
 
 DATASETS = [
-    ("test", "llama3_tokenizer", "batched", "full/32/filtered/all"),
-    ("test", "qwen3_tokenizer", "batched", "full/32/filtered/all"),
-    ("train", "llama3_tokenizer", "batched", "10240/64/filtered/all"),
-    ("train", "llama3_tokenizer", "coin", "10240/64/filtered/majority"),
-    ("train", "llama3_tokenizer", "ppcl", "10240/64/filtered/majority"),
-    ("train", "llama3_tokenizer", "single_all_random", "10240/64/filtered/all"),
-    ("train", "llama3_tokenizer", "single_all_templates_per_batch", "10240/64/filtered/all"),
-    ("train", "llama3_tokenizer", "single_one", "10240/64/filtered/all"),
-    ("train", "llama3_tokenizer", "single_one_template_per_batch", "10240/64/filtered/all"),
-    ("train", "qwen3_tokenizer", "batched", "10240/64/filtered/all"),
-    ("train", "qwen3_tokenizer", "coin", "10240/64/filtered/majority"),
-    ("train", "qwen3_tokenizer", "ppcl", "10240/64/filtered/majority"),
-    ("train", "qwen3_tokenizer", "single_all_random", "10240/64/filtered/all"),
-    ("train", "qwen3_tokenizer", "single_all_templates_per_batch", "10240/64/filtered/all"),
-    ("train", "qwen3_tokenizer", "single_one", "10240/64/filtered/all"),
-    ("train", "qwen3_tokenizer", "single_one_template_per_batch", "10240/64/filtered/all"),
-    ("validation", "llama3_tokenizer", "batched", "2048/32/filtered/all"),
-    ("validation", "qwen3_tokenizer", "batched", "2048/32/filtered/all"),
+    # ("test", "llama3_tokenizer", "batched", "full/32/filtered/all"),
+    # ("test", "qwen3_tokenizer", "batched", "full/32/filtered/all"),
+    # ("train", "llama3_tokenizer", "batched", "10240/64/filtered/all"),
+    # ("train", "llama3_tokenizer", "coin", "10240/64/filtered/majority"),
+    # ("train", "llama3_tokenizer", "ppcl", "10240/64/filtered/majority"),
+    # ("train", "llama3_tokenizer", "single_all_random", "10240/64/filtered/all"),
+    ("train", "llama3_tokenizer", "single_all_random", "10240/64/filtered/majority"),
+    # ("train", "llama3_tokenizer", "single_all_templates_per_batch", "10240/64/filtered/all"),
+    # ("train", "llama3_tokenizer", "single_one", "10240/64/filtered/all"),
+    # ("train", "llama3_tokenizer", "single_one_template_per_batch", "10240/64/filtered/all"),
+    # ("train", "qwen3_tokenizer", "batched", "10240/64/filtered/all"),
+    # ("train", "qwen3_tokenizer", "coin", "10240/64/filtered/majority"),
+    # ("train", "qwen3_tokenizer", "ppcl", "10240/64/filtered/majority"),
+    # ("train", "qwen3_tokenizer", "single_all_random", "10240/64/filtered/all"),
+    ("train", "qwen3_tokenizer", "single_all_random", "10240/64/filtered/majority"),
+    # ("train", "qwen3_tokenizer", "single_all_templates_per_batch", "10240/64/filtered/all"),
+    # ("train", "qwen3_tokenizer", "single_one", "10240/64/filtered/all"),
+    # ("train", "qwen3_tokenizer", "single_one_template_per_batch", "10240/64/filtered/all"),
+    # ("validation", "llama3_tokenizer", "batched", "2048/32/filtered/all"),
+    # ("validation", "qwen3_tokenizer", "batched", "2048/32/filtered/all"),
 ]
 
 
@@ -59,7 +61,10 @@ def main(repo_id: str, data_dir: str | None, dry_run: bool, overwrite: bool, met
         if method and method != variant:
             continue
 
-        config_name = f"{hf_split}_{tokenizer_prefix(tokenizer_dir)}_{variant}"
+        if variant == "single_all_random":
+            config_name = f"{hf_split}_{tokenizer_prefix(tokenizer_dir)}_{variant}_{suffix.replace('/', '_')}"
+        else:
+            config_name = f"{hf_split}_{tokenizer_prefix(tokenizer_dir)}_{variant}"
         local_path = base / hf_split / tokenizer_dir / variant / suffix
 
         print(f"{config_name}  →  {local_path}")

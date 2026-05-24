@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+import shutil
 from glob import glob
 from typing import Any
 
@@ -23,6 +24,45 @@ class Checkpointer:
         self._output_dir = cfg.checkpointer.output_dir
         self._cfg = cfg
         self._prev_training_state_path: str | None = None
+        self._best_checkpoint_dir: str | None = None
+        self._best_metric_value: float | None = None
+
+    def _is_better(self, new_value: float, old_value: float) -> bool:
+        comparator = self._cfg.get("checkpoint_selection_comparator", "greater")
+        if comparator == "greater":
+            return new_value > old_value
+        if comparator == "less":
+            return new_value < old_value
+        raise ValueError(f"Invalid checkpoint selection comparator: {comparator}")
+
+    def _restore_best_from_existing_checkpoints(self) -> None:
+        """Scans existing step checkpoints to restore _best_checkpoint_dir after a resume."""
+        metric_key = self._cfg.get("checkpoint_selection_metric")
+        if not metric_key:
+            return
+        for checkpoint_dir in glob(os.path.join(self._output_dir, "step_*")):
+            metrics_path = os.path.join(checkpoint_dir, "metrics.json")
+            if os.path.exists(metrics_path):
+                with open(metrics_path) as f:
+                    metrics = json.load(f)
+                value = metrics.get(metric_key)
+                if value is not None:
+                    if self._best_metric_value is None or self._is_better(float(value), self._best_metric_value):
+                        self._best_metric_value = float(value)
+                        self._best_checkpoint_dir = checkpoint_dir
+
+    def _cleanup_old_checkpoints(self, last_dir: str) -> None:
+        """Deletes step checkpoints that are neither the last nor the best."""
+        if self._best_checkpoint_dir is None:
+            return
+        keep = {os.path.realpath(last_dir), os.path.realpath(self._best_checkpoint_dir)}
+        for checkpoint_dir in glob(os.path.join(self._output_dir, "step_*")):
+            if os.path.realpath(checkpoint_dir) not in keep:
+                try:
+                    shutil.rmtree(checkpoint_dir)
+                    self._logger.info(f"Deleted old checkpoint: {checkpoint_dir}")
+                except FileNotFoundError:
+                    pass
 
     def _find_last_checkpoint_dir(self) -> str | None:
         """Returns the step_N directory with the highest step number in output_dir, or None if none exist."""
@@ -88,6 +128,7 @@ class Checkpointer:
                         f"No training_state.pt in {checkpoint_dir}; optimizer state not restored. "
                         f"Inferred global_step={inferred_step} from directory name."
                     )
+                self._restore_best_from_existing_checkpoints()
                 return checkpoint_dict
 
         # Default case we just load the base model
@@ -247,3 +288,10 @@ class Checkpointer:
             metric_filename = "metrics.json"
             prediction_data_filename = "prediction_data.json"
             save(metric_filename, prediction_data_filename)
+            metric_key = self._cfg.get("checkpoint_selection_metric")
+            metric_value = log_dict.get(metric_key) if metric_key else None
+            if metric_value is not None:
+                if self._best_metric_value is None or self._is_better(float(metric_value), self._best_metric_value):
+                    self._best_metric_value = float(metric_value)
+                    self._best_checkpoint_dir = self.current_checkpoint_dir
+                self._cleanup_old_checkpoints(self.current_checkpoint_dir)
