@@ -66,10 +66,13 @@ class Checkpointer:
 
     def _find_last_checkpoint_dir(self) -> str | None:
         """Returns the step_N directory with the highest step number in output_dir, or None if none exist."""
+        dirs = self._find_sorted_checkpoint_dirs()
+        return dirs[0] if dirs else None
+
+    def _find_sorted_checkpoint_dirs(self) -> list[str]:
+        """Returns all step_N directories sorted by step number descending."""
         checkpoint_dirs = glob(os.path.join(self._output_dir, "step_*"))
-        if not checkpoint_dirs:
-            return None
-        return max(checkpoint_dirs, key=lambda x: int(x.split("step_")[-1]))
+        return sorted(checkpoint_dirs, key=lambda x: int(x.split("step_")[-1]), reverse=True)
 
     def save_training_state(
         self,
@@ -98,10 +101,10 @@ class Checkpointer:
         it should load from there or look for epoch checkpoints. It then updates the checkpoint
         client to point to the correct checkpoint directory for loading the model.
         """
-        # Resume training from the latest saved checkpoint
+        # Resume training from the latest saved checkpoint, falling back to older ones on failure
         if self._cfg.get("resume_from_checkpoint", False) and not self._cfg.run_test:
-            checkpoint_dir = self._find_last_checkpoint_dir()
-            if checkpoint_dir is None:
+            checkpoint_dirs = self._find_sorted_checkpoint_dirs()
+            if not checkpoint_dirs:
                 self._logger.warning(
                     f"resume_from_checkpoint=True but no step checkpoints found in {self._output_dir}. Starting from scratch."
                 )
@@ -109,27 +112,36 @@ class Checkpointer:
                 self._checkpoint_client._resume_from_checkpoint = False
                 self._checkpoint_client._checkpointer = None
             else:
-                self._logger.info(f"Resuming training from checkpoint: {checkpoint_dir}")
-                self.current_checkpoint_dir = checkpoint_dir
-                self._point_checkpoint_client_to(checkpoint_dir)
-                checkpoint_dict = self._checkpoint_client.load_base_checkpoint()
-                training_state_path = os.path.join(checkpoint_dir, "training_state.pt")
-                dir_name = os.path.basename(checkpoint_dir)
-                inferred_step = int(dir_name.split("step_")[-1]) if dir_name.startswith("step_") else 0
-                if os.path.exists(training_state_path):
-                    training_state = torch.load(training_state_path, map_location="cpu", weights_only=False)
-                    checkpoint_dict["global_step"] = training_state.get("global_step", inferred_step)
-                    if "optimizer" in training_state:
-                        checkpoint_dict["optimizer"] = training_state["optimizer"]
-                    self._logger.info(f"Restoring global_step={checkpoint_dict['global_step']}")
-                else:
-                    checkpoint_dict["global_step"] = inferred_step
-                    self._logger.warning(
-                        f"No training_state.pt in {checkpoint_dir}; optimizer state not restored. "
-                        f"Inferred global_step={inferred_step} from directory name."
-                    )
-                self._restore_best_from_existing_checkpoints()
-                return checkpoint_dict
+                for checkpoint_dir in checkpoint_dirs:
+                    try:
+                        self._logger.info(f"Resuming training from checkpoint: {checkpoint_dir}")
+                        self.current_checkpoint_dir = checkpoint_dir
+                        self._point_checkpoint_client_to(checkpoint_dir)
+                        checkpoint_dict = self._checkpoint_client.load_base_checkpoint()
+                        training_state_path = os.path.join(checkpoint_dir, "training_state.pt")
+                        dir_name = os.path.basename(checkpoint_dir)
+                        inferred_step = int(dir_name.split("step_")[-1]) if dir_name.startswith("step_") else 0
+                        if os.path.exists(training_state_path):
+                            training_state = torch.load(training_state_path, map_location="cpu", weights_only=False)
+                            checkpoint_dict["global_step"] = training_state.get("global_step", inferred_step)
+                            if "optimizer" in training_state:
+                                checkpoint_dict["optimizer"] = training_state["optimizer"]
+                            self._logger.info(f"Restoring global_step={checkpoint_dict['global_step']}")
+                        else:
+                            checkpoint_dict["global_step"] = inferred_step
+                            self._logger.warning(
+                                f"No training_state.pt in {checkpoint_dir}; optimizer state not restored. "
+                                f"Inferred global_step={inferred_step} from directory name."
+                            )
+                        self._restore_best_from_existing_checkpoints()
+                        return checkpoint_dict
+                    except Exception as e:
+                        self._logger.warning(f"Failed to load checkpoint {checkpoint_dir}: {e}. Trying next checkpoint.")
+                        # Reset client state so the next attempt starts clean
+                        self._checkpoint_client._checkpointer = None
+                self._logger.warning("All step checkpoints failed to load. Starting from scratch.")
+                self._checkpoint_client._resume_from_checkpoint = False
+                self._checkpoint_client._checkpointer = None
 
         # Default case we just load the base model
         if not self._cfg.run_test or self._cfg.test_base_model:
@@ -241,6 +253,9 @@ class Checkpointer:
         )
         # After saving the checkpoint, we can safely update the current checkpoint directory
         self.current_checkpoint_dir = self._output_dir + f"/step_{global_step}"
+        # Reset the checkpoint client to source metadata from the base model, so that deleting
+        # old step checkpoints doesn't corrupt config.json in subsequent saves.
+        self._point_checkpoint_client_to(self._base_checkpoint)
 
     def prepare_for_post_training_test(self) -> dict[str, Any]:
         """Selects the best/last checkpoint and loads it for post-training testing.
