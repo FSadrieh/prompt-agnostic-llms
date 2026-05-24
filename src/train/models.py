@@ -89,8 +89,8 @@ def get_model_cfg(model_name: str, project_dir: str, lora: bool, instruct: bool)
                 "lora_attn_modules": ["q_proj", "v_proj", "output_proj"],
                 "apply_lora_to_mlp": True,
                 "apply_lora_to_output": False,
-                "lora_rank": 64,  # higher increases accuracy and memory
-                "lora_alpha": 128,  # usually alpha=2*rank
+                "lora_rank": 16,  # higher increases accuracy and memory
+                "lora_alpha": 32,  # usually alpha=2*rank
                 "lora_dropout": 0.0,
             }
             if lora
@@ -145,8 +145,8 @@ def get_model_cfg(model_name: str, project_dir: str, lora: bool, instruct: bool)
                 "lora_attn_modules": ["q_proj", "v_proj", "output_proj"],
                 "apply_lora_to_mlp": True,
                 "apply_lora_to_output": False,
-                "lora_rank": 64,  # higher increases accuracy and memory
-                "lora_alpha": 128,  # usually alpha=2*rank
+                "lora_rank": 16,  # higher increases accuracy and memory
+                "lora_alpha": 32,  # usually alpha=2*rank
                 "lora_dropout": 0.0,
             }
             if lora

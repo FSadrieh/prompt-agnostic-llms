@@ -502,8 +502,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         if self._use_lora:
             self._adapter_config = {
-                "r": cfg_model.lora_rank,
-                "lora_alpha": cfg_model.lora_alpha,
+                "r": 16,
+                "lora_alpha": 32,
                 "target_modules": get_lora_module_names(
                     list(cfg_model.lora_attn_modules),
                     cfg_model.apply_lora_to_mlp,
