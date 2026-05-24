@@ -53,9 +53,12 @@ def resolve_data_dir(data_dir: str | None) -> Path:
     return configured_project_dir / "data"
 
 
-def main(repo_id: str, data_dir: str | None, dry_run: bool, overwrite: bool) -> None:
+def main(repo_id: str, data_dir: str | None, dry_run: bool, overwrite: bool, method: str | None) -> None:
     base = resolve_data_dir(data_dir) / _cfg["dataset_name"]
     for hf_split, tokenizer_dir, variant, suffix in DATASETS:
+        if method and method != variant:
+            continue
+
         config_name = f"{hf_split}_{tokenizer_prefix(tokenizer_dir)}_{variant}"
         local_path = base / hf_split / tokenizer_dir / variant / suffix
 
@@ -83,5 +86,6 @@ if __name__ == "__main__":
     )
     parser.add_argument("--dry-run", action="store_true", help="print paths without downloading")
     parser.add_argument("--overwrite", action="store_true", help="re-download even if path exists")
+    parser.add_argument("--method", help="Only download configs for a specific method (e.g. coin, ppcl, single_one, etc.)")
     args = parser.parse_args()
-    main(args.repo_id, args.data_dir, args.dry_run, args.overwrite)
+    main(args.repo_id, args.data_dir, args.dry_run, args.overwrite, args.method)
