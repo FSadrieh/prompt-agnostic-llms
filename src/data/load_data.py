@@ -99,8 +99,13 @@ def _get_collator(world_size: int, rank: int, batch_mode: str):
         To support DDP we split the batch into sub-batches based on the rank of the GPU."""
         templates = batch.pop("templates", None)
         batch_size_per_gpu = len(batch["labels"]) // world_size
-        batch_start = rank * batch_size_per_gpu
-        batch_end = min((rank + 1) * batch_size_per_gpu, len(batch["labels"]))
+        if batch_size_per_gpu == 0:
+            # Batch too small to shard — replicate across all ranks so no examples are lost.
+            # Loss and token counts are all-reduced symmetrically, so logged metrics stay correct.
+            batch_start, batch_end = 0, len(batch["labels"])
+        else:
+            batch_start = rank * batch_size_per_gpu
+            batch_end = min((rank + 1) * batch_size_per_gpu, len(batch["labels"]))
         collated_batch: dict[str, torch.Tensor | list[str]] = {
             k: torch.tensor(v[batch_start:batch_end]) for k, v in batch.items()
         }
