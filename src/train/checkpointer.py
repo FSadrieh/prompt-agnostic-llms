@@ -74,15 +74,15 @@ class Checkpointer:
                 self._point_checkpoint_client_to(checkpoint_dir)
                 checkpoint_dict = self._checkpoint_client.load_base_checkpoint()
                 training_state_path = os.path.join(checkpoint_dir, "training_state.pt")
+                dir_name = os.path.basename(checkpoint_dir)
+                inferred_step = int(dir_name.split("step_")[-1]) if dir_name.startswith("step_") else 0
                 if os.path.exists(training_state_path):
                     training_state = torch.load(training_state_path, map_location="cpu", weights_only=False)
-                    checkpoint_dict["global_step"] = training_state.get("global_step", 0)
+                    checkpoint_dict["global_step"] = training_state.get("global_step", inferred_step)
                     if "optimizer" in training_state:
                         checkpoint_dict["optimizer"] = training_state["optimizer"]
                     self._logger.info(f"Restoring global_step={checkpoint_dict['global_step']}")
                 else:
-                    dir_name = os.path.basename(checkpoint_dir)
-                    inferred_step = int(dir_name.split("step_")[-1]) if dir_name.startswith("step_") else 0
                     checkpoint_dict["global_step"] = inferred_step
                     self._logger.warning(
                         f"No training_state.pt in {checkpoint_dir}; optimizer state not restored. "
@@ -123,8 +123,10 @@ class Checkpointer:
         safetensor_files = sorted(f for f in os.listdir(checkpoint_dir) if f.endswith(".safetensors") and "adapter" not in f)
         self._checkpoint_client._cfg.checkpointer.checkpoint_dir = checkpoint_dir
         self._checkpoint_client._cfg.checkpointer.checkpoint_files = OmegaConf.create(safetensor_files)
-        # Reset the cached checkpointer so it is rebuilt with the updated config
+        # Reset the cached checkpointer so it is rebuilt with the updated config.
+        # Disable recipe_state.pt requirement — we always manage training state via training_state.pt.
         self._checkpoint_client._checkpointer = None
+        self._checkpoint_client._resume_from_checkpoint = False
 
     def find_checkpoint_dir(self) -> str:
         """Finds the checkpoint directory to load from based on the provided configuration."""
