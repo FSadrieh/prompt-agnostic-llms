@@ -433,6 +433,13 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 self._logger.info("No learning rate scheduler configured. Using constant learning rate.")
             return None
 
+        # When resuming (last_epoch >= 0), PyTorch requires initial_lr in each param group.
+        # torchtune's load_from_full_optimizer_state_dict doesn't restore this key, so we
+        # seed it from the base LR captured before the state dict was loaded.
+        if last_epoch >= 0:
+            for group, base_lr in zip(self._optimizer.param_groups, self._optimizer_base_lrs):
+                group["initial_lr"] = base_lr
+
         # Instantiate the learning rate scheduler
         lr_scheduler = config.instantiate(
             cfg_lr_scheduler,
@@ -600,6 +607,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         opt_state_dict: Optional[dict[str, Any]] = None,
     ):
         optimizer = config.instantiate(cfg_optimizer, [p for p in self._model.parameters() if p.requires_grad])
+        # Capture base LRs before state dict loading overwrites them with the scheduled (post-warmup) LR.
+        # Used later by _setup_lr_scheduler to correctly seed initial_lr when resuming.
+        self._optimizer_base_lrs = [group["lr"] for group in optimizer.param_groups]
         if opt_state_dict:
             training.load_from_full_optimizer_state_dict(
                 self._model_module,
