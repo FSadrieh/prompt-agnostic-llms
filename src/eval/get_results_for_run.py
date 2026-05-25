@@ -12,6 +12,7 @@ import yaml
 from datasets import Dataset, load_dataset
 from huggingface_hub import HfApi, hf_hub_download, list_repo_files
 from huggingface_hub.utils import RepositoryNotFoundError
+from print_on_steroids import logger
 from torchmetrics.text import ROUGEScore
 from tqdm import tqdm
 
@@ -168,19 +169,33 @@ def _upload_to_hf(df: pd.DataFrame, summary: dict, run_name: str, split: str) ->
     )
 
 
-def get_generation_results(run_name: str, model_name: str, split: str) -> tuple[dict[str, Any], Path]:
-    root_dir = f"{PROJECT_DIR}/artifacts/{model_name}/{run_name}"
-    if split == "test":
-        matches = glob(str(Path(root_dir) / "*/test_prediction_data.json"))
+def resolve_run_spec(run_spec: str) -> tuple[str, Path | None]:
+    """Return (run_name, artifact_path). If run_spec contains a path separator it is treated as a directory path
+    and the run name is taken from its final component; otherwise the spec is used as-is."""
+    if Path(run_spec).is_absolute() or "/" in run_spec:
+        p = Path(run_spec)
+        return p.name, p
+    return run_spec, None
+
+
+def get_generation_results(
+    run_name: str, model_name: str | None, split: str, artifact_path: Path | None = None
+) -> tuple[dict[str, Any], Path]:
+    if artifact_path is not None:
+        root_dir = artifact_path
+    elif model_name:
+        root_dir = Path(f"{PROJECT_DIR}/artifacts/{model_name}/{run_name}")
     else:
-        matches = glob(str(Path(root_dir) / "*/test_on_val_prediction_data.json"))
+        raise ValueError(f"Either artifact_path or model_name must be provided to locate artifacts for run '{run_name}'.")
+    if split == "test":
+        matches = glob(str(root_dir / "*/test_prediction_data.json"))
+    else:
+        matches = glob(str(root_dir / "*/test_on_val_prediction_data.json"))
     if not matches:
-        raise FileNotFoundError(
-            f"No {split} prediction data found for run '{run_name}' in model '{model_name}' at expected path: {root_dir}"
-        )
+        raise FileNotFoundError(f"No {split} prediction data found for run '{run_name}' at expected path: {root_dir}")
     if len(matches) > 1:
         raise ValueError(
-            f"Multiple files found for run '{run_name}' in model '{model_name}' at expected path: {root_dir}. "
+            f"Multiple files found for run '{run_name}' at expected path: {root_dir}. "
             f"Please ensure there is only one matching file. Found files: {matches}"
         )
     file = Path(matches[0])
@@ -190,7 +205,12 @@ def get_generation_results(run_name: str, model_name: str, split: str) -> tuple[
 
 
 def build_results(
-    run_name: str, model_name: str | None, split: str, overwrite: bool = False, rouge_threshold: float = 0.5
+    run_name: str,
+    model_name: str | None,
+    split: str,
+    overwrite: bool = False,
+    rouge_threshold: float = 0.5,
+    artifact_path: Path | None = None,
 ) -> tuple[pd.DataFrame, dict]:
     out_dir = Path(PROJECT_DIR) / "results" / run_name / split
     parquet_path = out_dir / "scores.parquet"
@@ -198,6 +218,7 @@ def build_results(
 
     if not overwrite:
         if _results_exist_on_hf(run_name, split):
+            logger.info(f"Results for run '{run_name}' and split '{split}' found on Hugging Face Hub. Loading from there.")
             df, summary = _load_from_hf(run_name, split)
             out_dir.mkdir(parents=True, exist_ok=True)
             df.to_parquet(parquet_path, index=False)
@@ -206,19 +227,21 @@ def build_results(
             return df, summary
 
         if parquet_path.exists() and summary_path.exists():
+            logger.info(f"Results for run '{run_name}' and split '{split}' found locally. Loading from there.")
             df = pd.read_parquet(parquet_path)
             with open(summary_path, encoding="utf-8") as f:
                 summary = json.load(f)
             _upload_to_hf(df, summary, run_name, split)
             return df, summary
 
-    if not model_name:
+    if not model_name and artifact_path is None:
         raise ValueError(
             f"Results for run '{run_name}' not found at {parquet_path} and {summary_path}."
-            " Please provide --model to compute the results from scratch."
+            " Please provide --model or a direct artifact path to compute the results from scratch."
         )
+    logger.info("Computing results from scratch...")
 
-    generation_results, source_file = get_generation_results(run_name, model_name, split)
+    generation_results, source_file = get_generation_results(run_name, model_name, split, artifact_path=artifact_path)
     enriched_payload, df = _calculate_scores(generation_results, run_name)
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -237,8 +260,10 @@ def build_results(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Get results for a specific run.")
-    parser.add_argument("run_name", type=str)
-    parser.add_argument("model", type=str)
+    parser.add_argument("run_name", type=str, help="Run name or path to the artifact directory.")
+    parser.add_argument(
+        "--model", type=str, default=None, help="Model name (required when computing from scratch without a path)."
+    )
     parser.add_argument("--overwrite", action="store_true", help="Overwrite existing results if present.")
     parser.add_argument(
         "--split",
@@ -257,7 +282,15 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    build_results(args.run_name, args.model, args.split, overwrite=args.overwrite, rouge_threshold=args.rouge_threshold)
+    run_name, artifact_path = resolve_run_spec(args.run_name)
+    build_results(
+        run_name,
+        args.model,
+        args.split,
+        overwrite=args.overwrite,
+        rouge_threshold=args.rouge_threshold,
+        artifact_path=artifact_path,
+    )
 
 
 if __name__ == "__main__":

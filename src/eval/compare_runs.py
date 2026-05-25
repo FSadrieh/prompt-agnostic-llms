@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from get_results_for_run import PROJECT_DIR, build_results
+from get_results_for_run import PROJECT_DIR, build_results, resolve_run_spec
 from t0_scatter_plot import plot_t0_scatter
 from tqdm import tqdm
 
@@ -16,11 +16,15 @@ METRICS = ["em", "rougeL"]
 
 
 def load_runs(
-    run_names: list[str],
+    run_specs: list[str],
     build_args: dict,
 ) -> dict[str, tuple[pd.DataFrame, dict]]:
-    """Load multiple runs. run_specs is a list of (run_name, model_name) pairs."""
-    return {run_name: build_results(run_name, **build_args) for run_name in run_names}
+    """Load multiple runs. Each spec is either a run name or a path to an artifact directory."""
+    result = {}
+    for run_spec in run_specs:
+        run_name, artifact_path = resolve_run_spec(run_spec)
+        result[run_name] = build_results(run_name, artifact_path=artifact_path, **build_args)
+    return result
 
 
 # ── Bootstrap helpers ──────────────────────────────────────────────────────────
