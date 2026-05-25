@@ -306,11 +306,6 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Aggregate results across datasets.",
     )
-    parser.add_argument(
-        "--truncate-at-non-ascii",
-        action="store_true",
-        help="Whether to truncate predictions at the first non-ASCII character before scoring.",
-    )
     return parser.parse_args()
 
 
@@ -322,7 +317,6 @@ def main() -> None:
             "model_name": args.model,
             "split": args.split,
             "overwrite": args.overwrite,
-            "truncate_at_non_ascii": args.truncate_at_non_ascii,
         },
     )
     table_path = build_table(runs, args.split, args.overwrite, args.metric, args.per_dataset)

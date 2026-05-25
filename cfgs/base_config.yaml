@@ -9,7 +9,7 @@ model_name: null
 # If you are using run_test. Please use the run_name of the model you want to test. The correct checkpoint is loaded automatically.
 run_name: null
 
-project_dir: . #/sc/projects/sci-aisc/prompt-agnostic-llms
+project_dir: .
 data_dir: null # Optional override for the directory that contains <dataset_name>/..., relative paths resolve from project_dir.
 
 # Dataset and Sampler
@@ -101,8 +101,8 @@ debug: False
 offline: False
 metric_logger:
   _component_: torchtune.training.metric_logging.WandBLogger
-  project: prompt-agnostic-llms
-  entity: transformersclub
+  project: prompt-agnostic-llms # Set this to your wandb project name
+  entity: null # Set this to your wandb entity if needed
 log_peak_memory_stats: True
 log_level: INFO  # DEBUG, WARN, etc.
 

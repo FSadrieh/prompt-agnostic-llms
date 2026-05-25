@@ -31,13 +31,11 @@ from torchtune.training import (
     VALID_BACKENDS_FOR_MEMORY_STATS,
     DummyProfiler,
 )
-from torchtune.training.lr_schedulers import get_lr
 from tqdm import tqdm
 
 from src.data.load_data import get_dataloaders
 from src.data.tokenizer import BaseTokenizer, get_tokenizer
 from src.train.checkpointer import Checkpointer
-from src.train.gradients import Gradients
 from src.train.metrics import Metrics
 from src.train.models import merge_model_config
 from src.utils import wait_for_debugger
@@ -237,19 +235,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         )
 
         # ==================== Gradients ========================
-        gradient_cls = Gradients
-
-        self._gradients = gradient_cls(
-            self._metrics,
-            self.world_size,
-            self.rank,
-            cfg.get("should_shard_aggregation", False),
-            cfg.get("drop_grads_pct", 0.0),
-            cfg.get("trim_mode", "random"),
-            cfg.get("gradient_aggregation_type", "mean"),
-            cfg.get("shard_size", 1),
-            cfg.get("clip_grad_norm", None),
-        )
 
     @property
     def _model_module(self) -> nn.Module:
@@ -376,12 +361,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self._model_module.tok_embeddings.weight.shape[0],  # vocab size
             tokenizer,
             self._metric_logger,
-        )
-
-        self._gradients.setup(
-            self._model_module,
-            self._compile_scale_grads,
-            self._compile_backend,
         )
 
         # ==================== TRAINING FINALIZATION ====================
@@ -671,7 +650,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             # We want to achieve a token weighted mean accross templates and batches
             # We divide later by the total number of tokens
             current_loss = loss * current_num_tokens
-            # current_loss.backward()
 
             self._metrics.log_single_batch_metrics(
                 self.global_step,
@@ -682,12 +660,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 current_loss,
                 current_num_tokens,
             )
-            # self._gradients.get_gradients(self._model_module)
-            # We remove the gradients from the model to avoid accumulation across templates
-            # We will reapply them later
-            # self._optimizer.zero_grad(set_to_none=True)
 
-        # self._gradients.aggregate_gradients(is_train)
         self._metrics.log_batch_metrics(self.global_step, batch_idx)
 
     def validate(self, val_mode: str, test_on_val_data: bool = True, full_dataset: bool = False) -> dict[str, float]:
@@ -714,120 +687,11 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         ):
             if batch_idx >= eval_batches:
                 break
-            with torch.no_grad():  # TODO:
+            with torch.no_grad():
                 self._step(template_grouped_batches, batch_idx, is_train=False)
 
         self._model.train()
         return self._metrics.finalize_validation(self.global_step)
-
-    def train(self) -> None:
-        """
-        The core training loop.
-        """
-        # clean up before training begins
-        training.cleanup_before_training()
-
-        # zero out the gradients before starting training
-        self._optimizer.zero_grad()
-
-        self._profiler.start()
-
-        if self._run_test:
-            self.validate("test", test_on_val_data=self.test_on_val_data, full_dataset=True)
-            self._profiler.stop()
-            return
-
-        # Validate before training starts
-        if self._run_val_every_n_steps is not None:
-            self.validate("val")
-
-        self._metrics.setup_training_metrics()
-
-        # When resuming, skip epochs already completed and fast-forward within the current epoch.
-        # batches_to_skip is always a multiple of gradient_accumulation_steps so gradient
-        # accumulation alignment is preserved after the islice skip.
-        start_epoch = self.global_step // self._steps_per_epoch if self._steps_per_epoch > 0 else 0
-        batches_to_skip_in_first_epoch = (
-            (self.global_step % self._steps_per_epoch) * self._gradient_accumulation_steps if self._steps_per_epoch > 0 else 0
-        )
-
-        for curr_epoch in range(start_epoch, self.total_epochs):
-            pbar = tqdm(total=self._steps_per_epoch, disable=not self._is_rank_zero)
-            batches_to_skip = batches_to_skip_in_first_epoch if curr_epoch == start_epoch else 0
-
-            for idx, batch in enumerate(islice(self._dataloader, batches_to_skip, None)):
-                # actual_idx is the position within the epoch (needed for logging and max_steps check)
-                actual_idx = idx + batches_to_skip
-                self._step(batch, actual_idx)
-
-                if (idx + 1) % self._gradient_accumulation_steps == 0:
-                    # Get total number of tokens across all ranks to normalize gradients
-                    num_tokens = self._metrics.get_num_tokens()
-
-                    grad_norm = self._gradients.set_gradients(self._model_module, num_tokens)
-
-                    self._optimizer.step()
-                    self._optimizer.zero_grad(set_to_none=True)
-                    # Update the number of steps when the weights are updated
-                    self.global_step += 1
-
-                    # Step the learning rate scheduler
-                    if self._lr_scheduler is not None:
-                        self._lr_scheduler.step()
-
-                    pbar.update(1)
-                    pbar.set_description(f"{curr_epoch + 1}|{self.global_step}")
-
-                    # Log per-step metrics
-                    self._metrics.log_step_metrics(self.global_step, grad_norm, get_lr(self._optimizer))
-
-                    # Step profiler
-                    # Note that this is called within gradient accumulation block, hence
-                    # will include multiple forward / backward passes if gradient accumulation > 1
-                    self._profiler.step()
-
-                    # Run validation after gradient update
-                    if self._run_val_every_n_steps is not None and self.global_step % self._run_val_every_n_steps == 0:
-                        pbar.refresh()
-                        self._checkpointer.save_checkpoint(
-                            self._model_module,
-                            self._optimizer,
-                            self._dataloader.state_dict(),
-                            curr_epoch,
-                            self.global_step,
-                            self._adapter_config,
-                        )
-                        self._checkpointer.save_training_state(self._optimizer, self.global_step, self._is_rank_zero)
-                        self.validate("val")
-
-                if ((actual_idx + 1) // self._gradient_accumulation_steps) == self.max_steps_per_epoch:
-                    break
-
-            self._checkpointer.save_checkpoint(
-                self._model_module,
-                self._optimizer,
-                self._dataloader.state_dict(),
-                curr_epoch,
-                self.global_step,
-                self._adapter_config,
-            )
-            self._checkpointer.save_training_state(self._optimizer, self.global_step, self._is_rank_zero)
-
-        self._profiler.stop()
-
-        if self._run_test_after_training:
-            checkpoint_dict = self._checkpointer.prepare_for_post_training_test()
-            if self._use_lora:
-                training.load_from_full_model_state_dict(
-                    self._model_module,
-                    checkpoint_dict[training.MODEL_KEY],
-                    self._device,
-                    cpu_offload=False,
-                )
-            else:
-                self._model_module.load_state_dict(checkpoint_dict[training.MODEL_KEY])
-            self.validate("test", test_on_val_data=False, full_dataset=True)
-            self.validate("test", test_on_val_data=True, full_dataset=True)
 
     def cleanup(self) -> None:
         if self._is_rank_zero:

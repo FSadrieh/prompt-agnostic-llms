@@ -29,7 +29,7 @@ data/
 - Looking at individual HF datasets
 - Saves raw datasets to `data/individual_datasets/<hf_dataset_name>/<subset>/<split>/raw`
 
-### Stage 2: Tokenization (`tokenize_data.py`)
+### Stage 2: Tokenization (`tokenizer.py`)
 - Applies prompt templates to create input-output pairs
 - Tokenizes text using the specified tokenizer
 - Looking at individual HF datasets
@@ -43,7 +43,7 @@ data/
 
 - **`dataset_definition.py`**: Defines which datasets to use for each split
 - **`download_data.py`**: Handles dataset downloading and caching
-- **`tokenize_data.py`**: Tokenizes datasets with prompt templates
+- **`tokenizer.py`**: Tokenizes datasets with prompt templates
 - **`batch_data.py`**: Creates batches from tokenized data
 - **`utils.py`**: Helper functions for paths, loading, and logging
 - **`load_data.py`**: Runtime data loading for training

@@ -9,9 +9,6 @@ from typing import Any
 
 import pandas as pd
 import yaml
-from datasets import Dataset, load_dataset
-from huggingface_hub import HfApi, hf_hub_download, list_repo_files
-from huggingface_hub.utils import RepositoryNotFoundError
 from print_on_steroids import logger
 from torchmetrics.text import ROUGEScore
 from tqdm import tqdm
@@ -20,8 +17,6 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _cfg = yaml.safe_load((_REPO_ROOT / "cfgs" / "base_config.yaml").read_text())
 _project_dir = Path(_cfg["project_dir"])
 PROJECT_DIR = (_project_dir if _project_dir.is_absolute() else _REPO_ROOT / _project_dir).resolve()
-
-HF_RESULTS_REPO = "prompt-agnostic-language-models/pal-results"
 
 ROUGE = ROUGEScore(rouge_keys=("rougeL",))
 
@@ -32,24 +27,14 @@ def _rouge_l_f1(prediction: str, label: str) -> float:
     return ROUGE.compute()["rougeL_fmeasure"].item()
 
 
-def _truncate_at_non_ascii(text: str) -> str:
-    for i, ch in enumerate(text):
-        if ord(ch) > 127:
-            return text[:i]
-    return text
-
-
 def _calculate_scores(
-    payload: dict[str, Any], run_name: str, truncate_at_non_ascii: bool
+    payload: dict[str, Any], run_name: str
 ) -> tuple[dict[str, Any], pd.DataFrame]:
     records = []
     for dataset_id, template_map in tqdm(payload.items()):
         for template_name, examples in template_map.items():
             for example_id, sample in examples.items():
-                if truncate_at_non_ascii:
-                    response = _truncate_at_non_ascii(sample["response"])
-                else:
-                    response = sample["response"]
+                response = sample["response"]
                 em = int(response.lower() == sample["label"].lower())
                 rouge_l = _rouge_l_f1(response, sample["label"])
                 payload[dataset_id][template_name][example_id]["em"] = em
@@ -144,44 +129,6 @@ def _compute_summary(df: pd.DataFrame, rouge_threshold: float = 0.5) -> dict:
     return {"overall": overall, "per_dataset": per_dataset, "per_template": per_template}
 
 
-def _hf_config_name(run_name: str, split: str) -> str:
-    return f"{run_name}__{split}"
-
-
-def _hf_summary_path(run_name: str, split: str) -> str:
-    return f"{run_name}/{split}/summary.json"
-
-
-def _results_exist_on_hf(run_name: str, split: str) -> bool:
-    try:
-        files = list(list_repo_files(HF_RESULTS_REPO, repo_type="dataset"))
-        return _hf_summary_path(run_name, split) in files
-    except (RepositoryNotFoundError, Exception):
-        return False
-
-
-def _load_from_hf(run_name: str, split: str) -> tuple[pd.DataFrame, dict]:
-    df = load_dataset(HF_RESULTS_REPO, _hf_config_name(run_name, split), split="train").to_pandas()
-    local_summary = hf_hub_download(HF_RESULTS_REPO, _hf_summary_path(run_name, split), repo_type="dataset")
-    with open(local_summary, encoding="utf-8") as f:
-        summary = json.load(f)
-    return df, summary
-
-
-def _upload_to_hf(df: pd.DataFrame, summary: dict, run_name: str, split: str) -> None:
-    api = HfApi()
-    api.create_repo(HF_RESULTS_REPO, repo_type="dataset", private=True, exist_ok=True)
-    Dataset.from_pandas(df).push_to_hub(
-        HF_RESULTS_REPO, config_name=_hf_config_name(run_name, split), split="train", private=True
-    )
-    api.upload_file(
-        path_or_fileobj=json.dumps(summary, indent=4).encode("utf-8"),
-        path_in_repo=_hf_summary_path(run_name, split),
-        repo_id=HF_RESULTS_REPO,
-        repo_type="dataset",
-    )
-
-
 def resolve_run_spec(run_spec: str) -> tuple[str, Path | None]:
     """Return (run_name, artifact_path). If run_spec contains a path separator it is treated as a directory path
     and the run name is taken from its final component; otherwise the spec is used as-is."""
@@ -221,7 +168,6 @@ def build_results(
     run_name: str,
     model_name: str | None,
     split: str,
-    truncate_at_non_ascii: bool,
     overwrite: bool = False,
     rouge_threshold: float = 0.5,
     artifact_path: Path | None = None,
@@ -230,23 +176,12 @@ def build_results(
     parquet_path = out_dir / "scores.parquet"
     summary_path = out_dir / "summary.json"
 
-    if not overwrite:
-        if _results_exist_on_hf(run_name, split):
-            logger.info(f"Results for run '{run_name}' and split '{split}' found on Hugging Face Hub. Loading from there.")
-            df, summary = _load_from_hf(run_name, split)
-            out_dir.mkdir(parents=True, exist_ok=True)
-            df.to_parquet(parquet_path, index=False)
-            with open(summary_path, "w", encoding="utf-8") as f:
-                json.dump(summary, f, indent=4)
-            return df, summary
-
-        if parquet_path.exists() and summary_path.exists():
-            logger.info(f"Results for run '{run_name}' and split '{split}' found locally. Loading from there.")
-            df = pd.read_parquet(parquet_path)
-            with open(summary_path, encoding="utf-8") as f:
-                summary = json.load(f)
-            _upload_to_hf(df, summary, run_name, split)
-            return df, summary
+    if not overwrite and parquet_path.exists() and summary_path.exists():
+        logger.info(f"Results for run '{run_name}' and split '{split}' found locally. Loading from there.")
+        df = pd.read_parquet(parquet_path)
+        with open(summary_path, encoding="utf-8") as f:
+            summary = json.load(f)
+        return df, summary
 
     if not model_name and artifact_path is None:
         raise ValueError(
@@ -256,7 +191,7 @@ def build_results(
     logger.info("Computing results from scratch...")
 
     generation_results, source_file = get_generation_results(run_name, model_name, split, artifact_path=artifact_path)
-    enriched_payload, df = _calculate_scores(generation_results, run_name, truncate_at_non_ascii)
+    enriched_payload, df = _calculate_scores(generation_results, run_name)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     df.to_parquet(parquet_path, index=False)
@@ -268,7 +203,6 @@ def build_results(
     with open(source_file, "w", encoding="utf-8") as f:
         json.dump(enriched_payload, f)
 
-    _upload_to_hf(df, summary, run_name, split)
     return df, summary
 
 
@@ -291,11 +225,6 @@ def parse_args() -> argparse.Namespace:
         default=0.5,
         help="Threshold for binarizing ROUGE-L scores in local metrics (default: 0.5)",
     )
-    parser.add_argument(
-        "--truncate-at-non-ascii",
-        action="store_true",
-        help="Whether to truncate predictions at the first non-ASCII character before scoring.",
-    )
     return parser.parse_args()
 
 
@@ -309,7 +238,6 @@ def main() -> None:
         overwrite=args.overwrite,
         rouge_threshold=args.rouge_threshold,
         artifact_path=artifact_path,
-        truncate_at_non_ascii=args.truncate_at_non_ascii,
     )
 
 

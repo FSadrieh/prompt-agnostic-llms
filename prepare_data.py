@@ -16,9 +16,6 @@ from src.data.batch_data import Batcher
 from src.data.dataset_definition import DATASETS
 from src.data.tokenizer import get_tokenizer
 from src.data.utils import (
-    check_done,
-    check_error,
-    get_individual_dataset_paths,
     get_processed_dataset_path,
     log_done,
     try_to_load_dataset,
@@ -155,17 +152,6 @@ class DataPreparer:
         if not datasets:
             logger.info(f"No datasets to prepare for split={split} and idx={self.cfg.idx}. Skipping split.")
             return None
-        if self.cfg.launch_sbatch and not self.cfg.debug:
-            if not self.cfg.save_intermediate:
-                raise ValueError("Launching sbatch jobs requires save_intermediate to be True.")
-            unfinished_datasets = (
-                self._get_individual_unfinished_dataset_names(datasets, split, data_args)
-                if not self.cfg.overwrite
-                else datasets
-            )
-            logger.info("Launching sbatch jobs for individual dataset preparation.")
-            self._submit_dataset_array_jobs(split, unfinished_datasets, data_args)
-            return None
 
         prepared_datasets = []
 
@@ -189,108 +175,6 @@ class DataPreparer:
         logger.info("All individual datasets are prepared.")
         # Merge datasets
         return concatenate_datasets(prepared_datasets)
-
-    def _get_individual_unfinished_dataset_names(
-        self, datasets: list[tuple[str, str | None, str, bool]], split: str, data_args: dict
-    ) -> list[tuple[str, str | None, str, bool]]:
-        unfinished_datasets = []
-        for hf_dataset_id, subset, hf_split, is_old_dataset in tqdm(datasets, desc="Iterating over datasets"):
-            dataset_path = get_individual_dataset_paths(
-                data_location=self.data_location,
-                hf_dataset_id=hf_dataset_id,
-                subset=subset,
-                split=hf_split,
-                tokenizer_name=self.tokenizer.name,
-                data_args=data_args,
-            )["batched"]
-            if not check_done(dataset_path):
-                if data_args["batch_mode"] == "coin":
-                    try:
-                        error = check_error(dataset_path)
-                        if error and "num_majority_templates must be at least 3 for CoIN training, but got" in error["error"]:
-                            logger.warning(
-                                f"Skipping {hf_dataset_id} subset: {subset} split: {hf_split} for CoIN dataset. {error}"
-                            )
-                            continue
-                    except Exception as e_inner:
-                        logger.error(
-                            f"Failed to check error log for {hf_dataset_id} subset: {subset} split: {hf_split}: {e_inner}"
-                        )
-                unfinished_datasets.append((hf_dataset_id, subset, hf_split, is_old_dataset))
-        logger.info(
-            f"Status check for split={split}: {len(datasets) - len(unfinished_datasets)}/{len(datasets)} datasets are prepared."
-        )
-        return unfinished_datasets
-
-    def _submit_dataset_array_jobs(
-        self, split: str, datasets: list[tuple[str, str | None, str, bool]], data_args: dict
-    ) -> None:
-        os.makedirs("unprepared_datasets", exist_ok=True)
-        os.makedirs(self.hf_home, exist_ok=True)
-        os.makedirs(self.hf_datasets_cache, exist_ok=True)
-        os.makedirs(self.hf_hub_cache, exist_ok=True)
-        os.makedirs(self.transformers_cache, exist_ok=True)
-
-        todo_file = os.path.join("unprepared_datasets", f"prepare_{self.cfg.dataset_name}_{split}.txt")
-
-        with open(todo_file, "w", encoding="utf-8") as f:
-            for hf_dataset_id, subset, hf_split, is_old_dataset in datasets:
-                f.write(f"{hf_dataset_id};{subset};{hf_split};{is_old_dataset}\n")
-
-        array_size = len(datasets) - 1
-        wrap_cmd = (
-            'ENTRY=$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$TODO_FILE") && '
-            "IFS=';' read -r HF_DATASET_ID SUBSET HF_SPLIT IS_OLD_DATASET <<< \"$ENTRY\" && "
-            "python prepare_individual_dataset.py "
-            "--config cfgs/base_data_config.yaml "
-            f"model_name={self.cfg.model_name} "
-            f"data_location={self.data_location} "
-            f"split={split} "
-            'hf_dataset_id="$HF_DATASET_ID" '
-            "subset=$SUBSET "
-            'hf_split="$HF_SPLIT" '
-            "is_old_dataset=$IS_OLD_DATASET "
-            f"batch_size={data_args['batch_size']} "
-            f"limit={data_args['limit']} "
-            f"template_mode={data_args['template_mode']} "
-            f"filter_templates={data_args['filter_templates']} "
-            f"batch_mode={data_args['batch_mode']} "
-        )
-
-        cmd = [
-            "sbatch",
-            f"--array=0-{array_size}%16",
-            (
-                "--export="
-                f"ALL,TODO_FILE={todo_file},"
-                f"HF_HOME={self.hf_home},"
-                f"HF_DATASETS_CACHE={self.hf_datasets_cache},"
-                f"HF_HUB_CACHE={self.hf_hub_cache},"
-                f"HUGGINGFACE_HUB_CACHE={self.hf_hub_cache},"
-                f"TRANSFORMERS_CACHE={self.transformers_cache}"
-            ),
-            f"--job-name=PrepDatasets_{split}",
-            "--output=slurm/output/prepare_datasets/%A_%a.out",
-            "--error=slurm/error/prepare_datasets/%A_%a.err",
-            "--partition=cpu-batch",
-            "--account=sci-demelo",
-            "--nodes=1",
-            f"--cpus-per-task={self.cfg.preprocessing_workers}",
-            "--mem=256G",
-            "--time=02:00:00",
-            "--wrap",
-            wrap_cmd,
-        ]
-        subprocess.run(cmd, check=True)
-        logger.info(
-            "Hugging Face cache paths for sbatch jobs: "
-            f"HF_HOME={self.hf_home}, "
-            f"HF_DATASETS_CACHE={self.hf_datasets_cache}, "
-            f"HF_HUB_CACHE={self.hf_hub_cache}, "
-            f"TRANSFORMERS_CACHE={self.transformers_cache}"
-        )
-        logger.info(f"Submitted sbatch array job for {len(datasets)} datasets in split={split}.")
-
 
 @config.parse
 def recipe_main(cfg: DictConfig) -> None:

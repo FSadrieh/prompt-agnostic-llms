@@ -6,7 +6,7 @@
 model_name: null
 
 ### Shared config
-project_dir: . #/sc/projects/sci-aisc/prompt-agnostic-llms
+project_dir: .
 preprocessing_workers: 16
 seed: 42
 debug: False
@@ -22,7 +22,6 @@ test_batch_size: 32
 
 ### Individual datasets config
 save_intermediate: False # Whether to prepare the individual datasets.
-launch_sbatch: False # Whether to use a slurm array for the preprocessing. Much faster!
 overwrite: False # Whether to overwrite already prepared datasets. Currently only keeps the raw datasets
 
 
@@ -46,5 +45,5 @@ limit_samples_per_dataset_split: # Set to a positive integer to limit the number
 template_mode: all
 filter_templates: True # Whether to remove annotated bad/off-task templates (adds _filtered suffix to dataset path)
 
-batch_mode: all # Options: all, batched, coin, single_one, single_all_random, single_one_template_per_batch, single_all_templates_per_batch
+batch_mode: batched # Options: batched, coin, single_one, single_all_random, single_one_template_per_batch, single_all_templates_per_batch
 idx: null

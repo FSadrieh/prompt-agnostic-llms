@@ -1,14 +1,12 @@
 Prompt agnostic LLMs: How can we increase model robustness for different prompt formulations?
 
-Overleaf: https://www.overleaf.com/project/68a7d2094926d36cb3831587
-Wandb: https://wandb.ai/transformersclub/prompt-agnostic-llms/workspace
-
+Anonymized GitHub repository for our paper Prompt Agnostic LLMs
 
 ## Set up:
 
 ```shell
 git clone ...
-cd ...
+cd prompt-agnostic-llms
 uv venv
 source .venv/bin/activate
 uv sync
@@ -17,17 +15,15 @@ uv sync
 ## Variables to change
 All config variables are in ```cfgs/base_config.yaml``` for training and ```cfgs/base_data_config.yaml``` for the data preparation
 
-Especially if you want the data and artifacts to be in another folder change ```project_dir``` in both
+Especially if you want the data and artifacts to be in another folder change ```data_dir``` or ```project_dir``` in both
 
 The scripts in this repo use the short model names `Llama-1B`, `Llama-8B`, `Qwen-1B`, and `Qwen-8B`.
-The code also accepts the upstream download IDs (`Llama-3.2-1B`, `Llama-3.1-8B`, `Qwen3-0.6B-Base`, `Qwen3-8B-Base`) as aliases.
 
 ## Download the models
 
 ```shell
 tune download meta-llama/Llama-3.2-1B \
 --output-dir <project_dir>/base_models/Llama-1B \
---ignore-patterns "original/consolidated.00.pth" \
 --hf-token <HF_TOKEN> \
 ```
 
@@ -41,65 +37,117 @@ tune download meta-llama/Llama-3.1-8B \
 ```shell
 tune download Qwen/Qwen3-0.6B-Base \
 --output-dir <project_dir>/base_models/Qwen-1B \
---ignore-patterns "original/consolidated.00.pth" \
 --hf-token <HF_TOKEN> \
 ```
 
 ```shell
 tune download Qwen/Qwen3-8B-Base \
 --output-dir <project_dir>/base_models/Qwen-8B \
---ignore-patterns "original/consolidated.00.pth" \
 --hf-token <HF_TOKEN> \
 ```
 
+## Experiments
+Below are all commands to reproduce our experiments. Before launching, have a look at ```cfgs/base_config.yaml``` for training, ```cfgs/base_data_config.yaml``` for data preparation, and ```scripts/launch.py``` for launch-specific arguments such as the number of GPUs.
 
-## Data preparation:
-python scripts/download_benchmark_from_hub.py 
+By default ```launch.py``` runs commands directly on the current node. To launch on a Slurm cluster or any other job scheduler, edit the ```build_prepare_launch_script``` and ```build_launch_script``` functions in ```scripts/launch.py``` to wrap the command in your scheduler script (e.g. pipe it into an sbatch file).
 
-## Sweeps
-qsub -v BATCH_MODE=single_one sweep_qsub_array.sh
-qsub -v BATCH_MODE=coin sweep_qsub_array.sh
+After the sweeps, put the best learning rates in the ```LR``` dictionary in ```launch.py``` (our tuned values are already there). Put the tuned ```js_loss_factor``` under the ```ppcl:``` section in ```cfgs/base_config.yaml```.
 
-
-## Run experiments
-qsub scripts/benchmark/launch_runs_qsub_array.sh
-
-
-
-## OLD
-I have prepared the script:
-```scripts/benchmark/prepare_data.sh```
-
-Note: the `story_cloze` dataset is special-cased. For the benchmark's current `2016` split, the code will try to auto-download public CSV mirrors if the files are missing. If that fallback is unavailable or you use another split/config, download the CSVs via the official form linked by Hugging Face (`http://goo.gl/forms/aQz39sdDrO`) and place them in `data/` or point `STORY_CLOZE_DIR` to the folder containing the extracted CSV files.
-
-It has two modes parallel which creates one python command per dataset, which is good for preparing the datasets in parallel. If you do not have the capability to launch so many runs you can use the batched version which is much slower but does everything in one python call.
-
-To get the learning rates we would want to sweep some learning rates. I have created the script ```scripts/benchmark/launch_sweep.sh``` this launches for each model and lr one run. Again I would let it launch one slurm job per run.
-
-Currently we have two modes so run:
-
+### Data preparation:
+We only need to prepare once for Llama and Qwen
 ```shell
-    ./scripts/benchmark/launch_sweep.sh single_one
+# Llama
+python scripts/launch.py prepare Llama-1B coin
+python scripts/launch.py prepare Llama-1B ppcl
+python scripts/launch.py prepare Llama-1B single_all_random
+python scripts/launch.py prepare Llama-1B single_all_random_majority
+python scripts/launch.py prepare Llama-1B single_all_templates_per_batch
+python scripts/launch.py prepare Llama-1B single_one
+python scripts/launch.py prepare Llama-1B single_one_template_per_batch
 
-    ./scripts/benchmark/launch_sweep.sh coin
+# Qwen
+python scripts/launch.py prepare Qwen-1B coin
+python scripts/launch.py prepare Qwen-1B ppcl
+python scripts/launch.py prepare Qwen-1B single_all_random
+python scripts/launch.py prepare Qwen-1B single_all_random_majority
+python scripts/launch.py prepare Qwen-1B single_all_templates_per_batch
+python scripts/launch.py prepare Qwen-1B single_one
+python scripts/launch.py prepare Qwen-1B single_one_template_per_batch
 ```
 
-
-Based on the sweeps we need to fill in the LRs in ```scripts/benchmark/launch_runs.sh```
-
-Same concept as for all scripts applies. By default it creates all runs back-to-back but if you change out the run with am sbatch or something similar you can paralleize it.
-
-For PBS/qsub-based clusters, use ```scripts/benchmark/launch_runs_qsub_array.sh```. It defines a 20-task array job where each array index launches exactly one `(model, batch_mode)` combination.
-
+### Sweeps
 ```shell
-qsub scripts/benchmark/launch_runs_qsub_array.sh
+# JS loss factor sweeps
+python scripts/launch.py sweep_js Llama-1B ppcl
+python scripts/launch.py sweep_js Llama-8B ppcl
+python scripts/launch.py sweep_js Qwen-1B ppcl
+python scripts/launch.py sweep_js Qwen-8B ppcl
+
+# LR sweeps
+python scripts/launch.py sweep Llama-1B single_one
+python scripts/launch.py sweep Llama-1B ppcl
+python scripts/launch.py sweep Llama-1B coin
+
+python scripts/launch.py sweep Llama-8B single_one
+python scripts/launch.py sweep Llama-8B ppcl
+python scripts/launch.py sweep Llama-8B coin
+
+python scripts/launch.py sweep Qwen-1B single_one
+python scripts/launch.py sweep Qwen-1B ppcl
+python scripts/launch.py sweep Qwen-1B coin
+
+python scripts/launch.py sweep Qwen-8B single_one
+python scripts/launch.py sweep Qwen-8B ppcl
+python scripts/launch.py sweep Qwen-8B coin
 ```
 
-To inspect a single task locally without starting training, you can dry-run one array index:
-
+### Run experiments
 ```shell
-DRY_RUN=1 TASK_INDEX=1 bash scripts/benchmark/launch_runs_qsub_array.sh
+# Llama-1B
+python scripts/launch.py run Llama-1B coin
+python scripts/launch.py run Llama-1B ppcl
+python scripts/launch.py run Llama-1B single_all_random
+python scripts/launch.py run Llama-1B single_all_random_majority
+python scripts/launch.py run Llama-1B single_all_templates_per_batch
+python scripts/launch.py run Llama-1B single_one
+python scripts/launch.py run Llama-1B single_one_template_per_batch
+
+# Llama-8B
+python scripts/launch.py run Llama-8B coin
+python scripts/launch.py run Llama-8B ppcl
+python scripts/launch.py run Llama-8B single_all_random
+python scripts/launch.py run Llama-8B single_all_random_majority
+python scripts/launch.py run Llama-8B single_all_templates_per_batch
+python scripts/launch.py run Llama-8B single_one
+python scripts/launch.py run Llama-8B single_one_template_per_batch
+
+# Qwen-1B
+python scripts/launch.py run Qwen-1B coin
+python scripts/launch.py run Qwen-1B ppcl
+python scripts/launch.py run Qwen-1B single_all_random
+python scripts/launch.py run Qwen-1B single_all_random_majority
+python scripts/launch.py run Qwen-1B single_all_templates_per_batch
+python scripts/launch.py run Qwen-1B single_one
+python scripts/launch.py run Qwen-1B single_one_template_per_batch
+
+# Qwen-8B
+python scripts/launch.py run Qwen-8B coin
+python scripts/launch.py run Qwen-8B ppcl
+python scripts/launch.py run Qwen-8B single_all_random
+python scripts/launch.py run Qwen-8B single_all_random_majority
+python scripts/launch.py run Qwen-8B single_all_templates_per_batch
+python scripts/launch.py run Qwen-8B single_one
+python scripts/launch.py run Qwen-8B single_one_template_per_batch
 ```
 
-## Eval
-TODO
+### Evaluate
+```shell
+python src/eval/compare_runs.py Llama-1B_single_one Llama-1B_single_all_random Llama-1B_single_one_template_per_batch Llama-1B_single_all_templates_per_batch Llama-1B_coin Llama-1B_ppcl Llama-1B_single_all_random_majority --model Llama-1B
+python src/eval/compare_runs.py Qwen-1B_single_one Qwen-1B_single_all_random Qwen-1B_single_one_template_per_batch Qwen-1B_single_all_templates_per_batch Qwen-1B_coin Qwen-1B_ppcl Qwen-1B_single_all_random_majority --model Qwen-1B
+python src/eval/compare_runs.py Qwen-8B_single_one Qwen-8B_single_all_random Qwen-8B_single_one_template_per_batch Qwen-8B_single_all_templates_per_batch Qwen-8B_coin Qwen-8B_ppcl Qwen-8B_single_all_random_majority --model Qwen-8B
+python src/eval/compare_runs.py Llama-8B_single_one Llama-8B_single_all_random Llama-8B_single_one_template_per_batch Llama-8B_single_all_templates_per_batch Llama-8B_coin Llama-8B_ppcl Llama-8B_single_all_random_majority --model Llama-8B
+```
+
+If you want to reproduce the dataset statistics use ```scripts/get_datasets_statistics.py --config cfgs/base_data_config.yaml```
+
+To reproduce the paper script use ```src/eval/build_paper_plot.py``` and see the file for more instructions.
