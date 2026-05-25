@@ -101,6 +101,22 @@ case "${GROUP:?GROUP variable not set}" in
         CUDA_VISIBLE_DEVICES=4,5 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-8B run_name=Llama-8B_ppcl train_micro_batch_size=32 lora=True batch_mode=ppcl template_mode=majority compile=false optimizer.lr=1e-04 &
         CUDA_VISIBLE_DEVICES=6,7 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-8B run_name=Llama-8B_single_one train_micro_batch_size=32 lora=True batch_mode=single_one run_test=1 eval_batches=0 resume_from_checkpoint=0 &
         ;;
+    10)
+        CUDA_VISIBLE_DEVICES=0,1 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-8B batch_mode=single_all_random run_name=Llama-8B_single_all_random train_micro_batch_size=32 lora=True optimizer.lr=5e-05 run_test=1 eval_batches=0 resume_from_checkpoint=0&
+        CUDA_VISIBLE_DEVICES=2,3 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-8B batch_mode=single_one_template_per_batch run_name=Llama-8B_single_one_template_per_batch train_micro_batch_size=32 lora=True optimizer.lr=5e-05 run_test=1 eval_batches=0 resume_from_checkpoint=0&
+        CUDA_VISIBLE_DEVICES=4,5 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-8B batch_mode=single_all_templates_per_batch run_name=Llama-8B_single_all_templates_per_batch train_micro_batch_size=32 lora=True optimizer.lr=5e-05 run_test=1 eval_batches=0 resume_from_checkpoint=0 &
+        CUDA_VISIBLE_DEVICES=6,7 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-8B run_name=Llama-8B_coin batch_mode=coin template_mode=majority train_micro_batch_size=32 lora=True optimizer.lr=9e-05 run_test=1 eval_batches=0 resume_from_checkpoint=0&
+        ;;
+    11)
+        CUDA_VISIBLE_DEVICES=0,1 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-8B batch_mode=single_all_random run_name=Qwen-8B_single_all_random_majority train_micro_batch_size=32 lora=True optimizer.lr=1e-05 template_mode=majority run_test=1 eval_batches=0 resume_from_checkpoint=0&
+        CUDA_VISIBLE_DEVICES=2,3 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-8B batch_mode=single_all_random run_name=Llama-8B_single_all_random_majority train_micro_batch_size=32 lora=True optimizer.lr=1e-05 template_mode=majority  run_test=1 eval_batches=0 resume_from_checkpoint=0&
+        CUDA_VISIBLE_DEVICES=4,5 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-8B batch_mode=single_one_template_per_batch run_name=Qwen-8B_single_one_template_per_batch train_micro_batch_size=32 lora=True optimizer.lr=1e-05  run_test=1 eval_batches=0 resume_from_checkpoint=0&
+        CUDA_VISIBLE_DEVICES=6,7 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-8B run_name=Qwen-8B_coin batch_mode=coin template_mode=majority train_micro_batch_size=32 lora=True optimizer.lr=5e-05 run_test=1 eval_batches=0 resume_from_checkpoint=0 &
+        ;;
+    12)
+        CUDA_VISIBLE_DEVICES=0,1 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Qwen-8B run_name=Qwen-8B_ppcl train_micro_batch_size=32 lora=True batch_mode=ppcl template_mode=majority compile=false optimizer.lr=1e-05 run_test=1 eval_batches=0 resume_from_checkpoint=0&
+        CUDA_VISIBLE_DEVICES=2,3 tune run --nnodes 1 --nproc-per-node 2 src/baselines/baseline_trainer.py --config cfgs/base_config.yaml model_name=Llama-8B run_name=Llama-8B_ppcl train_micro_batch_size=32 lora=True batch_mode=ppcl template_mode=majority compile=false optimizer.lr=1e-04 run_test=1 eval_batches=0 resume_from_checkpoint=0 &
+        ;;
     *)
         printf '%s\n' "Error: unknown group '${GROUP}'" >&2
         exit 1
