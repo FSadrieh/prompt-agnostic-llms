@@ -23,16 +23,16 @@ METHOD_ARGS = {
 LR = {
     "Llama-1B_single": 5e-5,
     "Llama-1B_coin": 7e-5,
-    "Llama-1B_ppcl": 1e-4,  # TBD
+    "Llama-1B_ppcl": 3e-5,
     "Llama-8B_single": 5e-5,
     "Llama-8B_coin": 9e-5,
-    "Llama-8B_ppcl": 1e-5,  # TBD
+    "Llama-8B_ppcl": 1e-4,
     "Qwen-1B_single": 3e-5,
     "Qwen-1B_coin": 5e-5,
-    "Qwen-1B_ppcl": 1e-4,  # TBD
+    "Qwen-1B_ppcl": 1e-5,
     "Qwen-8B_single": 1e-5,
     "Qwen-8B_coin": 5e-5,
-    "Qwen-8B_ppcl": 1e-5,  # TBD
+    "Qwen-8B_ppcl": 1e-5,
 }
 
 
@@ -47,9 +47,10 @@ def get_run_args(model_name: str, batch_mode: str) -> tuple[int, str, dict]:
     num_gpus, model_extra_args = MODEL_ARGS[model_name]
     trainer, mode_extra_args = METHOD_ARGS[batch_mode]
     lr = get_lr(model_name, batch_mode)
-    mode_extra_args.update(model_extra_args)
-    mode_extra_args.update({"optimizer.lr": lr})
-    return num_gpus, trainer, mode_extra_args
+    extra_args = model_extra_args.copy()
+    extra_args.update(mode_extra_args)
+    extra_args["optimizer.lr"] = lr
+    return num_gpus, trainer, extra_args
 
 
 def build_command(num_gpus: int, trainer_script: str, model_name: str, run_name: str, extra_args: dict) -> str:
@@ -70,8 +71,8 @@ def sweep(model_name: str, batch_mode: str):
     sweep_extra_args = {"run_test_after_training": 0, "max_steps_per_epoch": 2000, "run_val_every_n_steps": 500}
     num_gpus, trainer, extra_args = get_run_args(model_name, batch_mode)
     extra_args.update(sweep_extra_args)
-    if batch_mode == "ppcl":
-        return js_sweep(extra_args, num_gpus, trainer, model_name)
+    # if batch_mode == "ppcl":
+    #     return js_sweep(extra_args, num_gpus, trainer, model_name)
     base_run_name = f"sweep_{model_name}_{batch_mode}"
     commands = []
     for lr in SWEEP_LR:
