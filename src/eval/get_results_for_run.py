@@ -39,12 +39,17 @@ def _truncate_at_non_ascii(text: str) -> str:
     return text
 
 
-def _calculate_scores(payload: dict[str, Any], run_name: str) -> tuple[dict[str, Any], pd.DataFrame]:
+def _calculate_scores(
+    payload: dict[str, Any], run_name: str, truncate_at_non_ascii: bool
+) -> tuple[dict[str, Any], pd.DataFrame]:
     records = []
     for dataset_id, template_map in tqdm(payload.items()):
         for template_name, examples in template_map.items():
             for example_id, sample in examples.items():
-                response = _truncate_at_non_ascii(sample["response"])
+                if truncate_at_non_ascii:
+                    response = _truncate_at_non_ascii(sample["response"])
+                else:
+                    response = sample["response"]
                 em = int(response.lower() == sample["label"].lower())
                 rouge_l = _rouge_l_f1(response, sample["label"])
                 payload[dataset_id][template_name][example_id]["em"] = em
@@ -216,6 +221,7 @@ def build_results(
     run_name: str,
     model_name: str | None,
     split: str,
+    truncate_at_non_ascii: bool,
     overwrite: bool = False,
     rouge_threshold: float = 0.5,
     artifact_path: Path | None = None,
@@ -250,7 +256,7 @@ def build_results(
     logger.info("Computing results from scratch...")
 
     generation_results, source_file = get_generation_results(run_name, model_name, split, artifact_path=artifact_path)
-    enriched_payload, df = _calculate_scores(generation_results, run_name)
+    enriched_payload, df = _calculate_scores(generation_results, run_name, truncate_at_non_ascii)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     df.to_parquet(parquet_path, index=False)
@@ -285,6 +291,11 @@ def parse_args() -> argparse.Namespace:
         default=0.5,
         help="Threshold for binarizing ROUGE-L scores in local metrics (default: 0.5)",
     )
+    parser.add_argument(
+        "--truncate-at-non-ascii",
+        action="store_true",
+        help="Whether to truncate predictions at the first non-ASCII character before scoring.",
+    )
     return parser.parse_args()
 
 
@@ -298,6 +309,7 @@ def main() -> None:
         overwrite=args.overwrite,
         rouge_threshold=args.rouge_threshold,
         artifact_path=artifact_path,
+        truncate_at_non_ascii=args.truncate_at_non_ascii,
     )
 
 

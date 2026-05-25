@@ -118,6 +118,9 @@ def prepare_dataset(
             "other templates. You cannot use template_mode 'other' for this dataset."
         )
     # Filter annotated bad/off-task templates by UUID.
+    # Filter the dataset based on the template_mode
+    if data_args["template_mode"] != "all":
+        dataset = apply_template_mode(dataset, num_majority_templates, data_args["template_mode"], preprocessing_workers)
     # Single mode is already filtered at tokenized level (before unpack); only apply here for batched mode.
     if data_args["filter_templates"]:
         removed_uuids = (
@@ -126,9 +129,6 @@ def prepare_dataset(
             else VAL_REMOVED_TEMPLATES.get((hf_dataset_id, subset), set())
         )
         dataset = filter_tokenized_templates(dataset, removed_uuids, preprocessing_workers)
-    # Filter the dataset based on the template_mode
-    if data_args["template_mode"] != "all":
-        dataset = apply_template_mode(dataset, num_majority_templates, data_args["template_mode"], preprocessing_workers)
     # As we do not want empty batches we cap the dataset at a number of templates divisible by the batch size
     capped_len = (len(dataset) // data_args["batch_size"]) * data_args["batch_size"]
     dataset = dataset.select(range(capped_len))

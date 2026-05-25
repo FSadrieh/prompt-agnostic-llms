@@ -118,6 +118,7 @@ def tokenize_dataset(
     hf_split: str = "train",
 ) -> Dataset:
     """Tokenizes a dataset with the given templates."""
+    tokenized_dataset_path = individual_dataset_paths["tokenized"]
     try:
         if "example_id" in dataset.column_names:
             dataset = dataset.remove_columns("example_id")
@@ -133,7 +134,6 @@ def tokenize_dataset(
             load_from_cache_file=False,
         )
         dataset.cleanup_cache_files()
-        tokenized_dataset_path = individual_dataset_paths["tokenized"]
         dataset.save_to_disk(tokenized_dataset_path, num_proc=1)
         write_properties(
             individual_dataset_paths["properties"],
