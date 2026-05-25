@@ -32,13 +32,21 @@ def _rouge_l_f1(prediction: str, label: str) -> float:
     return ROUGE.compute()["rougeL_fmeasure"].item()
 
 
+def _truncate_at_non_ascii(text: str) -> str:
+    for i, ch in enumerate(text):
+        if ord(ch) > 127:
+            return text[:i]
+    return text
+
+
 def _calculate_scores(payload: dict[str, Any], run_name: str) -> tuple[dict[str, Any], pd.DataFrame]:
     records = []
     for dataset_id, template_map in tqdm(payload.items()):
         for template_name, examples in template_map.items():
             for example_id, sample in examples.items():
-                em = int(sample["response"].lower() == sample["label"].lower())
-                rouge_l = _rouge_l_f1(sample["response"], sample["label"])
+                response = _truncate_at_non_ascii(sample["response"])
+                em = int(response.lower() == sample["label"].lower())
+                rouge_l = _rouge_l_f1(response, sample["label"])
                 payload[dataset_id][template_name][example_id]["em"] = em
                 payload[dataset_id][template_name][example_id]["rougeL"] = rouge_l
                 records.append(
@@ -49,7 +57,7 @@ def _calculate_scores(payload: dict[str, Any], run_name: str) -> tuple[dict[str,
                         "example_id": int(example_id),
                         "em": em,
                         "rougeL": rouge_l,
-                        "prediction": sample["response"],
+                        "prediction": response,
                         "label": sample["label"],
                         "prompt": sample.get("prompt", ""),
                     }
