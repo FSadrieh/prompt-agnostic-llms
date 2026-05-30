@@ -3,13 +3,14 @@
 # 
 # REQUIRED: You must specify model_name and run_name
 # Example: tune run --config cfgs/base_config.yaml model_name=Llama-1B run_name=debug
-# Available models: Llama-1B, Llama-3B, Qwen-1B
+# Available models: Llama-1B, Llama-8B, Qwen-1B, Qwen-8B
 model_name: null
 # The run_name is not needed if offline=True. It will be used for the wandb run name and checkpoint saving.
 # If you are using run_test. Please use the run_name of the model you want to test. The correct checkpoint is loaded automatically.
 run_name: null
 
-project_dir: data #/sc/projects/sci-aisc/prompt-agnostic-llms
+project_dir: . #/sc/projects/sci-aisc/prompt-agnostic-llms
+data_dir: null # Optional override for the directory that contains <dataset_name>/..., relative paths resolve from project_dir.
 
 # Dataset and Sampler
 dataset_name: benchmark
@@ -36,6 +37,8 @@ checkpoint_type: best # Select between 'best', 'last', or a specific step like '
 test_on_val_data: False
 checkpoint_selection_metric: val/rougeL_mean_across_datasets
 checkpoint_selection_comparator: greater # Select between 'greater' and 'less' depending on whether higher or lower metric is better
+
+resume_from_checkpoint: true  # Resume from the latest step_N checkpoint if one exists, otherwise start from scratch
 
 checkpointer:
   _component_: torchtune.training.FullModelHFCheckpointer
@@ -72,7 +75,7 @@ drop_grads_pct: 0.0 # Drop 0.0 * 100% of gradients needs to be in [0.0, 1.0)
 trim_mode: dare # Select between 'random' (uniform), 'ties' (magnitude), and 'dare' (bernoulli, with rescaling)
 
 # Data arguments
-batch_mode: "batched" # Options: batched, single, single_batched, template_idx_<n> Note: Coin is used by using the coin recipe.
+batch_mode: "batched" # Options: batched, single_one, single_all, coin, template_idx_<n>, single_one_template_per_batch, single_all_templates_per_batch
 filter_templates: True # Whether to remove annotated bad/off-task templates (adds _filtered suffix to dataset path)
 template_mode: all # Template mode for data preprocessing. Only applied if template_idx is None. Options: 'majority', 'other', 'all', 'fixed_<n>'
 limit_samples_per_dataset_split: # Set to a positive integer to limit the number of samples per dataset. Only applied after shuffling.
@@ -133,3 +136,7 @@ generation:
 
 sanity_check_generation: False
 sanity_check_dataloading: False
+
+ppcl:
+  ce_loss_factor: 1.0
+  js_loss_factor: 1.0

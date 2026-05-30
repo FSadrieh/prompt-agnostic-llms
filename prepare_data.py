@@ -11,7 +11,7 @@ from print_on_steroids import logger
 from torchtune import config
 from tqdm import tqdm
 
-from prepare_individual_dataset import BATCH_MODES, prepare
+from prepare_individual_dataset import prepare
 from src.data.batch_data import Batcher
 from src.data.dataset_definition import DATASETS
 from src.data.tokenizer import get_tokenizer
@@ -84,20 +84,32 @@ class DataPreparer:
         if cfg.dataset_name in ["raw", "tokenized", "batched"]:
             raise ValueError("dataset_name cannot be 'raw', 'tokenized', or 'batched'. Please specify a valid dataset name.")
 
-        if cfg.batch_mode not in BATCH_MODES:
-            raise ValueError(f"batch_mode must be one of {BATCH_MODES}.")
+        batch_modes = {
+            "batched",
+            "single_one",
+            "single_all_random",
+            "single_one_template_per_batch",
+            "single_all_templates_per_batch",
+            "coin",
+            "ppcl",
+        }
+        if cfg.batch_mode not in batch_modes:
+            raise ValueError(f"batch_mode must be one of {batch_modes}.")
 
-        if cfg.batch_mode == "coin" and (cfg.template_mode != "majority" or cfg.train_batch_size % 4 != 0):
-            raise ValueError(
-                "coin requires template_mode to be 'majority' and train_batch_size to be divisible by 4."
-                f"Found template_mode={cfg.template_mode} and train_batch_size={cfg.train_batch_size}."
+        if cfg.batch_mode == "coin" and cfg.train_batch_size % 4 != 0:
+            raise ValueError(f"coin requires train_batch_size to be divisible by 4 found {cfg.train_batch_size}.")
+        if cfg.batch_mode in ["coin", "ppcl"] and cfg.template_mode != "majority":
+            logger.warning(
+                f"{cfg.batch_mode} must be used with template_mode 'majority', but got {cfg.template_mode}. "
+                "Setting template_mode to 'majority'."
             )
+            self.data_args["train"]["template_mode"] = "majority"
 
     def prepare_data(self, split: str):
         """Prepares the data for the given split by tokenizing and preprocessing it."""
 
         data_args = self.data_args[split]
-        # Merge the datasets in some new way (e.g. concatenate and shuffle) and save the merged dataset to disk
+
         processed_data_path = get_processed_dataset_path(
             data_location=self.data_location,
             dataset_name=self.cfg.dataset_name,
@@ -107,86 +119,16 @@ class DataPreparer:
         )
 
         # Check if the data is already processed
-        if (
-            try_to_load_dataset(processed_data_path, split, "Processed") is not None
-            and not self.cfg.overwrite
-            and not data_args["batch_mode"] == "all"
-        ):
+        if try_to_load_dataset(processed_data_path, split, "Processed") is not None and not self.cfg.overwrite:
             logger.info(f"Processed dataset for split={split} already exists. Skipping preparation.")
             return
 
         # Prepare the individual datasets
         prepared_dataset = self.prepare_individual_datasets(split, data_args)
-
-        if self.cfg.idx is not None or prepared_dataset is None:
-            logger.info(f"Prepared dataset for idx={self.cfg.idx} and split={split}.")
+        if prepared_dataset is None:
             return
 
-        if data_args["batch_mode"] == "all":
-            self._merge_all_batch_modes(split, data_args)
-        else:
-            self.save_prepared_dataset(prepared_dataset, split, data_args)
-
-    def _merge_all_batch_modes(self, split: str, data_args: dict) -> None:
-        """Merge individual datasets into one combined dataset per batch_mode.
-
-        Called after all individual datasets are saved to disk. Processes one
-        batch_mode at a time so at most 48 datasets are in memory simultaneously.
-        """
-        datasets_list = DATASETS["all"][split] if self.cfg.idx is None else [DATASETS["all"][split][self.cfg.idx]]
-
-        for batch_mode in BATCH_MODES:
-            if batch_mode == "all":
-                continue
-            sub_data_args = data_args.copy()
-            sub_data_args["batch_mode"] = batch_mode
-            if batch_mode == "coin":
-                sub_data_args["template_mode"] = "majority"
-
-            processed_data_path = get_processed_dataset_path(
-                data_location=self.data_location,
-                dataset_name=self.cfg.dataset_name,
-                tokenizer_name=self.tokenizer.name,
-                split=split,
-                data_args=sub_data_args,
-            )
-            if check_done(processed_data_path) and not self.cfg.overwrite:
-                logger.info(f"Merged {batch_mode} dataset already exists at {processed_data_path}. Skipping.")
-                continue
-
-            sub_datasets = []
-            for hf_dataset_id, subset, hf_split, _is_old in datasets_list:
-                individual_paths = get_individual_dataset_paths(
-                    data_location=self.data_location,
-                    hf_dataset_id=hf_dataset_id,
-                    subset=subset,
-                    split=hf_split,
-                    tokenizer_name=self.tokenizer.name,
-                    data_args=sub_data_args,
-                )
-                if check_done(individual_paths["batched"]):
-                    sub_datasets.append(Dataset.load_from_disk(individual_paths["batched"]))
-                else:
-                    if batch_mode == "coin":
-                        error = check_error(individual_paths["batched"])
-                        if error and "num_majority_templates must be at least 3 for CoIN training, but got" in error["error"]:
-                            logger.warning(
-                                f"Skipping {hf_dataset_id} subset: {subset} split: {hf_split} for CoIN dataset. {error}"
-                            )
-                            continue
-                    raise ValueError(
-                        f"Expected individual dataset for {hf_dataset_id} subset: {subset} split: {hf_split} batch_mode: "
-                        f"{batch_mode} not found at {individual_paths['batched']}! Cannot merge into 'all' batch mode."
-                    )
-
-            if not sub_datasets:
-                logger.warning(f"No individual datasets found for batch_mode={batch_mode}. Skipping merge.")
-                continue
-
-            merged = concatenate_datasets(sub_datasets)
-            del sub_datasets
-            self.save_prepared_dataset(merged, split, sub_data_args)
-            del merged
+        self.save_prepared_dataset(prepared_dataset, split, data_args)
 
     def save_prepared_dataset(self, prepared_dataset: Dataset, split: str, data_args: dict) -> None:
         """Saves the prepared dataset to disk."""
@@ -210,7 +152,10 @@ class DataPreparer:
 
     def prepare_individual_datasets(self, split: str, data_args: dict) -> Dataset | None:
         """Handles individual datasets by tokenizing and saving them to disk."""
-        datasets = DATASETS["all"][split] if self.cfg.idx is None else [DATASETS["all"][split][self.cfg.idx]]
+        datasets = DATASETS["all"][split]
+        if not datasets:
+            logger.info(f"No datasets to prepare for split={split}. Skipping split.")
+            return None
         if self.cfg.launch_sbatch and not self.cfg.debug:
             if not self.cfg.save_intermediate:
                 raise ValueError("Launching sbatch jobs requires save_intermediate to be True.")
@@ -239,19 +184,11 @@ class DataPreparer:
                 preprocessing_workers=self.cfg.preprocessing_workers,
                 data_args=data_args,
                 split=split,
-                save_intermediate=self.cfg.save_intermediate,
             )
-            # Don't accumulate when batch_mode="all" — the return value is a dict of
-            # loaded Datasets that the caller never uses, and keeping it alive across 48
-            # datasets exhausts file handles when later datasets spawn subprocesses.
-            if data_args["batch_mode"] != "all":
-                prepared_datasets.append(result)
+            prepared_datasets.append(result)
 
         logger.info("All individual datasets are prepared.")
         # Merge datasets
-        if data_args["batch_mode"] == "all":
-            return prepared_datasets
-
         return concatenate_datasets(prepared_datasets)
 
     def _get_individual_unfinished_dataset_names(

@@ -99,8 +99,13 @@ def _get_collator(world_size: int, rank: int, batch_mode: str):
         To support DDP we split the batch into sub-batches based on the rank of the GPU."""
         templates = batch.pop("templates", None)
         batch_size_per_gpu = len(batch["labels"]) // world_size
-        batch_start = rank * batch_size_per_gpu
-        batch_end = min((rank + 1) * batch_size_per_gpu, len(batch["labels"]))
+        if batch_size_per_gpu == 0:
+            # Batch too small to shard — replicate across all ranks so no examples are lost.
+            # Loss and token counts are all-reduced symmetrically, so logged metrics stay correct.
+            batch_start, batch_end = 0, len(batch["labels"])
+        else:
+            batch_start = rank * batch_size_per_gpu
+            batch_end = min((rank + 1) * batch_size_per_gpu, len(batch["labels"]))
         collated_batch: dict[str, torch.Tensor | list[str]] = {
             k: torch.tensor(v[batch_start:batch_end]) for k, v in batch.items()
         }
@@ -108,7 +113,7 @@ def _get_collator(world_size: int, rank: int, batch_mode: str):
             collated_batch["templates"] = templates[batch_start:batch_end]
         return collated_batch
 
-    if batch_mode == "batched":
+    if batch_mode in ["batched", "ppcl"]:
 
         def collate(
             examples: list[dict[str, list[dict[str, list[list[int | str]]]]]],
@@ -139,8 +144,6 @@ def _get_collator(world_size: int, rank: int, batch_mode: str):
             return [_collate_single_template_batch(examples[0]["batches"][idx])]
 
     else:
-        raise ValueError(
-            f"Invalid batch mode: {batch_mode}. Must be in 'batched', 'single', 'single_batched', 'template_idx_X' or 'coin'."
-        )
+        raise ValueError(f"Invalid batch mode: {batch_mode}.")
 
     return collate

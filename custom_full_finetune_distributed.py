@@ -7,6 +7,7 @@
 import os
 import sys
 import time
+from itertools import islice
 from typing import Any, Optional, Union
 
 import torch
@@ -40,6 +41,13 @@ from src.train.gradients import Gradients
 from src.train.metrics import Metrics
 from src.train.models import merge_model_config
 from src.utils import wait_for_debugger
+
+
+def _resolve_data_location(project_dir: str, data_dir: Optional[str]) -> str:
+    project_root = os.path.abspath(project_dir)
+    if data_dir:
+        return data_dir if os.path.isabs(data_dir) else os.path.abspath(os.path.join(project_root, data_dir))
+    return os.path.join(project_root, "data")
 
 
 class FullFinetuneRecipeDistributed(FTRecipeInterface):
@@ -126,7 +134,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             wait_for_debugger(self._is_rank_zero)
 
         # ==================== DATA ARGUMENTS ====================
-        self._data_location = os.path.join(cfg.project_dir, "data")
+        self._data_location = _resolve_data_location(cfg.project_dir, cfg.get("data_dir"))
         self._dataset_name = cfg.dataset_name
 
         # Baselines
@@ -261,6 +269,12 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self._metric_logger.log_config(cfg)
 
         checkpoint_dict = self._checkpointer.load_checkpoint()
+
+        # Restore training progress when resuming from a checkpoint
+        self.global_step = checkpoint_dict.pop("global_step", 0)
+        if self.global_step > 0:
+            utils.log_rank_zero(self._logger, f"Resuming training from global_step={self.global_step}")
+
         compile = cfg.get("compile")
         compile_bool = bool(compile)
         self._compile_backend = os.environ.get("TORCH_COMPILE_BACKEND", "inductor")
@@ -299,6 +313,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._loss_fn = config.instantiate(cfg.loss)
         if isinstance(self._loss_fn, SFTLoss):
             self._loss_fn.set_model_output(self._model_module)
+        self._ignore_index = self._loss_fn.ignore_index
 
         if self._compile_loss:
             training.compile_loss(self._loss_fn, verbose=self._is_rank_zero)
@@ -329,6 +344,12 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             "validation": cfg.limit_samples_per_dataset_split[1],
             "test": cfg.limit_samples_per_dataset_split[2],
         }
+        if cfg.batch_mode in ["coin", "ppcl"] and cfg.template_mode != "majority":
+            self._logger.warning(
+                f"{cfg.batch_mode} must be used with template_mode 'majority', but got {cfg.template_mode}."
+                "Setting template_mode to 'majority'."
+            )
+            cfg.template_mode = "majority"
 
         dataloaders = get_dataloaders(
             data_location=self._data_location,
@@ -412,6 +433,13 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 self._logger.info("No learning rate scheduler configured. Using constant learning rate.")
             return None
 
+        # When resuming (last_epoch >= 0), PyTorch requires initial_lr in each param group.
+        # torchtune's load_from_full_optimizer_state_dict doesn't restore this key, so we
+        # seed it from the base LR captured before the state dict was loaded.
+        if last_epoch >= 0:
+            for group, base_lr in zip(self._optimizer.param_groups, self._optimizer_base_lrs):
+                group["initial_lr"] = base_lr
+
         # Instantiate the learning rate scheduler
         lr_scheduler = config.instantiate(
             cfg_lr_scheduler,
@@ -481,7 +509,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         if self._use_lora:
             self._adapter_config = {
-                "r": cfg_model.lora_rank,
+                "r": cfg_model.lora_r,
                 "lora_alpha": cfg_model.lora_alpha,
                 "target_modules": get_lora_module_names(
                     list(cfg_model.lora_attn_modules),
@@ -579,6 +607,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         opt_state_dict: Optional[dict[str, Any]] = None,
     ):
         optimizer = config.instantiate(cfg_optimizer, [p for p in self._model.parameters() if p.requires_grad])
+        # Capture base LRs before state dict loading overwrites them with the scheduled (post-warmup) LR.
+        # Used later by _setup_lr_scheduler to correctly seed initial_lr when resuming.
+        self._optimizer_base_lrs = [group["lr"] for group in optimizer.param_groups]
         if opt_state_dict:
             training.load_from_full_optimizer_state_dict(
                 self._model_module,
@@ -633,7 +664,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             templates = single_template_batch.pop("templates", None)
             utils.batch_to_device(single_template_batch, self._device)
             # Calculate the number of unmasked tokens in the current batch
-            current_num_tokens = (single_template_batch["labels"] != self._loss_fn.ignore_index).sum()
+            current_num_tokens = (single_template_batch["labels"] != self._ignore_index).sum()
             loss, logits = self._loss_step(single_template_batch)
 
             # Loss is normalized by default so we multiply by the number of tokens
@@ -702,7 +733,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._profiler.start()
 
         if self._run_test:
-            self.validate("test", test_on_val_data=self.test_on_val_data)
+            self.validate("test", test_on_val_data=self.test_on_val_data, full_dataset=True)
             self._profiler.stop()
             return
 
@@ -712,10 +743,22 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         self._metrics.setup_training_metrics()
 
-        for curr_epoch in range(self.total_epochs):
+        # When resuming, skip epochs already completed and fast-forward within the current epoch.
+        # batches_to_skip is always a multiple of gradient_accumulation_steps so gradient
+        # accumulation alignment is preserved after the islice skip.
+        start_epoch = self.global_step // self._steps_per_epoch if self._steps_per_epoch > 0 else 0
+        batches_to_skip_in_first_epoch = (
+            (self.global_step % self._steps_per_epoch) * self._gradient_accumulation_steps if self._steps_per_epoch > 0 else 0
+        )
+
+        for curr_epoch in range(start_epoch, self.total_epochs):
             pbar = tqdm(total=self._steps_per_epoch, disable=not self._is_rank_zero)
-            for idx, batch in enumerate(self._dataloader):
-                self._step(batch, idx)
+            batches_to_skip = batches_to_skip_in_first_epoch if curr_epoch == start_epoch else 0
+
+            for idx, batch in enumerate(islice(self._dataloader, batches_to_skip, None)):
+                # actual_idx is the position within the epoch (needed for logging and max_steps check)
+                actual_idx = idx + batches_to_skip
+                self._step(batch, actual_idx)
 
                 if (idx + 1) % self._gradient_accumulation_steps == 0:
                     # Get total number of tokens across all ranks to normalize gradients
@@ -754,9 +797,10 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                             self.global_step,
                             self._adapter_config,
                         )
+                        self._checkpointer.save_training_state(self._optimizer, self.global_step, self._is_rank_zero)
                         self.validate("val")
 
-                if ((idx + 1) // self._gradient_accumulation_steps) == self.max_steps_per_epoch:
+                if ((actual_idx + 1) // self._gradient_accumulation_steps) == self.max_steps_per_epoch:
                     break
 
             self._checkpointer.save_checkpoint(
@@ -767,6 +811,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 self.global_step,
                 self._adapter_config,
             )
+            self._checkpointer.save_training_state(self._optimizer, self.global_step, self._is_rank_zero)
 
         self._profiler.stop()
 
