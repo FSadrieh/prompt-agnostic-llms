@@ -85,7 +85,6 @@ class DataPreparer:
             raise ValueError("dataset_name cannot be 'raw', 'tokenized', or 'batched'. Please specify a valid dataset name.")
 
         batch_modes = {
-            "all",
             "batched",
             "single_one",
             "single_all_random",
@@ -126,6 +125,8 @@ class DataPreparer:
 
         # Prepare the individual datasets
         prepared_dataset = self.prepare_individual_datasets(split, data_args)
+        if prepared_dataset is None:
+            return
 
         self.save_prepared_dataset(prepared_dataset, split, data_args)
 
@@ -153,7 +154,7 @@ class DataPreparer:
         """Handles individual datasets by tokenizing and saving them to disk."""
         datasets = DATASETS["all"][split]
         if not datasets:
-            logger.info(f"No datasets to prepare for split={split} and idx={self.cfg.idx}. Skipping split.")
+            logger.info(f"No datasets to prepare for split={split}. Skipping split.")
             return None
         if self.cfg.launch_sbatch and not self.cfg.debug:
             if not self.cfg.save_intermediate:

@@ -102,9 +102,7 @@ def run(model_name: str, batch_mode: str):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Launch a sweep of experiments using sbatch.")
-    parser.add_argument(
-        "mode", choices=["sweep", "run", "run_multiple"], help="Whether to run a sweep of experiments or a single run."
-    )
+    parser.add_argument("mode", choices=["sweep", "run"], help="Whether to run a sweep of experiments or a single run.")
     parser.add_argument("model_name", help="Name of the model to train.")
     parser.add_argument("batch_mode", help="Batch mode to use for training.")
 

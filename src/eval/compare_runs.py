@@ -1,15 +1,21 @@
-# Compares multiple runs by loading their pre-computed results (scores.parquet + summary.json).
+# Compares all runs for each model by reading cfgs/experiments.yaml.
+# For each model, constructs run names as {model_name}_{method} and compares them.
 # If results are missing for a run, calls get_results_for_run to build them first.
+# Usage: python src/eval/compare_runs.py --config cfgs/experiments.yaml [key=value ...]
 from __future__ import annotations
 
-import argparse
+import sys
 import warnings
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from get_results_for_run import PROJECT_DIR, build_results, resolve_run_spec
+from omegaconf import DictConfig
+from print_on_steroids import logger
+from t0_heatmap import plot_t0_heatmap
 from t0_scatter_plot import plot_t0_scatter
+from torchtune import config
 from tqdm import tqdm
 
 METRICS = ["em", "rougeL"]
@@ -19,11 +25,14 @@ def load_runs(
     run_specs: list[str],
     build_args: dict,
 ) -> dict[str, tuple[pd.DataFrame, dict]]:
-    """Load multiple runs. Each spec is either a run name or a path to an artifact directory."""
+    """Load multiple runs, skipping any that cannot be found or built."""
     result = {}
     for run_spec in run_specs:
         run_name, artifact_path = resolve_run_spec(run_spec)
-        result[run_name] = build_results(run_name, artifact_path=artifact_path, **build_args)
+        try:
+            result[run_name] = build_results(run_name, artifact_path=artifact_path, **build_args)
+        except (FileNotFoundError, ValueError):
+            warnings.warn(f"Skipping run '{run_name}': results not found.")
     return result
 
 
@@ -200,9 +209,11 @@ def get_bootstrap_results(stat: str, metric: str, summary_df: pd.DataFrame, merg
     return best_group
 
 
-def _check(output_path: Path, overwrite: bool) -> None:
+def _check(output_path: Path, overwrite: bool) -> bool:
     if output_path.exists() and not overwrite:
-        raise FileExistsError(f"{output_path} already exists. Use --overwrite to overwrite.")
+        logger.warning(f"Output file {output_path} already exists. Use overwrite to overwrite it. Skipping...")
+        return True
+    return False
 
 
 def build_table(
@@ -211,12 +222,13 @@ def build_table(
     overwrite: bool,
     metric: str,
     per_dataset: bool,
+    label: str,
+    calculate_ci: bool = True,
 ) -> Path:
     comparison_dir = Path(PROJECT_DIR) / "results" / "comparisons" / metric / split
     comparison_dir.mkdir(parents=True, exist_ok=True)
-    run_names = list(runs.keys())
 
-    base_output_path = comparison_dir / f"{'__'.join(run_names)}.md"
+    base_output_path = comparison_dir / f"{label}.md"
 
     stats = [
         "avg",
@@ -232,36 +244,38 @@ def build_table(
     no_ci_stats = {
         "std", "solvability", "robustness_rate", "conditional_robustness", "local_variance", "conditional_local_variance"
     }  # fmt: skip
+    run_names = list(runs.keys())
     if per_dataset:
         avg_output_path = base_output_path.with_name(base_output_path.stem + "_per_dataset_avg" + base_output_path.suffix)
-        _check(avg_output_path, overwrite)
-        # Write avg table
-        datasets = list(runs[run_names[0]][0]["dataset"].unique())
-        headers = ["Run"] + datasets
-        rows = []
-        for run_name, (run_scores, summary) in runs.items():
-            row = [run_name]
-            for dataset in datasets:
-                s = summary["per_dataset"][dataset][metric]
-                row.append(f"{s['avg']:.4f}±{s['std']:.4f}")
-            rows.append(row)
-        _save_markdown_table(metric, headers, rows, avg_output_path)
-        # Write worst/best table
+        if not _check(avg_output_path, overwrite):
+            # Write avg table
+            datasets = list(runs[run_names[0]][0]["dataset"].unique())
+            headers = ["Run"] + datasets
+            rows = []
+            for run_name, (run_scores, summary) in runs.items():
+                row = [run_name]
+                for dataset in datasets:
+                    s = summary["per_dataset"][dataset][metric]
+                    row.append(f"{s['avg']:.4f}±{s['std']:.4f}")
+                rows.append(row)
+            _save_markdown_table(metric, headers, rows, avg_output_path)
+            # Write worst/best table
         worst_best_output_path = avg_output_path.with_name(
             avg_output_path.stem.replace("avg", "worst_best") + avg_output_path.suffix
         )
-        _check(worst_best_output_path, overwrite)
-        rows = []
-        for run_name, (run_scores, summary) in runs.items():
-            row = [run_name]
-            for dataset in datasets:
-                s = summary["per_dataset"][dataset][metric]
-                row.append(f"{s['worst_template']['score']:.4f} / {s['best_template']['score']:.4f}")
-            rows.append(row)
-        _save_markdown_table(metric, headers, rows, worst_best_output_path)
+        if not _check(worst_best_output_path, overwrite):
+            rows = []
+            for run_name, (run_scores, summary) in runs.items():
+                row = [run_name]
+                for dataset in datasets:
+                    s = summary["per_dataset"][dataset][metric]
+                    row.append(f"{s['worst_template']['score']:.4f} / {s['best_template']['score']:.4f}")
+                rows.append(row)
+            _save_markdown_table(metric, headers, rows, worst_best_output_path)
         return avg_output_path
 
-    _check(base_output_path, overwrite)
+    if _check(base_output_path, overwrite):
+        return base_output_path
 
     rows = []
     merged_scores_list = []
@@ -276,59 +290,57 @@ def build_table(
     summary_df = pd.DataFrame(rows).set_index("run")
     merged_scores = pd.concat(merged_scores_list, ignore_index=True)
 
-    best_groups: dict[str, set[str]] = {}
-    for stat in stats:
-        if stat in no_ci_stats:
-            continue
-        best_groups[stat] = get_bootstrap_results(stat, metric, summary_df, merged_scores)
+    best_groups: dict[str, set[str]] = {stat: set() for stat in stats if stat not in no_ci_stats}
+    if calculate_ci:
+        for stat in stats:
+            if stat in no_ci_stats:
+                continue
+            best_groups[stat] = get_bootstrap_results(stat, metric, summary_df, merged_scores)
 
     _build_markdown_table_overall(summary_df, metric, best_groups, base_output_path)
     return base_output_path
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Compare multiple runs. Each run is specified as 'run_name'.")
-    parser.add_argument(
-        "runs",
-        nargs="+",
-        help="Runs to compare, e.g. single",
-    )
-    parser.add_argument("--model", type=str, default=None, help="Required if you want to calculate the scores from scratch.")
-    parser.add_argument("--overwrite", action="store_true", help="Recompute results even if they exist.")
-    parser.add_argument("--metric", default="em", choices=METRICS, help="Metrics to include in the table (default: all).")
-    parser.add_argument(
-        "--split",
-        choices=["test", "val"],
-        default="test",
-    )
-    parser.add_argument(
-        "--per-dataset",
-        action="store_true",
-        help="Aggregate results across datasets.",
-    )
-    parser.add_argument(
-        "--truncate-at-non-ascii",
-        action="store_true",
-        help="Whether to truncate predictions at the first non-ASCII character before scoring.",
-    )
-    return parser.parse_args()
+@config.parse
+def main(cfg: DictConfig) -> None:
+    model_names: list[str] = list(cfg.model_names)
+    methods: list[str] = list(cfg.methods)
+    overwrite: bool = cfg.get("overwrite", False)
+    metric: str = cfg.get("metric", "em")
+    split: str = cfg.get("split", "test")
+    per_dataset: bool = cfg.get("per_dataset", False)
+    truncate_at_non_ascii: bool = cfg.get("truncate_at_non_ascii", False)
+    calculate_ci: bool = cfg.get("calculate_ci", True)
+    baseline_method: str = cfg.get("baseline_method", "single_one")
 
-
-def main() -> None:
-    args = parse_args()
-    runs = load_runs(
-        args.runs,
-        {
-            "model_name": args.model,
-            "split": args.split,
-            "overwrite": args.overwrite,
-            "truncate_at_non_ascii": args.truncate_at_non_ascii,
-        },
-    )
-    table_path = build_table(runs, args.split, args.overwrite, args.metric, args.per_dataset)
-    scatter_path = table_path.with_suffix(".png")
-    plot_t0_scatter(runs, output_path=scatter_path, split=args.split, metric=args.metric)
+    for model_name in model_names:
+        print(f"\n{'=' * 60}\nModel: {model_name}\n{'=' * 60}")
+        run_specs = [f"{model_name}_{method}" for method in methods]
+        runs = load_runs(
+            run_specs,
+            {
+                "model_name": model_name,
+                "split": split,
+                "overwrite": overwrite,
+                "truncate_at_non_ascii": truncate_at_non_ascii,
+            },
+        )
+        if len(runs) < 2:
+            warnings.warn(f"Fewer than 2 runs found for model '{model_name}', skipping comparison.")
+            continue
+        table_path = build_table(runs, split, overwrite, metric, per_dataset, label=model_name, calculate_ci=calculate_ci)
+        scatter_path = table_path.with_suffix(".png")
+        plot_t0_scatter(runs, output_path=scatter_path, split=split, metric=metric)
+        heatmap_path = table_path.with_name(table_path.stem + "_heatmap.png")
+        plot_t0_heatmap(
+            runs,
+            output_path=heatmap_path,
+            split=split,
+            metric=metric,
+            title=model_name,
+            baseline=f"{model_name}_{baseline_method}",
+        )
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -9,7 +9,7 @@ from typing import Any
 
 import pandas as pd
 import yaml
-from datasets import Dataset, load_dataset
+from datasets import Dataset
 from huggingface_hub import HfApi, hf_hub_download, list_repo_files
 from huggingface_hub.utils import RepositoryNotFoundError
 from print_on_steroids import logger
@@ -161,7 +161,14 @@ def _results_exist_on_hf(run_name: str, split: str) -> bool:
 
 
 def _load_from_hf(run_name: str, split: str) -> tuple[pd.DataFrame, dict]:
-    df = load_dataset(HF_RESULTS_REPO, _hf_config_name(run_name, split), split="train").to_pandas()
+    config_name = _hf_config_name(run_name, split)
+    parquet_files = sorted(
+        f
+        for f in list_repo_files(HF_RESULTS_REPO, repo_type="dataset")
+        if f.startswith(f"{config_name}/") and f.endswith(".parquet")
+    )
+    local_parquets = [hf_hub_download(HF_RESULTS_REPO, p, repo_type="dataset") for p in parquet_files]
+    df = pd.concat([pd.read_parquet(p) for p in local_parquets], ignore_index=True)
     local_summary = hf_hub_download(HF_RESULTS_REPO, _hf_summary_path(run_name, split), repo_type="dataset")
     with open(local_summary, encoding="utf-8") as f:
         summary = json.load(f)

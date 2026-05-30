@@ -1,5 +1,6 @@
 import sys
 import time
+from itertools import islice
 
 import torch
 from omegaconf import DictConfig
@@ -155,9 +156,19 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
             return
 
         self._profiler.start()
+
+        # When resuming, skip epochs already completed and fast-forward within the current epoch.
+        # batches_to_skip is always a multiple of gradient_accumulation_steps so gradient
+        # accumulation alignment is preserved after the islice skip.
+        start_epoch = self.global_step // self._steps_per_epoch if self._steps_per_epoch > 0 else 0
+        batches_to_skip_in_first_epoch = (
+            (self.global_step % self._steps_per_epoch) * self._gradient_accumulation_steps if self._steps_per_epoch > 0 else 0
+        )
+
         for curr_epoch in range(self.total_epochs):
             pbar = tqdm(total=self._steps_per_epoch, disable=not self._is_rank_zero)
-            for idx, batch in enumerate(self._dataloader):
+            batches_to_skip = batches_to_skip_in_first_epoch if curr_epoch == start_epoch else 0
+            for idx, batch in enumerate(islice(self._dataloader, batches_to_skip, None)):
                 loss, num_tokens, log_losses = self._step_fn(batch)
                 running_loss += loss
                 running_num_tokens += num_tokens
