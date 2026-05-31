@@ -165,7 +165,7 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
             (self.global_step % self._steps_per_epoch) * self._gradient_accumulation_steps if self._steps_per_epoch > 0 else 0
         )
 
-        for curr_epoch in range(self.total_epochs):
+        for curr_epoch in range(start_epoch, self.total_epochs):
             pbar = tqdm(total=self._steps_per_epoch, disable=not self._is_rank_zero)
             batches_to_skip = batches_to_skip_in_first_epoch if curr_epoch == start_epoch else 0
             for idx, batch in enumerate(islice(self._dataloader, batches_to_skip, None)):
@@ -244,6 +244,7 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
                             self.global_step,
                             self._adapter_config,
                         )
+                        self._checkpointer.save_training_state(self._optimizer, self.global_step, self._is_rank_zero)
                         self.validate("val")
 
                     running_loss = 0
@@ -262,6 +263,7 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
                 self.global_step,
                 self._adapter_config,
             )
+            self._checkpointer.save_training_state(self._optimizer, self.global_step, self._is_rank_zero)
             self.validate("val")
 
         self._profiler.stop()
