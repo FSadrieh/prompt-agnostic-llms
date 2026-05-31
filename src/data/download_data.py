@@ -1,6 +1,7 @@
 import os
 import pickle
 import subprocess
+import urllib.request
 from collections import defaultdict
 
 from datasets import Dataset, load_dataset
@@ -9,6 +10,23 @@ from promptsource.templates import DatasetTemplates, TemplateCollection
 from tqdm import tqdm
 
 from src.data.utils import check_done, log_done, try_to_load_dataset
+
+STORY_CLOZE_FILES = {
+    "2016": {
+        "validation": "cloze_test_val__spring2016 - cloze_test_ALL_val.csv",
+        "test": "cloze_test_test__spring2016 - cloze_test_ALL_test.csv",
+    },
+    "2018": {
+        "validation": "cloze_test_val__winter2018-cloze_test_ALL_val - 1 - 1.csv",
+    },
+}
+
+STORY_CLOZE_DOWNLOAD_URLS = {
+    "2016": {
+        "validation": "https://raw.githubusercontent.com/mcreng/nlu-story/master/eval_stories.csv",
+        "test": "https://raw.githubusercontent.com/mcreng/nlu-story/master/cloze_test_test__spring2016%20-%20cloze_test_ALL_test.csv",
+    },
+}
 
 
 def get_dataset(
@@ -46,13 +64,18 @@ def get_dataset(
     if batched_dataset is not None:
         return batched_dataset, None, None, True, True
 
-    if data_args["batch_mode"] != "trl":
-        tokenized_dataset = load(individual_dataset_paths["tokenized"], hf_dataset_id, hf_split, overwrite)
-        if tokenized_dataset is not None:
-            return tokenized_dataset, None, None, False, True
+    tokenized_dataset = load(individual_dataset_paths["tokenized"], hf_dataset_id, hf_split, overwrite)
+    if tokenized_dataset is not None:
+        return tokenized_dataset, None, None, False, True
 
     return load_raw_dataset(
-        individual_dataset_paths["raw"], hf_dataset_id, subset, hf_split, is_old_dataset, seed, data_args["limit"]
+        individual_dataset_paths["raw"],
+        hf_dataset_id,
+        subset,
+        hf_split,
+        is_old_dataset,
+        seed,
+        data_args["limit"],
     )
 
 
@@ -78,23 +101,24 @@ def load_raw_dataset(
     templates_path = os.path.join(raw_dataset_path, "templates.pkl")
     if check_done(raw_dataset_path):
         raw_dataset = try_to_load_dataset(raw_dataset_path, hf_split, f"Raw {hf_dataset_id}")
-        if not raw_dataset:
+        if raw_dataset is None:
             remove_done_marker(raw_dataset_path)
-        try:
-            with open(templates_path, "rb") as f:
-                template_info = pickle.load(f)
-                templates = template_info["templates"]
-                majority_template_count = template_info["majority_template_count"]
-            logger.info(f"Loaded raw {hf_dataset_id} and templates from cache.")
-            return raw_dataset, templates, majority_template_count, False, False
-        except Exception as e:
-            logger.info(f"Failed to load templates from cache: {e}")
+        else:
+            try:
+                with open(templates_path, "rb") as f:
+                    template_info = pickle.load(f)
+                    templates = template_info["templates"]
+                    majority_template_count = template_info["majority_template_count"]
+                logger.info(f"Loaded raw {hf_dataset_id} and templates from cache.")
+                return raw_dataset, templates, majority_template_count, False, False
+            except Exception as e:
+                logger.info(f"Failed to load templates from cache: {e}")
 
     logger.info(f"Raw dataset for {hf_dataset_id} not found in cache. Downloading...")
 
     # Step 2: Download from the hub
     if hf_dataset_id == "story_cloze":
-        raw_dataset = _handle_story_cloze(hf_split)
+        raw_dataset = _handle_story_cloze(raw_dataset_path, subset, hf_split)
     else:
         try:
             raw_dataset = load_dataset(hf_dataset_id, subset, split=hf_split)
@@ -169,10 +193,98 @@ def _load_old_dataset(hf_dataset_id: str, subset: str | None, hf_split: str) -> 
     return load_dataset(hf_dataset_id, subset, split=hf_split)
 
 
-def _handle_story_cloze(hf_split: str) -> Dataset:
+def _story_cloze_manual_dirs(raw_dataset_path: str) -> list[str]:
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    cwd = os.getcwd()
+    raw_dataset_path = os.path.abspath(raw_dataset_path)
+
+    candidate_dirs = [
+        os.environ.get("STORY_CLOZE_DIR"),
+        os.environ.get("STORY_CLOZE_DATA_DIR"),
+        os.environ.get("HF_DATASETS_MANUAL_DIR"),
+        os.path.join(cwd, "data"),
+        cwd,
+        os.path.join(repo_root, "data"),
+        repo_root,
+    ]
+
+    marker = f"{os.sep}data{os.sep}individual_datasets{os.sep}"
+    if marker in raw_dataset_path:
+        project_data_dir = raw_dataset_path.split(marker, 1)[0] + f"{os.sep}data"
+        candidate_dirs.extend([project_data_dir, os.path.dirname(project_data_dir)])
+
+    seen = set()
+    resolved_dirs = []
+    for candidate_dir in candidate_dirs:
+        if not candidate_dir:
+            continue
+        candidate_dir = os.path.abspath(os.path.expanduser(candidate_dir))
+        if candidate_dir in seen:
+            continue
+        seen.add(candidate_dir)
+        resolved_dirs.append(candidate_dir)
+    return resolved_dirs
+
+
+def _resolve_story_cloze_file(raw_dataset_path: str, subset: str | None, hf_split: str) -> str:
+    config_name = subset or "2016"
+    if config_name not in STORY_CLOZE_FILES:
+        raise ValueError(f"Unsupported story_cloze subset '{config_name}'. Expected one of {sorted(STORY_CLOZE_FILES)}.")
+
+    split_to_file = STORY_CLOZE_FILES[config_name]
+    if hf_split not in split_to_file:
+        raise ValueError(
+            f"story_cloze subset '{config_name}' does not provide split '{hf_split}'. Splits: {sorted(split_to_file)}."
+        )
+
+    file_name = split_to_file[hf_split]
+    searched_paths = []
+    for manual_dir in _story_cloze_manual_dirs(raw_dataset_path):
+        candidate_path = os.path.join(manual_dir, file_name)
+        searched_paths.append(candidate_path)
+        if os.path.isfile(candidate_path):
+            return candidate_path
+
+    auto_download_url = STORY_CLOZE_DOWNLOAD_URLS.get(config_name, {}).get(hf_split)
+    if auto_download_url:
+        download_dir = _story_cloze_manual_dirs(raw_dataset_path)[0]
+        downloaded_path = _download_story_cloze_file(download_dir, file_name, auto_download_url)
+        if os.path.isfile(downloaded_path):
+            return downloaded_path
+
+    searched_locations = "\n - ".join(searched_paths)
+    raise FileNotFoundError(
+        "story_cloze CSV auto-download was unavailable, and the expected file was not found locally.\n"
+        f"Missing file: {file_name}\n"
+        f"Automatic source attempted: {auto_download_url or 'none available for this split/config'}\n"
+        "If auto-download is unavailable for your split/config, download Story Cloze from the official form: http://goo.gl/forms/aQz39sdDrO\n"
+        "Then place the extracted CSVs in one of these directories or set STORY_CLOZE_DIR to the folder that contains them:\n"
+        f" - {searched_locations}"
+    )
+
+
+def _download_story_cloze_file(download_dir: str, file_name: str, url: str) -> str:
+    os.makedirs(download_dir, exist_ok=True)
+    target_path = os.path.join(download_dir, file_name)
+    tmp_path = f"{target_path}.tmp"
+    logger.info(f"story_cloze file missing locally. Downloading {file_name} from {url} to {target_path}.")
+    try:
+        with urllib.request.urlopen(url) as response, open(tmp_path, "wb") as out_file:
+            out_file.write(response.read())
+        os.replace(tmp_path, target_path)
+        logger.info(f"Downloaded story_cloze file to {target_path}.")
+        return target_path
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+
+
+def _handle_story_cloze(raw_dataset_path: str, subset: str | None, hf_split: str) -> Dataset:
+    file_path = _resolve_story_cloze_file(raw_dataset_path, subset, hf_split)
     dataset = load_dataset(
         "csv",
-        data_files={"test": "data/cloze_test_test__spring2016 - cloze_test_ALL_test.csv"},
+        data_files={hf_split: file_path},
     )[hf_split]
     return dataset.rename_columns(
         {

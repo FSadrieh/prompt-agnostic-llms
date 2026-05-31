@@ -6,17 +6,13 @@ from datasets import Dataset
 from print_on_steroids import logger
 
 from src.data.coin import prepare_coin_data
-from src.data.dataset_definition import TEST_REMOVED_TEMPLATES, VAL_REMOVED_TEMPLATES
 from src.data.tokenizer import BaseTokenizer
 from src.data.utils import (
-    apply_template_mode,
-    filter_tokenized_templates,
     get_template_name_from_template_id,
     log_done,
     log_error,
     make_labels,
     padding_helper,
-    read_properties,
     write_properties,
 )
 
@@ -33,23 +29,19 @@ class Batcher:
 
     def batch_data(
         self,
-        tokenized_dataset: Dataset,
+        prepared_dataset: Dataset,
         individual_dataset_paths: dict,
         split: str,
         data_args: dict,
-        hf_dataset_id: str,
-        subset: str | None,
+        num_majority_templates: int,
     ) -> Dataset:
         # It only makes sense to use many workers if we have a lot of samples
         batch_preprocessing_workers = min(
             self.preprocessing_workers,
-            max(1, len(tokenized_dataset) // data_args["batch_size"] // 50),
+            max(1, len(prepared_dataset) // data_args["batch_size"] // 50),
         )
-
-        # Prepare batches
-        prepared_dataset, num_majority_templates = self.prepare_dataset(
-            tokenized_dataset, data_args, individual_dataset_paths, hf_dataset_id, subset, split, batch_preprocessing_workers
-        )
+        if batch_preprocessing_workers <= 1:
+            batch_preprocessing_workers = None
 
         if data_args["batch_mode"] == "coin":
             batched_dataset = prepare_coin_data(
@@ -62,7 +54,9 @@ class Batcher:
                 self.finetune_pad_token_id,
                 self.label_pad_token_id,
             )
-        elif data_args["batch_mode"] == "single":
+            if batched_dataset is None:
+                return Dataset.from_dict({"batches": []})
+        elif data_args["batch_mode"] == "single_all_random":
             batched_dataset = self.batch_single_data(
                 prepared_dataset, data_args["batch_size"], split == "train", batch_preprocessing_workers
             )
@@ -110,41 +104,6 @@ class Batcher:
         )
         return batched_dataset
 
-    def prepare_dataset(
-        self,
-        dataset: Dataset,
-        data_args: dict,
-        individual_dataset_paths: dict,
-        hf_dataset_id: str,
-        subset: str | None,
-        split: str,
-        preprocessing_workers: int,
-    ) -> tuple[Dataset, int]:
-        properties = read_properties(individual_dataset_paths["properties"])
-        num_majority_templates = int(properties["raw"]["num_majority_templates"])
-        num_templates = int(properties["raw"]["num_templates"])
-        if num_templates - num_majority_templates < 1 and data_args["template_mode"] == "other":
-            raise ValueError(
-                f"The dataset ({hf_dataset_id};{subset}) has only {num_templates - num_majority_templates} "
-                "other templates. You cannot use template_mode 'other' for this dataset."
-            )
-        # Filter annotated bad/off-task templates by UUID.
-        # Single mode is already filtered at tokenized level (before unpack); only apply here for batched mode.
-        if data_args["filter_templates"]:
-            removed_uuids = (
-                TEST_REMOVED_TEMPLATES.get((hf_dataset_id, subset), set())
-                if split == "test"
-                else VAL_REMOVED_TEMPLATES.get((hf_dataset_id, subset), set())
-            )
-            dataset = filter_tokenized_templates(dataset, removed_uuids, preprocessing_workers)
-        # Filter the dataset based on the template_mode
-        if data_args["template_mode"] != "all":
-            dataset = apply_template_mode(dataset, num_majority_templates, data_args["template_mode"], preprocessing_workers)
-        # As we do not want empty batches we cap the dataset at a number of templates divisible by the batch size
-        capped_len = (len(dataset) // data_args["batch_size"]) * data_args["batch_size"]
-        dataset = dataset.select(range(capped_len))
-        return dataset, num_majority_templates
-
     def batch_single_data(
         self,
         tokenized_dataset: Dataset,
@@ -160,9 +119,9 @@ class Batcher:
             batched=True,
             batch_size=1,
         )
-        # To keep the same amount of tokens in each batch we need to multiply the batch size by the number of templates
-        num_templates = len(separated_dataset) / len(tokenized_dataset)
-        batch_size = int(batch_size * num_templates)
+        # # To keep the same amount of tokens in each batch we need to multiply the batch size by the number of templates
+        # num_templates = len(separated_dataset) / len(tokenized_dataset)
+        # batch_size = int(batch_size * num_templates)
 
         separated_dataset = separated_dataset.shuffle(seed=self.seed)
         dataset = separated_dataset.map(
@@ -299,20 +258,51 @@ def make_batch_function(
                     return {"batches": []}
 
         # Flush the batch
-        if batch_mode == "single_batched":
-            single_template_batch = defaultdict(list)
-            for template, template_batch in single_template_batches.items():
+        if batch_mode == "single_all_templates_per_batch" or batch_mode == "ppcl":
+            templates = list(single_template_batches.keys())
+            num_templates = len(templates)
+            for template_batch in single_template_batches.values():
                 if len(template_batch["tokens"]) < min_batch_size:
                     return {"batches": []}
-                for k in template_batch.keys():
-                    single_template_batch[k].extend(template_batch[k])
-            return {
-                "batches": [
-                    _flush_batch(
-                        single_template_batch, finetune_pad_token_id, label_pad_token_id, generation_pad_token_id, is_training
+            num_samples = len(single_template_batches[templates[0]]["tokens"])
+            samples_per_group = (num_samples + num_templates - 1) // num_templates  # ceil, no samples dropped
+            batches = []
+            if batch_mode == "single_all_templates_per_batch":
+                # We want to create batches with all templates, but as one batch
+                for i in range(num_templates):
+                    start = i * samples_per_group
+                    if start >= num_samples:
+                        break
+                    end = min(start + samples_per_group, num_samples)
+                    group_batch = defaultdict(list)
+                    for template_batch in single_template_batches.values():
+                        for k in template_batch.keys():
+                            group_batch[k].extend(template_batch[k][start:end])
+                    batches.append(
+                        _flush_batch(
+                            dict(group_batch), finetune_pad_token_id, label_pad_token_id, generation_pad_token_id, is_training
+                        )
                     )
-                ]
-            }
+                return {"batches": batches}
+
+            # For ppcl: one group per sample-slice, each group is a list of per-template batches
+            for i in range(num_templates):
+                start = i * samples_per_group
+                if start >= num_samples:
+                    break
+                end = min(start + samples_per_group, num_samples)
+                group = []
+                for template in templates:
+                    per_template = {
+                        k: single_template_batches[template][k][start:end] for k in single_template_batches[template].keys()
+                    }
+                    group.append(
+                        _flush_batch(
+                            per_template, finetune_pad_token_id, label_pad_token_id, generation_pad_token_id, is_training
+                        )
+                    )
+                batches.append(group)
+            return {"batches": batches}
 
         template_batches = []
         for single_template_batch in single_template_batches.values():
@@ -323,6 +313,13 @@ def make_batch_function(
                     dict(single_template_batch), finetune_pad_token_id, label_pad_token_id, generation_pad_token_id, is_training
                 )
             )
+        if batch_mode == "single_one":
+            # We return one batch with only one template
+            return {"batches": [template_batches[0]]}
+        if batch_mode == "single_one_template_per_batch":
+            # We return all batches with only one template each
+            return {"batches": template_batches}
+        # We return one super batch with all templates for batched
         return {"batches": [template_batches]}
 
     return batch_function

@@ -2,11 +2,11 @@
 
 # REQUIRED: You must specify model_name
 # Example: tune run --config cfgs/base_config.yaml model_name=Llama-1B
-# Available models: Llama-1B, Llama-3B, Qwen-1B
+# Available models: Llama-1B, Llama-8B, Qwen-1B, Qwen-8B
 model_name: null
 
 ### Shared config
-project_dir: /sc/projects/sci-aisc/prompt-agnostic-llms
+project_dir: . #/sc/projects/sci-aisc/prompt-agnostic-llms
 preprocessing_workers: 16
 seed: 42
 debug: False
@@ -16,19 +16,18 @@ splits:
   - validation
   - test
 
-train_batch_size: 16
-val_batch_size: 64
+train_batch_size: 64
+val_batch_size: 32
 test_batch_size: 32
 
 ### Individual datasets config
-prepare: False # Whether to prepare the individual datasets.
-launch_sbatch: True # Whether to use a slurm array for the preprocessing. Much faster!
-get_status: False # Gives the status of the preprocessing without launching new jobs.
+save_intermediate: False # Whether to prepare the individual datasets.
+launch_sbatch: False # Whether to use a slurm array for the preprocessing. Much faster!
 overwrite: False # Whether to overwrite already prepared datasets. Currently only keeps the raw datasets
 
 
 ### Merged dataset config
-dataset_name: paper_dataset
+dataset_name: benchmark
 
 individual_dataset_list: all # Name of a dictionary in src/data/dataset_definition.py that specifies which dataset to merge
 
@@ -44,7 +43,7 @@ limit_samples_per_dataset_split: # Set to a positive integer to limit the number
 #   2. other: We only use the other templates.
 #   3. all: We use all templates.
 #   4. fixed_<n>: Only use the first n templates. Enforces all datasets to have the same amount of templates.
-template_mode: fixed_4
+template_mode: all
 filter_templates: True # Whether to remove annotated bad/off-task templates (adds _filtered suffix to dataset path)
 
-batch_mode: batched # Options: batched, coin, single, single_batched, trl
+batch_mode: batched # Options: batched, coin, single_one, single_all_random, single_one_template_per_batch, single_all_templates_per_batch

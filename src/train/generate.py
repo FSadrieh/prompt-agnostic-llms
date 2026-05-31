@@ -39,16 +39,16 @@ class Generator:
         attention_mask = prompts.ne(self._tokenizer.pad_id).long()
         # Decode labels and predictions
         set_seed(self._seed)
+        sampling_kwargs = dict(temperature=self._temperature, top_k=self._top_k) if self._do_sample else {}
         predictions = self.model.generate(
             input_ids=prompts,
             attention_mask=attention_mask,
             max_new_tokens=max_new_tokens,
             do_sample=self._do_sample,
-            temperature=self._temperature,
-            top_k=self._top_k,
             pad_token_id=self._tokenizer.pad_id,
             eos_token_id=self._tokenizer.eos_id,
             position_ids=position_ids,
+            **sampling_kwargs,
         )
         predictions = predictions[:, prompts.shape[1] :]
 

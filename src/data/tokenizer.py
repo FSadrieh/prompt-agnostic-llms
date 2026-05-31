@@ -1,4 +1,5 @@
 import os
+import time
 
 from datasets import Dataset
 from print_on_steroids import logger
@@ -6,7 +7,7 @@ from promptsource.templates import TemplateCollection
 from torchtune import config
 from torchtune.data import Message
 
-from src.data.utils import log_done, log_error
+from src.data.utils import log_done, log_error, write_properties
 
 
 class BaseTokenizer:
@@ -112,11 +113,12 @@ def tokenize_dataset(
     templates: list[tuple[str, TemplateCollection]],
     dataset_id: str,
     subset: str | None,
-    tokenized_dataset_path: str,
+    individual_dataset_paths: dict[str, str],
     preprocessing_workers: int,
     hf_split: str = "train",
 ) -> Dataset:
     """Tokenizes a dataset with the given templates."""
+    tokenized_dataset_path = individual_dataset_paths["tokenized"]
     try:
         if "example_id" in dataset.column_names:
             dataset = dataset.remove_columns("example_id")
@@ -131,8 +133,17 @@ def tokenize_dataset(
             desc="Tokenizing dataset",
             load_from_cache_file=False,
         )
-        dataset.save_to_disk(tokenized_dataset_path, num_proc=preprocessing_workers)
         dataset.cleanup_cache_files()
+        dataset.save_to_disk(tokenized_dataset_path, num_proc=1)
+        write_properties(
+            individual_dataset_paths["properties"],
+            {
+                "tokenized": {
+                    "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "num_samples": len(dataset),
+                }
+            },
+        )
         log_done(tokenized_dataset_path)
         logger.info(f"Tokenized and saved {dataset_id} dataset to disk at {tokenized_dataset_path}.")
         return dataset

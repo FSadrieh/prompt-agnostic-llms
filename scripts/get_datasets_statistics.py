@@ -33,6 +33,16 @@ def load_surviving_template_ids(raw_path: str) -> Optional[set[str]]:
         return None
 
 
+def load_majority_template_ids(raw_path: str, num_majority_templates: int) -> Optional[set[str]]:
+    templates_pkl = os.path.join(raw_path, "templates.pkl")
+    try:
+        with open(templates_pkl, "rb") as f:
+            info = pickle.load(f)
+        return {tid for tid, _ in info["templates"][:num_majority_templates]}
+    except Exception:
+        return None
+
+
 def templates_after_removal(
     removed: dict[tuple, set], dataset_id: str, subset: Optional[str], surviving_ids: Optional[set[str]], num_templates: int
 ) -> int:
@@ -74,6 +84,7 @@ def collect_dataset_stats(cfg: DictConfig, split: str, limit: int, removed: dict
         try:
             num_templates = int(properties["raw"]["num_templates"])
             num_samples = int(properties["raw"]["num_samples"])
+            num_majority_templates = int(properties["raw"].get("num_majority_templates", 0))
         except KeyError:
             logger.warning(
                 f"No properties found for dataset {hf_dataset_id} with subset {subset} and split {hf_split}. Skipping."
@@ -86,9 +97,17 @@ def collect_dataset_stats(cfg: DictConfig, split: str, limit: int, removed: dict
                 "subset": subset,
                 "hf_split": hf_split,
                 "num_templates": num_templates,
+                "num_majority_templates": num_majority_templates,
                 "num_samples": num_samples,
                 "num_templates_after_removal": templates_after_removal(
                     removed, hf_dataset_id, subset, load_surviving_template_ids(properties_path["raw"]), num_templates
+                ),
+                "num_majority_templates_after_removal": templates_after_removal(
+                    removed,
+                    hf_dataset_id,
+                    subset,
+                    load_majority_template_ids(properties_path["raw"], num_majority_templates),
+                    num_majority_templates,
                 ),
             }
         )
@@ -100,21 +119,39 @@ def print_split_table(split: str, records: list[dict[str, Any]]) -> None:
     col_name = "Dataset (id / subset / split)"
     col_samples = "Samples"
     col_templates = "Templates"
+    col_majority = "Majority"
     col_after = "After removal"
+    col_majority_after = "Majority after removal"
 
     rows = []
     for r in records:
         name = f"{r['dataset_id']} / {r['subset']} / {r['hf_split']}"
-        after = r["num_templates_after_removal"]
-        rows.append((name, r["num_samples"], r["num_templates"], after))
+        rows.append(
+            (
+                name,
+                r["num_samples"],
+                r["num_templates"],
+                r["num_majority_templates"],
+                r["num_templates_after_removal"],
+                r["num_majority_templates_after_removal"],
+            )
+        )
 
     name_w = max([len(col_name)] + [len(row[0]) for row in rows])
     samples_w = max([len(col_samples)] + [len(f"{row[1]:,}") for row in rows])
     templates_w = max([len(col_templates)] + [len(f"{row[2]:,}") for row in rows])
-    after_w = max([len(col_after)] + [len(f"{row[3]:,}") for row in rows])
+    majority_w = max([len(col_majority)] + [len(f"{row[3]:,}") for row in rows])
+    after_w = max([len(col_after)] + [len(f"{row[4]:,}") for row in rows])
+    majority_after_w = max([len(col_majority_after)] + [len(f"{row[5]:,}") for row in rows])
 
-    sep = f"+{'-' * (name_w + 2)}+{'-' * (samples_w + 2)}+{'-' * (templates_w + 2)}+{'-' * (after_w + 2)}+"
-    header = f"| {col_name:<{name_w}} | {col_samples:>{samples_w}} | {col_templates:>{templates_w}} | {col_after:>{after_w}} |"
+    sep = (
+        f"+{'-' * (name_w + 2)}+{'-' * (samples_w + 2)}+{'-' * (templates_w + 2)}"
+        f"+{'-' * (majority_w + 2)}+{'-' * (after_w + 2)}+{'-' * (majority_after_w + 2)}+"
+    )
+    header = (
+        f"| {col_name:<{name_w}} | {col_samples:>{samples_w}} | {col_templates:>{templates_w}}"
+        f" | {col_majority:>{majority_w}} | {col_after:>{after_w}} | {col_majority_after:>{majority_after_w}} |"
+    )
 
     print(f"\n{'=' * len(sep)}")
     print(f"  Split: {split}  ({len(records)} datasets)")
@@ -122,14 +159,22 @@ def print_split_table(split: str, records: list[dict[str, Any]]) -> None:
     print(sep)
     print(header)
     print(sep)
-    for name, samples, templates, after in rows:
-        print(f"| {name:<{name_w}} | {samples:>{samples_w},} | {templates:>{templates_w},} | {after:>{after_w},} |")
+    for name, samples, templates, majority, after, majority_after in rows:
+        print(
+            f"| {name:<{name_w}} | {samples:>{samples_w},} | {templates:>{templates_w},}"
+            f" | {majority:>{majority_w},} | {after:>{after_w},} | {majority_after:>{majority_after_w},} |"
+        )
     print(sep)
 
     total_samples = sum(r["num_samples"] for r in records)
     min_templates = min(r["num_templates"] for r in records) if records else 0
+    min_majority = min(r["num_majority_templates"] for r in records) if records else 0
     min_after = min(r["num_templates_after_removal"] for r in records) if records else 0
-    print(f"| {'MIN':<{name_w}} | {total_samples:>{samples_w},} | {min_templates:>{templates_w},} | {min_after:>{after_w},} |")
+    min_majority_after = min(r["num_majority_templates_after_removal"] for r in records) if records else 0
+    print(
+        f"| {'MIN':<{name_w}} | {total_samples:>{samples_w},} | {min_templates:>{templates_w},}"
+        f" | {min_majority:>{majority_w},} | {min_after:>{after_w},} | {min_majority_after:>{majority_after_w},} |"
+    )
     print(sep)
 
 

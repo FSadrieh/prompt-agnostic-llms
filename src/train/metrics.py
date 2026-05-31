@@ -6,7 +6,6 @@ from torchmetrics import Accuracy
 from torchmetrics.text import BLEUScore, Perplexity, ROUGEScore, SQuAD
 from torchtune import training
 
-import wandb
 from src.data.tokenizer import BaseTokenizer
 from src.train.checkpointer import Checkpointer
 from src.train.generate import Generator
@@ -62,20 +61,20 @@ class Metrics:
 
         # Generator args
         self._generator = Generator(**generator_args)
-        self._sample_table = wandb.Table(
-            columns=[
-                "timestep",
-                "template",
-                "prompt",
-                "pred",
-                "pred_with_st",
-                "label",
-                "em",
-            ],
-            log_mode="INCREMENTAL",
-        )
-        self._sample_table_data = {}
-        self._samples_in_sample_table = 2
+        # self._sample_table = wandb.Table(
+        #     columns=[
+        #         "timestep",
+        #         "template",
+        #         "prompt",
+        #         "pred",
+        #         "pred_with_st",
+        #         "label",
+        #         "em",
+        #     ],
+        #     log_mode="INCREMENTAL",
+        # )
+        # self._sample_table_data = {}
+        # self._samples_in_sample_table = 2
 
         self._should_calculate_val_metrics = False
         self._is_single_training = is_single_training
@@ -174,7 +173,7 @@ class Metrics:
         self._test_on_val_data = test_on_val_data
         self._acc_per_template = {}
         self._rougeL_per_template = {}
-        self._sample_table_data = {}
+        # self._sample_table_data = {}
         self._prediction_data = {}
 
     def _log_validation_single_batch(
@@ -243,22 +242,22 @@ class Metrics:
             )
         self._rougeL_per_template[dataset_template].update(preds=pred_text, target=label_text)
 
-        if batch_idx == 0 and self._is_rank_zero:
-            pred_texts = pred_text[: self._samples_in_sample_table]
-            label_texts = label_text[: self._samples_in_sample_table]
-            prompt_texts = [self._tokenizer.decode(prompt.tolist()) for prompt in prompts[: self._samples_in_sample_table]]
-            em_scores = [int(pred.lower() == label.lower()) for pred, label in zip(pred_texts, label_texts)]
-            pred_text_with_st = [
-                self._tokenizer.decode_with_special_tokens(pred.tolist())
-                for pred in predictions[: self._samples_in_sample_table]
-            ]
+        # if batch_idx == 0 and self._is_rank_zero:
+        #     pred_texts = pred_text[: self._samples_in_sample_table]
+        #     label_texts = label_text[: self._samples_in_sample_table]
+        #     prompt_texts = [self._tokenizer.decode(prompt.tolist()) for prompt in prompts[: self._samples_in_sample_table]]
+        #     em_scores = [int(pred.lower() == label.lower()) for pred, label in zip(pred_texts, label_texts)]
+        #     pred_text_with_st = [
+        #         self._tokenizer.decode_with_special_tokens(pred.tolist())
+        #         for pred in predictions[: self._samples_in_sample_table]
+        #     ]
 
-            self._sample_table_data[dataset_template] = [
-                (global_step, dataset_template, prompt, pred, pred_with_st, label, em)
-                for prompt, pred, pred_with_st, label, em in zip(
-                    prompt_texts, pred_texts, pred_text_with_st, label_texts, em_scores
-                )
-            ]
+        #     self._sample_table_data[dataset_template] = [
+        #         (global_step, dataset_template, prompt, pred, pred_with_st, label, em)
+        #         for prompt, pred, pred_with_st, label, em in zip(
+        #             prompt_texts, pred_texts, pred_text_with_st, label_texts, em_scores
+        #         )
+        #     ]
 
     def _log_validation_batch(
         self,
@@ -281,15 +280,15 @@ class Metrics:
             _add_to_metric("num_tokens", num_tokens)
 
         # Fill and log the sample table
-        if self._is_rank_zero and wandb.run is not None and batch_idx == 0:
-            for i in range(self._samples_in_sample_table):
-                for rows in self._sample_table_data.values():
-                    self._sample_table.add_data(*rows[i])
+        # if self._is_rank_zero and wandb.run is not None and batch_idx == 0:
+        #     for i in range(self._samples_in_sample_table):
+        #         for rows in self._sample_table_data.values():
+        #             self._sample_table.add_data(*rows[i])
 
-            self._metric_logger.log_dict(
-                {"tables/sample_table": self._sample_table},
-                step=global_step,
-            )
+        #     self._metric_logger.log_dict(
+        #         {"tables/sample_table": self._sample_table},
+        #         step=global_step,
+        #     )
 
     def finalize_validation(self, global_step: int) -> dict[str, torch.Tensor]:
         # Aggregate validation metrics across all ranks
