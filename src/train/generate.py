@@ -54,4 +54,4 @@ class Generator:
 
         pred_text = [self._tokenizer.decode_with_truncation(p) for p in predictions.tolist()]
         label_text = [self._tokenizer.decode_with_truncation(label) for label in labels.tolist()]
-        return pred_text, label_text, predictions
+        return pred_text, label_text

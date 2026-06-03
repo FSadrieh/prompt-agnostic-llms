@@ -234,6 +234,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             generator_args=generator_args,
             checkpointer=self._checkpointer,
             is_single_training=self._batch_mode == "single" or self._batch_mode.startswith("template_idx_"),
+            patience=cfg.patience,
         )
 
         # ==================== Gradients ========================
@@ -250,6 +251,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             cfg.get("shard_size", 1),
             cfg.get("clip_grad_norm", None),
         )
+
+        self._do_gradient_manipulation = True
 
     @property
     def _model_module(self) -> nn.Module:
@@ -648,7 +651,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
     def _step(
         self,
         template_grouped_batches: list[dict[str, torch.Tensor]],
-        batch_idx: int,
         is_train: bool = True,
     ) -> None:
         """
@@ -674,23 +676,23 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             current_loss.backward()
 
             self._metrics.log_single_batch_metrics(
-                self.global_step,
-                batch_idx,
                 single_template_batch,
                 templates,
                 logits,
                 current_loss,
                 current_num_tokens,
             )
-            self._gradients.get_gradients(self._model_module)
-            # We remove the gradients from the model to avoid accumulation across templates
-            # We will reapply them later
-            self._optimizer.zero_grad(set_to_none=True)
+            if self._do_gradient_manipulation:
+                self._gradients.get_gradients(self._model_module)
+                # We remove the gradients from the model to avoid accumulation across templates
+                # We will reapply them later
+                self._optimizer.zero_grad(set_to_none=True)
 
-        self._gradients.aggregate_gradients(is_train)
-        self._metrics.log_batch_metrics(self.global_step, batch_idx)
+        if self._do_gradient_manipulation:
+            self._gradients.aggregate_gradients(is_train)
+        self._metrics.log_batch_metrics()
 
-    def validate(self, val_mode: str, test_on_val_data: bool = True, full_dataset: bool = False) -> dict[str, float]:
+    def validate(self, val_mode: str, test_on_val_data: bool = True, full_dataset: bool = False) -> bool:
         """
         Run validation loop and return average validation loss.
 
@@ -714,8 +716,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         ):
             if batch_idx >= eval_batches:
                 break
-            with torch.no_grad():  # TODO:
-                self._step(template_grouped_batches, batch_idx, is_train=False)
+            with torch.no_grad():
+                self._step(template_grouped_batches, is_train=False)
 
         self._model.train()
         return self._metrics.finalize_validation(self.global_step)
@@ -729,6 +731,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         # zero out the gradients before starting training
         self._optimizer.zero_grad()
+        should_early_stop = False
 
         self._profiler.start()
 
@@ -758,13 +761,16 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             for idx, batch in enumerate(islice(self._dataloader, batches_to_skip, None)):
                 # actual_idx is the position within the epoch (needed for logging and max_steps check)
                 actual_idx = idx + batches_to_skip
-                self._step(batch, actual_idx)
+                self._step(batch)
 
                 if (idx + 1) % self._gradient_accumulation_steps == 0:
                     # Get total number of tokens across all ranks to normalize gradients
                     num_tokens = self._metrics.get_num_tokens()
 
-                    grad_norm = self._gradients.set_gradients(self._model_module, num_tokens)
+                    if self._do_gradient_manipulation:
+                        grad_norm = self._gradients.set_gradients(self._model_module, num_tokens)
+                    else:
+                        grad_norm = self._gradients.scale_and_clip_grads(self._model_module, num_tokens)
 
                     self._optimizer.step()
                     self._optimizer.zero_grad(set_to_none=True)
@@ -786,7 +792,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                     # will include multiple forward / backward passes if gradient accumulation > 1
                     self._profiler.step()
 
-                    # Run validation after gradient update
+                    # Run validation after n steps
                     if self._run_val_every_n_steps is not None and self.global_step % self._run_val_every_n_steps == 0:
                         pbar.refresh()
                         self._checkpointer.save_checkpoint(
@@ -798,9 +804,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                             self._adapter_config,
                         )
                         self._checkpointer.save_training_state(self._optimizer, self.global_step, self._is_rank_zero)
-                        self.validate("val")
+                        should_early_stop = self.validate("val")
 
-                if ((actual_idx + 1) // self._gradient_accumulation_steps) == self.max_steps_per_epoch:
+                if ((actual_idx + 1) // self._gradient_accumulation_steps) == self.max_steps_per_epoch or should_early_stop:
                     break
 
             self._checkpointer.save_checkpoint(

@@ -1,5 +1,5 @@
 import time
-from collections import deque
+from collections import defaultdict, deque
 
 import torch
 from torchmetrics import Accuracy
@@ -27,6 +27,7 @@ class Metrics:
         generator_args: dict,
         checkpointer: Checkpointer,
         is_single_training: bool,
+        patience: int,
     ):
         self._device = device
         self._dtype = dtype
@@ -38,6 +39,8 @@ class Metrics:
         self._num_classes = None
         self._log_peak_memory_stats = log_peak_memory_stats
         self._checkpointer = checkpointer
+        self._patience = patience
+        self._running_patience = patience
 
         # Metrics
         self._acc = None
@@ -61,20 +64,6 @@ class Metrics:
 
         # Generator args
         self._generator = Generator(**generator_args)
-        # self._sample_table = wandb.Table(
-        #     columns=[
-        #         "timestep",
-        #         "template",
-        #         "prompt",
-        #         "pred",
-        #         "pred_with_st",
-        #         "label",
-        #         "em",
-        #     ],
-        #     log_mode="INCREMENTAL",
-        # )
-        # self._sample_table_data = {}
-        # self._samples_in_sample_table = 2
 
         self._should_calculate_val_metrics = False
         self._is_single_training = is_single_training
@@ -91,8 +80,6 @@ class Metrics:
 
     def log_single_batch_metrics(
         self,
-        global_step: int,
-        batch_idx: int,
         single_template_batch: dict[str, torch.Tensor],
         templates: list[str],
         logits: torch.Tensor,
@@ -106,26 +93,28 @@ class Metrics:
         self._single_batch_metrics["num_tokens"][dataset_template] = current_num_tokens
 
         if self._should_calculate_val_metrics:
-            self._log_validation_single_batch(
-                global_step, batch_idx, single_template_batch, templates, dataset_template, logits
-            )
+            self._log_validation_single_batch(single_template_batch, templates, dataset_template, logits)
 
-    def log_batch_metrics(self, global_step: int, batch_idx: int) -> None:
+    def log_batch_metrics(self) -> None:
         current_metrics = calculate_single_template_batches_losses(
             self._single_batch_metrics["loss"], self._single_batch_metrics["num_tokens"]
         )
         current_metrics.update(self._gradient_metrics)
         self._gradient_metrics = {}
         for key, value in current_metrics.items():
-            self._running_metrics[key] = self._running_metrics.get(key, torch.tensor(0.0, device=self._device)) + value
+            self._running_metrics[key] += value
         if self._should_calculate_val_metrics:
-            self._log_validation_batch(global_step, batch_idx)
+            self._log_validation_batch()
         self._initialize_single_batch_metrics()
+
+    def log_baseline_step_metrics(self, log_losses: dict[str, torch.Tensor]) -> None:
+        for key, value in log_losses.items():
+            self._running_metrics[key] += value
 
     # TRAINING METRICS
 
     def setup_training_metrics(self):
-        self._running_metrics = {}
+        self._running_metrics = defaultdict(lambda: torch.tensor(0.0, device=self._device))
         self._initialize_single_batch_metrics()
         self._t0 = time.perf_counter()
         self._loss_window.clear()
@@ -173,13 +162,10 @@ class Metrics:
         self._test_on_val_data = test_on_val_data
         self._acc_per_template = {}
         self._rougeL_per_template = {}
-        # self._sample_table_data = {}
         self._prediction_data = {}
 
     def _log_validation_single_batch(
         self,
-        global_step: int,
-        batch_idx: int,
         single_template_batch: dict[str, torch.Tensor],
         templates: list[str],
         dataset_template: str,
@@ -204,19 +190,17 @@ class Metrics:
             target=labels.view(-1)[mask],
         )
 
-        self._log_generation_metrics(global_step, batch_idx, single_template_batch, templates, dataset_template)
+        self._log_generation_metrics(single_template_batch, templates, dataset_template)
 
     def _log_generation_metrics(
         self,
-        global_step: int,
-        batch_idx: int,
         single_template_batch: dict[str, torch.Tensor],
         templates: list[str],
         dataset_template: str,
     ):
         prompts = single_template_batch["prompt"]
         labels = single_template_batch["generation_label"]
-        pred_text, label_text, predictions = self._generator.generate(prompts, labels, labels.shape[1])
+        pred_text, label_text = self._generator.generate(prompts, labels, labels.shape[1])
         prompt_texts = [self._tokenizer.decode(prompt.tolist()) for prompt in prompts]
         for i, template in enumerate(templates):
             dataset_name, template_name, example_id = template.split(";")
@@ -242,27 +226,8 @@ class Metrics:
             )
         self._rougeL_per_template[dataset_template].update(preds=pred_text, target=label_text)
 
-        # if batch_idx == 0 and self._is_rank_zero:
-        #     pred_texts = pred_text[: self._samples_in_sample_table]
-        #     label_texts = label_text[: self._samples_in_sample_table]
-        #     prompt_texts = [self._tokenizer.decode(prompt.tolist()) for prompt in prompts[: self._samples_in_sample_table]]
-        #     em_scores = [int(pred.lower() == label.lower()) for pred, label in zip(pred_texts, label_texts)]
-        #     pred_text_with_st = [
-        #         self._tokenizer.decode_with_special_tokens(pred.tolist())
-        #         for pred in predictions[: self._samples_in_sample_table]
-        #     ]
-
-        #     self._sample_table_data[dataset_template] = [
-        #         (global_step, dataset_template, prompt, pred, pred_with_st, label, em)
-        #         for prompt, pred, pred_with_st, label, em in zip(
-        #             prompt_texts, pred_texts, pred_text_with_st, label_texts, em_scores
-        #         )
-        #     ]
-
     def _log_validation_batch(
         self,
-        global_step: int,
-        batch_idx: int,
     ):
         # Log per template metrics
         def _init_metric(label: str):
@@ -279,18 +244,8 @@ class Metrics:
             _add_to_metric("loss", self._single_batch_metrics["loss"][template])
             _add_to_metric("num_tokens", num_tokens)
 
-        # Fill and log the sample table
-        # if self._is_rank_zero and wandb.run is not None and batch_idx == 0:
-        #     for i in range(self._samples_in_sample_table):
-        #         for rows in self._sample_table_data.values():
-        #             self._sample_table.add_data(*rows[i])
-
-        #     self._metric_logger.log_dict(
-        #         {"tables/sample_table": self._sample_table},
-        #         step=global_step,
-        #     )
-
-    def finalize_validation(self, global_step: int) -> dict[str, torch.Tensor]:
+    def finalize_validation(self, global_step: int) -> bool:
+        """Returns if we should early stop training."""
         # Aggregate validation metrics across all ranks
         torch.distributed.all_reduce(self._running_metrics["num_tokens"])
         metrics = calculate_total_metrics(self._running_metrics)
@@ -358,12 +313,26 @@ class Metrics:
             )
             self._user_logger.info(log_dict)
             self._checkpointer.save_checkpoint_metrics(log_dict, merged_prediction_data, self._val_mode, self._test_on_val_data)
+            better_than_best = self._checkpointer.delete_old_checkpoints_and_check_early_stop(log_dict)
+            if not better_than_best:
+                self._running_patience -= 1
+                if self._running_patience <= 0:
+                    self._user_logger.info(
+                        f"No improvement in {self._val_mode} for {self._running_patience} validations. Stopping training."
+                    )
+                    return True
+                self._user_logger.info(
+                    f"No improvement in {self._val_mode}. Still have {self._running_patience} validations left."
+                )
+            else:
+                self._running_patience = self._patience
+                self._user_logger.info(f"New best checkpoint for {self._val_mode}! Resetting patience counter.")
 
         self._should_calculate_val_metrics = False
         self._running_metrics = {}
         self._running_metrics_per_template = {}
 
-        return log_dict
+        return False
 
     def _log_per_dataset_metrics(self, metric_per_dataset: dict[str, dict[str, float]], metric_name: str) -> dict[str, float]:
         """Main metrics:

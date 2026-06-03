@@ -303,10 +303,16 @@ class Checkpointer:
             metric_filename = "metrics.json"
             prediction_data_filename = "prediction_data.json"
             save(metric_filename, prediction_data_filename)
-            metric_key = self._cfg.get("checkpoint_selection_metric")
-            metric_value = log_dict.get(metric_key) if metric_key else None
-            if metric_value is not None:
-                if self._best_metric_value is None or self._is_better(float(metric_value), self._best_metric_value):
-                    self._best_metric_value = float(metric_value)
-                    self._best_checkpoint_dir = self.current_checkpoint_dir
-                self._cleanup_old_checkpoints(self.current_checkpoint_dir)
+
+    def delete_old_checkpoints_and_check_early_stop(self, log_dict: dict[str, Any]) -> bool:
+        metric_key = self._cfg.get("checkpoint_selection_metric")
+        metric_value = log_dict.get(metric_key) if metric_key else None
+        better_than_best = True
+        if metric_value is not None:
+            better_than_best = self._best_metric_value is None or self._is_better(float(metric_value), self._best_metric_value)
+            if better_than_best:
+                self._best_metric_value = float(metric_value)
+                self._best_checkpoint_dir = self.current_checkpoint_dir
+            self._cleanup_old_checkpoints(self.current_checkpoint_dir)
+
+        return better_than_best
