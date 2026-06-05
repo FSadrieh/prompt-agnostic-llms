@@ -58,7 +58,7 @@ class Metrics:
         self._ppl = Perplexity(ignore_index=-100, dist_sync_on_step=False, sync_on_compute=False).to(self._device)
         self._initialize_single_batch_metrics()
         self._gradient_metrics = {}
-        self._running_metrics = {}
+        self._running_metrics = defaultdict(lambda: torch.tensor(0.0, device=self._device))
         self._running_metrics_per_template = {}
         self._loss_window = deque(maxlen=50)
 
@@ -145,7 +145,7 @@ class Metrics:
                 step=global_step,
             )
 
-        self._running_metrics = {}
+        self._running_metrics = defaultdict(lambda: torch.tensor(0.0, device=self._device))
         self._t0 = time.perf_counter()
 
     # VALIDATION METRICS
@@ -154,7 +154,7 @@ class Metrics:
         for m in (self._acc, self._bleu, self._squad, self._rouge, self._ppl):
             m.reset()
         self._generator.setup_model(self._checkpointer.current_checkpoint_dir)
-        self._running_metrics = {}
+        self._running_metrics = defaultdict(lambda: torch.tensor(0.0, device=self._device))
         self._initialize_single_batch_metrics()
         self._running_metrics_per_template = {}
         self._should_calculate_val_metrics = True
@@ -299,6 +299,8 @@ class Metrics:
         # Synchronize the prediction data accross ranks
         all_predictions = [None for _ in range(self._world_size)]
         torch.distributed.all_gather_object(all_predictions, self._prediction_data)
+
+        should_stop = torch.tensor(False, device=self._device, dtype=torch.bool)
         if self._is_rank_zero:
             merged_prediction_data = {}
             for prediction_data in all_predictions:
@@ -318,9 +320,9 @@ class Metrics:
                 self._running_patience -= 1
                 if self._running_patience <= 0:
                     self._user_logger.info(
-                        f"No improvement in {self._val_mode} for {self._running_patience} validations. Stopping training."
+                        f"No improvement in {self._val_mode} for {self._patience} validations. Stopping training."
                     )
-                    return True
+                    should_stop = torch.tensor(True, device=self._device, dtype=torch.bool)
                 self._user_logger.info(
                     f"No improvement in {self._val_mode}. Still have {self._running_patience} validations left."
                 )
@@ -328,11 +330,15 @@ class Metrics:
                 self._running_patience = self._patience
                 self._user_logger.info(f"New best checkpoint for {self._val_mode}! Resetting patience counter.")
 
+        # Broadcast the stop decision to all ranks to ensure synchronization
+        if self._world_size > 1:
+            torch.distributed.broadcast(should_stop, src=0)
+
         self._should_calculate_val_metrics = False
-        self._running_metrics = {}
+        self._running_metrics = defaultdict(lambda: torch.tensor(0.0, device=self._device))
         self._running_metrics_per_template = {}
 
-        return False
+        return bool(should_stop.item())
 
     def _log_per_dataset_metrics(self, metric_per_dataset: dict[str, dict[str, float]], metric_name: str) -> dict[str, float]:
         """Main metrics:

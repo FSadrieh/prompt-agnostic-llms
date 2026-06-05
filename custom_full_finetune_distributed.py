@@ -254,6 +254,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         self._do_gradient_manipulation = True
 
+        self._train_step_fn = self._step
+        self._val_step_fn = self._step
+
     @property
     def _model_module(self) -> nn.Module:
         """Return the underlying model, regardless of whether DDP wrapping is active."""
@@ -682,13 +685,13 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 current_loss,
                 current_num_tokens,
             )
-            if self._do_gradient_manipulation:
+            if self._do_gradient_manipulation and is_train:
                 self._gradients.get_gradients(self._model_module)
                 # We remove the gradients from the model to avoid accumulation across templates
                 # We will reapply them later
                 self._optimizer.zero_grad(set_to_none=True)
 
-        if self._do_gradient_manipulation:
+        if self._do_gradient_manipulation and is_train:
             self._gradients.aggregate_gradients(is_train)
         self._metrics.log_batch_metrics()
 

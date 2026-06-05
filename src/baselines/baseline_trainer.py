@@ -15,6 +15,10 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
         self._grad_scaler = training.scale_grads_
         self._clip_grad_norm = cfg.get("clip_grad_norm", None)
         self._do_gradient_manipulation = False
+        if cfg.batch_mode == "ppcl":
+            self._train_step_fn = self._ppcl_step
+        else:
+            self._train_step_fn = self._baseline_step
 
     def setup(self, cfg: DictConfig) -> None:
         super().setup(cfg)
@@ -24,10 +28,6 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
 
         self._ce_loss_factor = cfg.ppcl.ce_loss_factor
         self._js_loss_factor = cfg.ppcl.js_loss_factor
-        if cfg.batch_mode == "ppcl":
-            self._step_fn = self._ppcl_step
-        else:
-            self._step_fn = self._baseline_step
 
     def make_loss_fn(self, batch_mode: str) -> torch.nn.Module:
         def loss_fn(outputs: torch.Tensor, labels: torch.Tensor) -> dict[str, torch.Tensor]:
@@ -41,20 +41,10 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
             return coin_loss_fn
         return loss_fn
 
-    def _step(
-        self,
-        batch: list[dict[str, torch.Tensor]],
-        batch_idx: int,
-        is_train: bool = True,
-    ) -> None:
-        """Override the step function to log losses for baselines."""
-        log_losses = self._step_fn(batch)
-        self._metrics.log_baseline_step_metrics(log_losses)
-
     def _baseline_step(self, batch: tuple[dict[str, torch.Tensor]]) -> dict[str, torch.Tensor]:
         _, losses = self._model_forward(batch[0])
         losses["loss"].backward()
-        return losses
+        self._metrics.log_baseline_step_metrics(losses)
 
     def _ppcl_step(self, batches: list[dict[str, torch.Tensor]]) -> dict[str, torch.Tensor]:
         total_instruction_loss = torch.tensor(0.0, device=self._device)
@@ -97,12 +87,14 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
 
         current_loss = total_instruction_loss + js_loss
         current_loss.backward()
-        return {
-            "loss": current_loss,
-            "num_tokens": total_num_tokens,
-            "instruction_loss": total_instruction_loss.detach(),
-            "js_loss": js_loss.detach(),
-        }
+        self._metrics.log_baseline_step_metrics(
+            {
+                "loss": current_loss,
+                "num_tokens": total_num_tokens,
+                "instruction_loss": total_instruction_loss.detach(),
+                "js_loss": js_loss.detach(),
+            }
+        )
 
     def _model_forward(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         if "templates" in batch:

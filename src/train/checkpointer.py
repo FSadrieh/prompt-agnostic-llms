@@ -305,6 +305,10 @@ class Checkpointer:
             save(metric_filename, prediction_data_filename)
 
     def delete_old_checkpoints_and_check_early_stop(self, log_dict: dict[str, Any]) -> bool:
+        if self.current_checkpoint_dir == self._base_checkpoint:
+            return (
+                True  # We don't want to delete checkpoints or check for early stopping if we are still in the base checkpoint
+            )
         metric_key = self._cfg.get("checkpoint_selection_metric")
         metric_value = log_dict.get(metric_key) if metric_key else None
         better_than_best = True
