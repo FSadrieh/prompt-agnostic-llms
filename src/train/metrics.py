@@ -162,6 +162,7 @@ class Metrics:
         self._test_on_val_data = test_on_val_data
         self._acc_per_template = {}
         self._rougeL_per_template = {}
+        self._rank_acc_per_template = {}
         self._prediction_data = {}
 
     def _log_validation_single_batch(
@@ -191,6 +192,8 @@ class Metrics:
         )
 
         self._log_generation_metrics(single_template_batch, templates, dataset_template)
+        if self._val_mode == "test":
+            self._log_rank_classification_metrics(single_template_batch, templates, dataset_template)
 
     def _log_generation_metrics(
         self,
@@ -226,6 +229,28 @@ class Metrics:
             )
         self._rougeL_per_template[dataset_template].update(preds=pred_text, target=label_text)
 
+    def _log_rank_classification_metrics(
+        self,
+        single_template_batch: dict[str, torch.Tensor],
+        templates: list[str],
+        dataset_template: str,
+    ):
+        answer_choices_tokens = single_template_batch["answer_choices_tokens"]  # [B, N, L]
+        prompt = single_template_batch["prompt"]  # [B, prompt_len]
+        correct_idx = single_template_batch["correct_choice_idx"]  # [B]
+
+        scores = self._generator.score_choices(answer_choices_tokens, prompt)  # [B, N]
+        predicted_idx = scores.argmax(dim=-1)  # [B]
+
+        accuracy = (predicted_idx == correct_idx).float()
+        self._single_batch_metrics["rank_acc"][dataset_template] = accuracy.mean().item()
+
+        for i, template in enumerate(templates):
+            dataset_name, template_name, example_id = template.split(";")
+            entry = self._prediction_data.get(dataset_name, {}).get(template_name, {}).get(example_id)
+            if entry is not None:
+                entry["rank_correct"] = accuracy[i].item()
+
     def _log_validation_batch(
         self,
     ):
@@ -243,6 +268,9 @@ class Metrics:
             # Loss is already normalized
             _add_to_metric("loss", self._single_batch_metrics["loss"][template])
             _add_to_metric("num_tokens", num_tokens)
+            if self._val_mode == "test":
+                _init_metric("rank_acc")
+                _add_to_metric("rank_acc", self._single_batch_metrics["rank_acc"].get(template, 0.0) * num_tokens)
 
     def finalize_validation(self, global_step: int) -> bool:
         """Returns if we should early stop training."""
@@ -296,6 +324,20 @@ class Metrics:
         log_dict.update(self._log_per_dataset_metrics(em_per_dataset, "em"))
         log_dict.update(self._log_per_dataset_metrics(rougeL_per_dataset, "rougeL"))
 
+        rank_acc_per_dataset = {}
+        per_template_rank_acc_prefix = f"per_template/{self._val_mode}_rank_acc_"
+        per_template_rank_accs = []
+        for metric_name, rank_acc in normalized_metrics_per_template.items():
+            if not metric_name.startswith(per_template_rank_acc_prefix):
+                continue
+            per_template_rank_accs.append(rank_acc)
+            dataset_name, template_name = metric_name[len(per_template_rank_acc_prefix) :].split(";")
+            rank_acc_per_dataset.setdefault(dataset_name, {})[template_name] = rank_acc
+        if per_template_rank_accs:
+            log_dict[f"{self._val_mode}/rank_accuracy"] = sum(per_template_rank_accs) / len(per_template_rank_accs)
+        if rank_acc_per_dataset:
+            log_dict.update(self._log_per_dataset_metrics(rank_acc_per_dataset, "rank_acc"))
+
         # Synchronize the prediction data accross ranks
         all_predictions = [None for _ in range(self._world_size)]
         torch.distributed.all_gather_object(all_predictions, self._prediction_data)
@@ -323,9 +365,10 @@ class Metrics:
                         f"No improvement in {self._val_mode} for {self._patience} validations. Stopping training."
                     )
                     should_stop = torch.tensor(True, device=self._device, dtype=torch.bool)
-                self._user_logger.info(
-                    f"No improvement in {self._val_mode}. Still have {self._running_patience} validations left."
-                )
+                else:
+                    self._user_logger.info(
+                        f"No improvement in {self._val_mode}. Still have {self._running_patience} validations left."
+                    )
             else:
                 self._running_patience = self._patience
                 self._user_logger.info(f"New best checkpoint for {self._val_mode}! Resetting patience counter.")
@@ -559,6 +602,7 @@ class Metrics:
     def _initialize_single_batch_metrics(self):
         self._single_batch_metrics: dict[str, dict[str, torch.Tensor | list[torch.Tensor]]] = {
             "em": {},
+            "rank_acc": {},
             "loss": {},
             "num_tokens": {},
         }
@@ -650,6 +694,8 @@ def normalize_per_template_metrics(
     for template, num_tokens in running_single_batch_metrics["num_tokens"].items():
         torch.distributed.reduce(num_tokens, dst=0)
         _reduce_and_normalize_metric("em")
+        if "rank_acc" in running_single_batch_metrics:
+            _reduce_and_normalize_metric("rank_acc")
         _reduce_and_normalize_metric("loss")
     for dataset_metric_key, dataset_metrics in metrics_per_dataset.items():
         metrics_per_dataset[dataset_metric_key] = sum(dataset_metrics) / len(dataset_metrics)

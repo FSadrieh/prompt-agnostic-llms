@@ -366,7 +366,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             test_on_val_data=self.test_on_val_data,
             world_size=self.world_size,
             rank=self.rank,
-            filter_templates=cfg.filter_templates,
             template_mode=cfg.template_mode,
             batch_mode=cfg.batch_mode,
             limits=limits,
@@ -676,7 +675,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             # We want to achieve a token weighted mean accross templates and batches
             # We divide later by the total number of tokens
             current_loss = loss * current_num_tokens
-            current_loss.backward()
 
             self._metrics.log_single_batch_metrics(
                 single_template_batch,
@@ -686,6 +684,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 current_num_tokens,
             )
             if self._do_gradient_manipulation and is_train:
+                current_loss.backward()
                 self._gradients.get_gradients(self._model_module)
                 # We remove the gradients from the model to avoid accumulation across templates
                 # We will reapply them later
@@ -720,7 +719,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             if batch_idx >= eval_batches:
                 break
             with torch.no_grad():
-                self._step(template_grouped_batches, is_train=False)
+                self._val_step_fn(template_grouped_batches, is_train=False)
 
         self._model.train()
         return self._metrics.finalize_validation(self.global_step)
@@ -764,7 +763,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             for idx, batch in enumerate(islice(self._dataloader, batches_to_skip, None)):
                 # actual_idx is the position within the epoch (needed for logging and max_steps check)
                 actual_idx = idx + batches_to_skip
-                self._step(batch)
+                self._train_step_fn(batch)
 
                 if (idx + 1) % self._gradient_accumulation_steps == 0:
                     # Get total number of tokens across all ranks to normalize gradients

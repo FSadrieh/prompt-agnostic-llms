@@ -35,6 +35,39 @@ class Generator:
         self.model.eval()
 
     @torch.inference_mode()
+    def score_choices(self, answer_choices_tokens: torch.Tensor, prompt: torch.Tensor) -> torch.Tensor:
+        """Scores each answer choice by summing log-probs of its tokens given the prompt.
+
+        Args:
+            answer_choices_tokens: [B, N, L] — full prompt+choice sequences, left-padded
+            prompt: [B, prompt_len] — prompt-only tokens, left-padded (used to derive prompt lengths)
+
+        Returns:
+            scores: [B, N] — sum of log-probs for choice tokens only
+        """
+        B, N, L = answer_choices_tokens.shape
+        prompt_lengths = prompt.ne(self._tokenizer.pad_id).sum(dim=-1)  # [B]
+        scores = []
+        for n in range(N):
+            choice_tokens = answer_choices_tokens[:, n, :]  # [B, L]
+            attention_mask = choice_tokens.ne(self._tokenizer.pad_id).long()
+            logits = self.model(input_ids=choice_tokens, attention_mask=attention_mask).logits.float()  # [B, L, V]
+            log_probs = torch.log_softmax(logits, dim=-1)
+
+            # Shift: position t-1 predicts token t
+            token_log_probs = log_probs[:, :-1, :].gather(-1, choice_tokens[:, 1:].unsqueeze(-1)).squeeze(-1)  # [B, L-1]
+
+            # Mask: only score choice tokens (positions after the prompt end)
+            seq_lengths = choice_tokens.ne(self._tokenizer.pad_id).sum(dim=-1)  # [B]
+            positions = torch.arange(L - 1, device=choice_tokens.device).unsqueeze(0)  # [1, L-1]
+            choice_start = L - 1 - seq_lengths + prompt_lengths  # [B]
+            choice_mask = (positions >= choice_start.unsqueeze(-1)) & choice_tokens[:, 1:].ne(self._tokenizer.pad_id)
+
+            scores.append((token_log_probs * choice_mask.float()).sum(dim=-1))  # [B]
+
+        return torch.stack(scores, dim=1)  # [B, N]
+
+    @torch.inference_mode()
     def generate(self, prompts, labels, max_new_tokens, position_ids=None):
         attention_mask = prompts.ne(self._tokenizer.pad_id).long()
         # Decode labels and predictions

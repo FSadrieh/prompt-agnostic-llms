@@ -79,8 +79,7 @@ trim_mode: dare # Select between 'random' (uniform), 'ties' (magnitude), and 'da
 
 # Data arguments
 batch_mode: "batched" # Options: batched, single_one, single_all, coin, template_idx_<n>, single_one_template_per_batch, single_all_templates_per_batch
-filter_templates: True # Whether to remove annotated bad/off-task templates (adds _filtered suffix to dataset path)
-template_mode: all # Template mode for data preprocessing. Only applied if template_idx is None. Options: 'majority', 'other', 'all', 'fixed_<n>'
+template_mode: majority # Template mode for data preprocessing. Only applied if template_idx is None. Options: 'majority', 'other', 'all', 'fixed_<n>'
 limit_samples_per_dataset_split: # Set to a positive integer to limit the number of samples per dataset. Only applied after shuffling.
   - 10240 # train
   - 2048 # validation

@@ -47,21 +47,18 @@ class DataPreparer:
                 "batch_size": cfg.train_batch_size,
                 "limit": cfg.limit_samples_per_dataset_split[0],
                 "template_mode": cfg.template_mode,
-                "filter_templates": cfg.filter_templates,
                 "batch_mode": cfg.batch_mode,
             },
             "validation": {
                 "batch_size": cfg.val_batch_size,
                 "limit": cfg.limit_samples_per_dataset_split[1],
-                "template_mode": "all",
-                "filter_templates": cfg.filter_templates,
+                "template_mode": cfg.template_mode,
                 "batch_mode": "batched",
             },
             "test": {
                 "batch_size": cfg.test_batch_size,
                 "limit": cfg.limit_samples_per_dataset_split[2],
-                "template_mode": "all",
-                "filter_templates": cfg.filter_templates,
+                "template_mode": cfg.template_mode,
                 "batch_mode": "batched",
             },
         }
@@ -254,7 +251,6 @@ class DataPreparer:
             f"batch_size={data_args['batch_size']} "
             f"limit={data_args['limit']} "
             f"template_mode={data_args['template_mode']} "
-            f"filter_templates={data_args['filter_templates']} "
             f"batch_mode={data_args['batch_mode']} "
         )
 

@@ -15,7 +15,6 @@ def get_dataloaders(
     test_on_val_data: bool,
     world_size: int,
     rank: int,
-    filter_templates: bool,
     template_mode: str,
     batch_mode: str,
     limits: dict[str, int],
@@ -63,8 +62,7 @@ def get_dataloaders(
                 "split": split,
                 "data_args": {
                     "batch_size": batch_sizes[split],
-                    "template_mode": template_mode if split == "train" else "all",
-                    "filter_templates": filter_templates,
+                    "template_mode": template_mode,
                     "batch_mode": split_batch_mode,
                     "limit": limits[split],
                 },

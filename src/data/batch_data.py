@@ -12,6 +12,7 @@ from src.data.utils import (
     log_done,
     log_error,
     make_labels,
+    pad_answer_choices,
     padding_helper,
     write_properties,
 )
@@ -69,6 +70,7 @@ class Batcher:
                     self._generation_pad_token_id,
                     split == "train",
                     data_args["batch_mode"],
+                    split == "test",
                 ),
                 batched=True,
                 batch_size=data_args["batch_size"],  # Keep it this way to only need to flush once
@@ -198,6 +200,7 @@ def make_batch_function(
     generation_pad_token_id: int,
     is_training: bool,
     batch_mode: str,
+    is_test: bool = False,
 ):
     """
     Return the preprocessing function for the dataset.
@@ -235,13 +238,17 @@ def make_batch_function(
 
         # We go through all examples. Each examples is a list of the same input with different templates
         # We now want to put all examples of the same template in the same batch
-        for sample_tokens, sample_prompt, sample_templates in zip(
+        for sample_tokens, sample_prompt, sample_templates, sample_answer_choices, sample_correct_idxs in zip(
             examples["tokens"],
             examples["prompt"],
             examples["templates"],
+            examples["answer_choices_tokens"],
+            examples["correct_choice_idx"],
         ):
             # We put each template in its own batch
-            for example_tokens, example_prompt, example_template in zip(sample_tokens, sample_prompt, sample_templates):
+            for example_tokens, example_prompt, example_template, example_answer_choices, example_correct_idx in zip(
+                sample_tokens, sample_prompt, sample_templates, sample_answer_choices, sample_correct_idxs
+            ):
                 try:
                     # We encode the dataset name and example_id in the template name.
                     # We need to extract the template name before we can group by it
@@ -253,6 +260,9 @@ def make_batch_function(
                     if not is_training:
                         single_template_batches[template]["prompt"].append(torch.tensor(example_prompt))
                         single_template_batches[template]["generation_label"].append(generation_label)
+                        if is_test:
+                            single_template_batches[template]["answer_choices_tokens"].append(example_answer_choices)
+                            single_template_batches[template]["correct_choice_idx"].append(example_correct_idx)
                 except KeyError:
                     # We make sure each batch has only one dataset. As we only want full batches we skip the whole batch
                     return {"batches": []}
@@ -280,7 +290,12 @@ def make_batch_function(
                             group_batch[k].extend(template_batch[k][start:end])
                     batches.append(
                         _flush_batch(
-                            dict(group_batch), finetune_pad_token_id, label_pad_token_id, generation_pad_token_id, is_training
+                            dict(group_batch),
+                            finetune_pad_token_id,
+                            label_pad_token_id,
+                            generation_pad_token_id,
+                            is_training,
+                            is_test,
                         )
                     )
                 return {"batches": batches}
@@ -298,7 +313,12 @@ def make_batch_function(
                     }
                     group.append(
                         _flush_batch(
-                            per_template, finetune_pad_token_id, label_pad_token_id, generation_pad_token_id, is_training
+                            per_template,
+                            finetune_pad_token_id,
+                            label_pad_token_id,
+                            generation_pad_token_id,
+                            is_training,
+                            is_test,
                         )
                     )
                 batches.append(group)
@@ -310,7 +330,12 @@ def make_batch_function(
                 return {"batches": []}
             template_batches.append(
                 _flush_batch(
-                    dict(single_template_batch), finetune_pad_token_id, label_pad_token_id, generation_pad_token_id, is_training
+                    dict(single_template_batch),
+                    finetune_pad_token_id,
+                    label_pad_token_id,
+                    generation_pad_token_id,
+                    is_training,
+                    is_test,
                 )
             )
         if batch_mode == "single_one":
@@ -331,6 +356,7 @@ def _flush_batch(
     label_pad_token_id: int,
     generation_pad_token_id: int,
     is_training: bool,
+    is_test: bool = False,
 ) -> dict:
     """
     Takes all lists and makes one batch out of them. Converts the lists to tensors and pads them.
@@ -369,5 +395,11 @@ def _flush_batch(
             pad_token_id=generation_pad_token_id,
             pad_right=True,
         ).long()
+        if is_test:
+            batch["answer_choices_tokens"] = pad_answer_choices(
+                batch["answer_choices_tokens"],
+                pad_token_id=generation_pad_token_id,
+            )
+            batch["correct_choice_idx"] = torch.tensor(batch["correct_choice_idx"], dtype=torch.long)
 
     return batch

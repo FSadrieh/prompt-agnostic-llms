@@ -41,12 +41,12 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
             return coin_loss_fn
         return loss_fn
 
-    def _baseline_step(self, batch: tuple[dict[str, torch.Tensor]]) -> dict[str, torch.Tensor]:
+    def _baseline_step(self, batch: tuple[dict[str, torch.Tensor]]) -> None:
         _, losses = self._model_forward(batch[0])
         losses["loss"].backward()
         self._metrics.log_baseline_step_metrics(losses)
 
-    def _ppcl_step(self, batches: list[dict[str, torch.Tensor]]) -> dict[str, torch.Tensor]:
+    def _ppcl_step(self, batches: list[dict[str, torch.Tensor]]) -> None:
         total_instruction_loss = torch.tensor(0.0, device=self._device)
         total_num_tokens = 0
         avg_probs_per_template = []

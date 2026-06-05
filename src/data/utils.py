@@ -32,7 +32,7 @@ def get_individual_dataset_paths(
             tokenizer_name,
             data_args["batch_mode"],
             str(data_args["batch_size"]),
-            "filtered" if data_args["filter_templates"] else "unfiltered",
+            "filtered",
             data_args["template_mode"],
         ),
         "properties": os.path.join(dataset_folder, "dataset_properties.json"),
@@ -56,7 +56,7 @@ def get_processed_dataset_path(
         data_args["batch_mode"],
         str(data_args["limit"]) if data_args["limit"] else "full",
         str(data_args["batch_size"]),
-        "filtered" if data_args["filter_templates"] else "unfiltered",
+        "filtered",
         data_args["template_mode"],
     )
 
@@ -69,7 +69,7 @@ def try_to_load_dataset(data_path: str, split: str, processing_step: str) -> Dat
         dataset = Dataset.load_from_disk(data_path)
         logger.info(f"{processing_step} data for {split} exists at {data_path}.")
         return dataset
-    except OSError:
+    except (OSError, IndexError):
         logger.info(f"{processing_step} data for {split} does not exist at {data_path}.")
         return None
 
@@ -250,6 +250,20 @@ def make_labels(example_tokens: list[int], example_prompt: list[int]) -> tuple[t
     label = torch.tensor([-100] * (len(example_prompt) - 1) + generation_label + [-100] * 2)
 
     return label, torch.tensor(generation_label)
+
+
+def pad_answer_choices(answer_choices_list: list[list[list[int]]], pad_token_id: int) -> torch.Tensor:
+    """Pads a ragged list of answer choice token sequences to a 3D tensor [batch_size, num_choices, max_seq_len].
+
+    Each sequence is left-padded (padding prepended) so real tokens are flush-right, consistent with prompt padding.
+    """
+    num_choices = max(len(choices) for choices in answer_choices_list)
+    max_seq_len = max(len(tok) for choices in answer_choices_list for tok in choices)
+    result = torch.full((len(answer_choices_list), num_choices, max_seq_len), pad_token_id, dtype=torch.long)
+    for i, choices in enumerate(answer_choices_list):
+        for j, tok in enumerate(choices):
+            result[i, j, max_seq_len - len(tok) :] = torch.tensor(tok)
+    return result
 
 
 def padding_helper(to_pad: list[torch.Tensor], pad_token_id: int, pad_right=True) -> torch.Tensor:

@@ -11,7 +11,6 @@ from src.data.download_data import get_dataset
 from src.data.tokenizer import BaseTokenizer, get_tokenizer, tokenize_dataset
 from src.data.utils import (
     apply_template_mode,
-    filter_tokenized_templates,
     get_individual_dataset_paths,
     read_properties,
     write_properties,
@@ -41,6 +40,12 @@ def prepare(
         data_args=data_args,
     )
 
+    removed_uuids = (
+        TEST_REMOVED_TEMPLATES.get((hf_dataset_id, subset), set())
+        if split == "test"
+        else VAL_REMOVED_TEMPLATES.get((hf_dataset_id, subset), set())
+    )
+    is_test = split == "test"
     dataset, templates, majority_template_count, already_batched, already_tokenized = get_dataset(
         individual_dataset_paths=individual_dataset_paths,
         hf_dataset_id=hf_dataset_id,
@@ -50,6 +55,8 @@ def prepare(
         overwrite=overwrite,
         seed=batcher.seed,
         data_args=data_args,
+        removed_uuids=removed_uuids,
+        is_test=is_test,
     )
     if dataset is None:
         raise ValueError(f"Failed to load dataset {hf_dataset_id} with subset {subset} and split {hf_split}.")
@@ -92,10 +99,11 @@ def prepare(
             individual_dataset_paths,
             preprocessing_workers,
             hf_split=hf_split,
+            is_test=is_test,
         )
 
     prepared_dataset, num_majority_templates = prepare_dataset(
-        tokenized_dataset, data_args, individual_dataset_paths, hf_dataset_id, subset, split, preprocessing_workers
+        tokenized_dataset, data_args, individual_dataset_paths, hf_dataset_id, subset, preprocessing_workers
     )
     return batcher.batch_data(prepared_dataset, individual_dataset_paths, split, data_args, num_majority_templates)
 
@@ -106,7 +114,6 @@ def prepare_dataset(
     individual_dataset_paths: dict,
     hf_dataset_id: str,
     subset: str | None,
-    split: str,
     preprocessing_workers: int,
 ) -> tuple[Dataset, int]:
     properties = read_properties(individual_dataset_paths["properties"])
@@ -117,18 +124,8 @@ def prepare_dataset(
             f"The dataset ({hf_dataset_id};{subset}) has only {num_templates - num_majority_templates} "
             "other templates. You cannot use template_mode 'other' for this dataset."
         )
-    # Filter annotated bad/off-task templates by UUID.
-    # Filter the dataset based on the template_mode
     if data_args["template_mode"] != "all":
         dataset = apply_template_mode(dataset, num_majority_templates, data_args["template_mode"], preprocessing_workers)
-    # Single mode is already filtered at tokenized level (before unpack); only apply here for batched mode.
-    if data_args["filter_templates"]:
-        removed_uuids = (
-            TEST_REMOVED_TEMPLATES.get((hf_dataset_id, subset), set())
-            if split == "test"
-            else VAL_REMOVED_TEMPLATES.get((hf_dataset_id, subset), set())
-        )
-        dataset = filter_tokenized_templates(dataset, removed_uuids, preprocessing_workers)
     # As we do not want empty batches we cap the dataset at a number of templates divisible by the batch size
     capped_len = (len(dataset) // data_args["batch_size"]) * data_args["batch_size"]
     dataset = dataset.select(range(capped_len))
@@ -164,7 +161,6 @@ def run(cfg: DictConfig) -> None:
             "batch_size": cfg.batch_size,
             "limit": cfg.limit,
             "template_mode": cfg.template_mode,
-            "filter_templates": cfg.filter_templates,
             "batch_mode": cfg.batch_mode,
         },
         split=cfg.split,
