@@ -83,10 +83,9 @@ class DataPreparer:
 
         batch_modes = {
             "batched",
-            "single_one",
-            "single_all_random",
-            "single_one_template_per_batch",
-            "single_all_templates_per_batch",
+            "all_shuffled",
+            "one_at_a_time",
+            "all_in_one_batch",
             "coin",
             "ppcl",
         }

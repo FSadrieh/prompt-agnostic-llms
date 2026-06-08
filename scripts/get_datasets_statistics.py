@@ -1,7 +1,6 @@
 import os
-import pickle
 import sys
-from typing import Any, Optional
+from typing import Any
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -10,7 +9,7 @@ from print_on_steroids import logger
 from torchtune import config
 from tqdm import tqdm
 
-from src.data.dataset_definition import DATASETS, TEST_REMOVED_TEMPLATES, VAL_REMOVED_TEMPLATES
+from src.data.dataset_definition import DATASETS
 from src.data.utils import get_individual_dataset_paths, read_properties
 from src.train.models import merge_model_config
 
@@ -23,42 +22,12 @@ def get_batch_sizes(cfg: DictConfig) -> dict[str, int]:
     }
 
 
-def load_surviving_template_ids(raw_path: str) -> Optional[set[str]]:
-    templates_pkl = os.path.join(raw_path, "templates.pkl")
-    try:
-        with open(templates_pkl, "rb") as f:
-            info = pickle.load(f)
-        return {tid for tid, _ in info["templates"]}
-    except Exception:
-        return None
-
-
-def load_majority_template_ids(raw_path: str, num_majority_templates: int) -> Optional[set[str]]:
-    templates_pkl = os.path.join(raw_path, "templates.pkl")
-    try:
-        with open(templates_pkl, "rb") as f:
-            info = pickle.load(f)
-        return {tid for tid, _ in info["templates"][:num_majority_templates]}
-    except Exception:
-        return None
-
-
-def templates_after_removal(
-    removed: dict[tuple, set], dataset_id: str, subset: Optional[str], surviving_ids: Optional[set[str]], num_templates: int
-) -> int:
-    to_remove = removed.get((dataset_id, subset), set())
-    if surviving_ids is not None:
-        to_remove = to_remove & surviving_ids
-    return num_templates - len(to_remove)
-
-
-def collect_dataset_stats(cfg: DictConfig, split: str, limit: int, removed: dict[tuple, set]) -> list[dict[str, Any]]:
+def collect_dataset_stats(cfg: DictConfig, split: str, limit: int) -> list[dict[str, Any]]:
     batch_sizes = get_batch_sizes(cfg)
     data_args = {
         "batch_size": batch_sizes[split],
         "limit": limit,
         "template_mode": cfg.template_mode,
-        "filter_templates": cfg.filter_templates,
         "batch_mode": cfg.batch_mode,
     }
     tokenizer_name = cfg.tokenizer._component_.split(".")[-1]
@@ -99,16 +68,6 @@ def collect_dataset_stats(cfg: DictConfig, split: str, limit: int, removed: dict
                 "num_templates": num_templates,
                 "num_majority_templates": num_majority_templates,
                 "num_samples": num_samples,
-                "num_templates_after_removal": templates_after_removal(
-                    removed, hf_dataset_id, subset, load_surviving_template_ids(properties_path["raw"]), num_templates
-                ),
-                "num_majority_templates_after_removal": templates_after_removal(
-                    removed,
-                    hf_dataset_id,
-                    subset,
-                    load_majority_template_ids(properties_path["raw"], num_majority_templates),
-                    num_majority_templates,
-                ),
             }
         )
 
@@ -120,8 +79,6 @@ def print_split_table(split: str, records: list[dict[str, Any]]) -> None:
     col_samples = "Samples"
     col_templates = "Templates"
     col_majority = "Majority"
-    col_after = "After removal"
-    col_majority_after = "Majority after removal"
 
     rows = []
     for r in records:
@@ -132,8 +89,6 @@ def print_split_table(split: str, records: list[dict[str, Any]]) -> None:
                 r["num_samples"],
                 r["num_templates"],
                 r["num_majority_templates"],
-                r["num_templates_after_removal"],
-                r["num_majority_templates_after_removal"],
             )
         )
 
@@ -141,16 +96,11 @@ def print_split_table(split: str, records: list[dict[str, Any]]) -> None:
     samples_w = max([len(col_samples)] + [len(f"{row[1]:,}") for row in rows])
     templates_w = max([len(col_templates)] + [len(f"{row[2]:,}") for row in rows])
     majority_w = max([len(col_majority)] + [len(f"{row[3]:,}") for row in rows])
-    after_w = max([len(col_after)] + [len(f"{row[4]:,}") for row in rows])
-    majority_after_w = max([len(col_majority_after)] + [len(f"{row[5]:,}") for row in rows])
 
-    sep = (
-        f"+{'-' * (name_w + 2)}+{'-' * (samples_w + 2)}+{'-' * (templates_w + 2)}"
-        f"+{'-' * (majority_w + 2)}+{'-' * (after_w + 2)}+{'-' * (majority_after_w + 2)}+"
-    )
+    sep = f"+{'-' * (name_w + 2)}+{'-' * (samples_w + 2)}+{'-' * (templates_w + 2)}+{'-' * (majority_w + 2)}+"
     header = (
         f"| {col_name:<{name_w}} | {col_samples:>{samples_w}} | {col_templates:>{templates_w}}"
-        f" | {col_majority:>{majority_w}} | {col_after:>{after_w}} | {col_majority_after:>{majority_after_w}} |"
+        f" | {col_majority:>{majority_w}} |"
     )
 
     print(f"\n{'=' * len(sep)}")
@@ -159,21 +109,16 @@ def print_split_table(split: str, records: list[dict[str, Any]]) -> None:
     print(sep)
     print(header)
     print(sep)
-    for name, samples, templates, majority, after, majority_after in rows:
-        print(
-            f"| {name:<{name_w}} | {samples:>{samples_w},} | {templates:>{templates_w},}"
-            f" | {majority:>{majority_w},} | {after:>{after_w},} | {majority_after:>{majority_after_w},} |"
-        )
+    for name, samples, templates, majority in rows:
+        print(f"| {name:<{name_w}} | {samples:>{samples_w},} | {templates:>{templates_w},}" f" | {majority:>{majority_w},} |")
     print(sep)
 
     total_samples = sum(r["num_samples"] for r in records)
     min_templates = min(r["num_templates"] for r in records) if records else 0
     min_majority = min(r["num_majority_templates"] for r in records) if records else 0
-    min_after = min(r["num_templates_after_removal"] for r in records) if records else 0
-    min_majority_after = min(r["num_majority_templates_after_removal"] for r in records) if records else 0
     print(
         f"| {'MIN':<{name_w}} | {total_samples:>{samples_w},} | {min_templates:>{templates_w},}"
-        f" | {min_majority:>{majority_w},} | {min_after:>{after_w},} | {min_majority_after:>{majority_after_w},} |"
+        f" | {min_majority:>{majority_w},} |"
     )
     print(sep)
 
@@ -186,9 +131,8 @@ def find_notable_datasets(cfg: DictConfig) -> None:
     }
 
     for split in cfg.splits:
-        removed = TEST_REMOVED_TEMPLATES if split == "test" else VAL_REMOVED_TEMPLATES
         limit = limit_samples_per_dataset_split.get(split, None)
-        records = collect_dataset_stats(cfg, split, limit, removed)
+        records = collect_dataset_stats(cfg, split, limit)
         print_split_table(split, records)
 
 

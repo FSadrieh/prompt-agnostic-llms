@@ -65,7 +65,9 @@ class Generator:
 
             scores.append((token_log_probs * choice_mask.float()).sum(dim=-1))  # [B]
 
-        return torch.stack(scores, dim=1)  # [B, N]
+        scores_tensor = torch.stack(scores, dim=1)  # [B, N]
+        valid = answer_choices_tokens.ne(self._tokenizer.pad_id).any(dim=-1)  # [B, N]
+        return scores_tensor.masked_fill(~valid, float("-inf"))
 
     @torch.inference_mode()
     def generate(self, prompts, labels, max_new_tokens, position_ids=None):

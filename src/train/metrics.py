@@ -102,14 +102,14 @@ class Metrics:
         current_metrics.update(self._gradient_metrics)
         self._gradient_metrics = {}
         for key, value in current_metrics.items():
-            self._running_metrics[key] += value
+            self._running_metrics[key] += value.detach().clone()
         if self._should_calculate_val_metrics:
             self._log_validation_batch()
         self._initialize_single_batch_metrics()
 
     def log_baseline_step_metrics(self, log_losses: dict[str, torch.Tensor]) -> None:
         for key, value in log_losses.items():
-            self._running_metrics[key] += value
+            self._running_metrics[key] += value.detach().clone()
 
     # TRAINING METRICS
 
@@ -192,7 +192,7 @@ class Metrics:
         )
 
         self._log_generation_metrics(single_template_batch, templates, dataset_template)
-        if self._val_mode == "test":
+        if self._val_mode == "test" and not self._test_on_val_data:
             self._log_rank_classification_metrics(single_template_batch, templates, dataset_template)
 
     def _log_generation_metrics(
@@ -205,12 +205,20 @@ class Metrics:
         labels = single_template_batch["generation_label"]
         pred_text, label_text = self._generator.generate(prompts, labels, labels.shape[1])
         prompt_texts = [self._tokenizer.decode(prompt.tolist()) for prompt in prompts]
+        _per_example_rouge = ROUGEScore(rouge_keys=("rougeL",)).to(self._device)
         for i, template in enumerate(templates):
+            # Note the only thing different will be the example_id
             dataset_name, template_name, example_id = template.split(";")
+            em = int(pred_text[i].lower() == label_text[i].lower())
+            _per_example_rouge.reset()
+            _per_example_rouge.update(preds=[pred_text[i]], target=[label_text[i]])
+            rouge_l = _per_example_rouge.compute()["rougeL_fmeasure"].item()
             self._prediction_data.setdefault(dataset_name, {}).setdefault(template_name, {})[example_id] = {
                 "response": pred_text[i],
                 "label": label_text[i],
                 "prompt": prompt_texts[i],
+                "em": em,
+                "rougeL": rouge_l,
             }
         # Get it into the squad format
         squad_label = [{"id": str(i), "answers": {"text": [text], "answer_start": [0]}} for i, text in enumerate(label_text)]
@@ -250,6 +258,10 @@ class Metrics:
             entry = self._prediction_data.get(dataset_name, {}).get(template_name, {}).get(example_id)
             if entry is not None:
                 entry["rank_correct"] = accuracy[i].item()
+                pred_choice_tokens = answer_choices_tokens[i, predicted_idx[i].item()].tolist()
+                entry["rank_predicted_text"] = self._tokenizer.decode(
+                    [t for t in pred_choice_tokens if t != self._tokenizer.pad_id]
+                )[len(entry["prompt"]) :]
 
     def _log_validation_batch(
         self,

@@ -13,7 +13,7 @@ project_dir: . #/sc/projects/sci-aisc/prompt-agnostic-llms
 data_dir: null # Optional override for the directory that contains <dataset_name>/..., relative paths resolve from project_dir.
 
 # Dataset and Sampler
-dataset_name: benchmark
+dataset_name: master-thesis
 seed: 42
 train_step_batch_size: 256
 train_micro_batch_size: 64
@@ -37,7 +37,6 @@ run_test_after_training: True # If True, automatically runs testing after traini
 test_batch_size: 32
 test_base_model: False
 checkpoint_type: best # Select between 'best', 'last', or a specific step like 'step_1000'
-test_on_val_data: False
 checkpoint_selection_metric: val/rougeL_mean_across_datasets
 checkpoint_selection_comparator: greater # Select between 'greater' and 'less' depending on whether higher or lower metric is better
 
@@ -78,8 +77,8 @@ drop_grads_pct: 0.0 # Drop 0.0 * 100% of gradients needs to be in [0.0, 1.0)
 trim_mode: dare # Select between 'random' (uniform), 'ties' (magnitude), and 'dare' (bernoulli, with rescaling)
 
 # Data arguments
-batch_mode: "batched" # Options: batched, single_one, single_all, coin, template_idx_<n>, single_one_template_per_batch, single_all_templates_per_batch
-template_mode: majority # Template mode for data preprocessing. Only applied if template_idx is None. Options: 'majority', 'other', 'all', 'fixed_<n>'
+batch_mode: "batched" # Options: batched, all_shuffled, coin, single_<n>, one_at_a_time, all_in_one_batch
+template_mode: majority # Template mode for data preprocessing. Options: 'majority', 'other', 'all', 'fixed_<n>'
 limit_samples_per_dataset_split: # Set to a positive integer to limit the number of samples per dataset. Only applied after shuffling.
   - 10240 # train
   - 2048 # validation

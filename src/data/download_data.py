@@ -9,7 +9,7 @@ from print_on_steroids import logger
 from promptsource.templates import DatasetTemplates, TemplateCollection
 from tqdm import tqdm
 
-from src.data.utils import check_done, try_to_load_dataset
+from src.data.utils import check_done, log_done, try_to_load_dataset
 
 STORY_CLOZE_FILES = {
     "2016": {
@@ -104,6 +104,7 @@ def load_raw_dataset(
     is_test: bool = False,
 ) -> tuple[Dataset | None, list[tuple[str, TemplateCollection]] | None, int | None, bool, bool]:
     # Step 1:  Try to load raw dataset and templates from the centralized cache
+    raw_dataset = None
     templates_path = os.path.join(raw_dataset_path, "templates.pkl")
     if check_done(raw_dataset_path):
         raw_dataset = try_to_load_dataset(raw_dataset_path, hf_split, f"Raw {hf_dataset_id}")
@@ -111,7 +112,6 @@ def load_raw_dataset(
             remove_done_marker(raw_dataset_path)
         else:
             try:
-                raise Exception()
                 with open(templates_path, "rb") as f:
                     template_info = pickle.load(f)
                     templates = template_info["templates"]
@@ -124,7 +124,7 @@ def load_raw_dataset(
     logger.info(f"Raw dataset for {hf_dataset_id} not found in cache. Downloading...")
 
     # Step 2: Download from the hub
-    if not raw_dataset:
+    if raw_dataset is None:
         if hf_dataset_id == "story_cloze":
             raw_dataset = _handle_story_cloze(raw_dataset_path, subset, hf_split)
         else:
@@ -157,9 +157,9 @@ def load_raw_dataset(
         )
 
     # Step 5: Save everything
-    # raw_dataset.save_to_disk(raw_dataset_path)
-    # log_done(raw_dataset_path)
-    # logger.info(f"Saved raw {hf_dataset_id} dataset to centralized cache at {raw_dataset_path}.")
+    raw_dataset.save_to_disk(raw_dataset_path)
+    log_done(raw_dataset_path)
+    logger.info(f"Saved raw {hf_dataset_id} dataset to centralized cache at {raw_dataset_path}.")
 
     with open(templates_path, "wb") as f:
         pickle.dump(
@@ -354,6 +354,12 @@ def _find_majority_label(
         - List of bad sample indices to remove from the dataset
     """
     template_list = list(templates.templates.items())
+    n_templates_original = len(template_list)
+    # We remove the filtered and no-answer-choice templates before evaluation
+    no_choices_ids = {tid for tid, t in template_list if t.get_answer_choices_expr() is None} if is_test else set()
+    removed_uuids_present = set(removed_uuids) & {tid for tid, _ in template_list}
+    excluded_ids = no_choices_ids | removed_uuids_present
+    template_list = [(tid, t) for tid, t in template_list if tid not in excluded_ids]
     n_samples = len(dataset)
 
     # Phase 1: evaluate every (template, sample) pair
@@ -371,17 +377,16 @@ def _find_majority_label(
             except Exception:
                 template_failures[template_id].append(idx)
 
-    # Phase 2: drop templates that fail on >10 samples, have no answer choices (test only), or are annotated as bad
+    # Phase 2: drop templates that fail on >10 samples
     bad_template_ids = {tid for tid in template_failures if len(template_failures[tid]) > 10}
-    no_choices_ids = {tid for tid, t in template_list if t.get_answer_choices_expr() is None} if is_test else set()
-    excluded_ids = bad_template_ids | no_choices_ids | set(removed_uuids)
+    excluded_ids = bad_template_ids | excluded_ids
     good_templates = [(tid, t) for tid, t in template_list if tid not in excluded_ids]
 
     if excluded_ids:
         logger.warning(
-            f"From originally {len(template_list)} templates for {hf_dataset_id}, removed {len(excluded_ids)}: "
+            f"From originally {n_templates_original} templates for {hf_dataset_id}, removed {len(excluded_ids)}: "
             f"{len(bad_template_ids)} failed on >10 samples, {len(no_choices_ids)} have no answer choices, "
-            f"{len(removed_uuids & {tid for tid, _ in template_list})} annotated as bad. "
+            f"{len(removed_uuids_present)} annotated as bad. "
             f"Excluded template IDs: {excluded_ids}"
         )
 

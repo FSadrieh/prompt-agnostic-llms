@@ -9,18 +9,19 @@ model_names:
 methods:
   - coin
   - ppcl
-  - single_all_random
-  - single_all_random_majority
-  - single_all_templates_per_batch
-  - single_one
-  - single_one_template_per_batch
+  - all_shuffled
+  - all_in_one_batch
+  - single_1
+  - single_2
+  - single_3
+  - single_4
+  - one_at_a_time
 
 # Compare settings (all overridable via CLI key=value)
-baseline_method: single_one
+baseline_method: single_1
 overwrite: false
 metric: em
 split: test
 per_dataset: false
-truncate_at_non_ascii: false
 calculate_ci: true  # set to false to skip bootstrap hypothesis tests (faster)
 low_tau_threshold: 0.3  # datasets whose mean Kendall's τ falls below this are flagged as outliers

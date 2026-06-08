@@ -27,7 +27,7 @@ overwrite: False # Whether to overwrite already prepared datasets. Currently onl
 
 
 ### Merged dataset config
-dataset_name: benchmark
+dataset_name: master-thesis
 
 individual_dataset_list: all # Name of a dictionary in src/data/dataset_definition.py that specifies which dataset to merge
 
@@ -45,4 +45,4 @@ limit_samples_per_dataset_split: # Set to a positive integer to limit the number
 #   4. fixed_<n>: Only use the first n templates. Enforces all datasets to have the same amount of templates.
 template_mode: majority
 
-batch_mode: batched # Options: batched, coin, single_one, single_all_random, single_one_template_per_batch, single_all_templates_per_batch
+batch_mode: batched # Options: batched, all_shuffled, coin, single_<n>, one_at_a_time, all_in_one_batch

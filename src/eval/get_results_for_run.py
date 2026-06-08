@@ -9,19 +9,20 @@ from typing import Any
 
 import pandas as pd
 import yaml
-from datasets import Dataset
-from huggingface_hub import HfApi, hf_hub_download, list_repo_files
-from huggingface_hub.utils import RepositoryNotFoundError
 from print_on_steroids import logger
 from torchmetrics.text import ROUGEScore
 from tqdm import tqdm
+
+from src.eval.upload_to_hf import (
+    load_results_from_hf,
+    results_exist_on_hf,
+    upload_results_to_hf,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _cfg = yaml.safe_load((_REPO_ROOT / "cfgs" / "base_config.yaml").read_text())
 _project_dir = Path(_cfg["project_dir"])
 PROJECT_DIR = (_project_dir if _project_dir.is_absolute() else _REPO_ROOT / _project_dir).resolve()
-
-HF_RESULTS_REPO = "prompt-agnostic-language-models/pal-results"
 
 ROUGE = ROUGEScore(rouge_keys=("rougeL",))
 
@@ -32,26 +33,16 @@ def _rouge_l_f1(prediction: str, label: str) -> float:
     return ROUGE.compute()["rougeL_fmeasure"].item()
 
 
-def _truncate_at_non_ascii(text: str) -> str:
-    for i, ch in enumerate(text):
-        if ord(ch) > 127:
-            return text[:i]
-    return text
-
-
-def _calculate_scores(
-    payload: dict[str, Any], run_name: str, truncate_at_non_ascii: bool
-) -> tuple[dict[str, Any], pd.DataFrame]:
+def _calculate_scores(payload: dict[str, Any], run_name: str) -> tuple[dict[str, Any], pd.DataFrame]:
     records = []
     for dataset_id, template_map in tqdm(payload.items()):
         for template_name, examples in template_map.items():
             for example_id, sample in examples.items():
-                if truncate_at_non_ascii:
-                    response = _truncate_at_non_ascii(sample["response"])
-                else:
-                    response = sample["response"]
-                em = int(response.lower() == sample["label"].lower())
-                rouge_l = _rouge_l_f1(response, sample["label"])
+                em = sample.get("em")
+                rouge_l = sample.get("rougeL")
+                em = em if em is not None else int(sample["response"].lower() == sample["label"].lower())
+                rouge_l = rouge_l if rouge_l is not None else _rouge_l_f1(sample["response"], sample["label"])
+                rank_acc = sample.get("rank_correct")
                 payload[dataset_id][template_name][example_id]["em"] = em
                 payload[dataset_id][template_name][example_id]["rougeL"] = rouge_l
                 records.append(
@@ -62,7 +53,9 @@ def _calculate_scores(
                         "example_id": int(example_id),
                         "em": em,
                         "rougeL": rouge_l,
-                        "prediction": response,
+                        "rank_acc": float(rank_acc) if rank_acc is not None else float("nan"),
+                        "rank_predicted_text": sample.get("rank_predicted_text", ""),
+                        "prediction": sample["response"],
                         "label": sample["label"],
                         "prompt": sample.get("prompt", ""),
                     }
@@ -106,7 +99,9 @@ def _dataset_stats(template_means: pd.DataFrame, example_scores: pd.DataFrame, m
 
 
 def _compute_summary(df: pd.DataFrame, rouge_threshold: float = 0.5) -> dict:
-    template_means = df.groupby(["dataset", "template"])[["em", "rougeL"]].mean()
+    has_rank_acc = "rank_acc" in df.columns and df["rank_acc"].notna().any()
+    metric_cols = ["em", "rougeL"] + (["rank_acc"] if has_rank_acc else [])
+    template_means = df.groupby(["dataset", "template"])[metric_cols].mean()
 
     # Dataset level
     per_dataset: dict[str, Any] = {}
@@ -117,22 +112,36 @@ def _compute_summary(df: pd.DataFrame, rouge_threshold: float = 0.5) -> dict:
             "em": _dataset_stats(ds_template_means, ds_examples, "em", threshold=1.0),
             "rougeL": _dataset_stats(ds_template_means, ds_examples, "rougeL", threshold=rouge_threshold),
         }
+        if has_rank_acc:
+            ds_rank_examples = ds_examples.dropna(subset=["rank_acc"])
+            if not ds_rank_examples.empty:
+                ds_rank_template_means = ds_template_means.dropna(subset=["rank_acc"])
+                per_dataset[dataset]["rank_acc"] = _dataset_stats(
+                    ds_rank_template_means, ds_rank_examples, "rank_acc", threshold=1.0
+                )
 
     # Template level: (dataset, template) -> avg per metric
     per_template: dict[str, Any] = {}
     for (dataset, template), row in template_means.iterrows():
-        per_template.setdefault(dataset, {})[template] = {
-            "em": round(row["em"], 6),
-            "rougeL": round(row["rougeL"], 6),
-        }
+        template_data: dict[str, Any] = {"em": round(row["em"], 6), "rougeL": round(row["rougeL"], 6)}
+        if has_rank_acc and not pd.isna(row["rank_acc"]):
+            template_data["rank_acc"] = round(row["rank_acc"], 6)
+        per_template.setdefault(dataset, {})[template] = template_data
 
-    overall = defaultdict(dict)
-    metrics = list(per_dataset[next(iter(per_dataset))].keys())
-    aggregations = list(per_dataset[next(iter(per_dataset))][metrics[0]].keys())
-    for metric in metrics:
+    # Collect all metric keys across datasets (rank_acc may not be present in every dataset)
+    all_metrics: set[str] = set()
+    for dataset_stats in per_dataset.values():
+        all_metrics.update(dataset_stats.keys())
+    first_metric_stats = next(iter(next(iter(per_dataset.values())).values()))
+    aggregations = list(first_metric_stats.keys())
+
+    overall: dict[str, dict] = defaultdict(dict)
+    for metric in all_metrics:
         for aggregation in aggregations:
             agg_scores = []
             for dataset_score in per_dataset.values():
+                if metric not in dataset_score:
+                    continue
                 score = dataset_score[metric][aggregation]
                 if isinstance(score, dict):
                     agg_scores.append(score["score"])
@@ -141,52 +150,7 @@ def _compute_summary(df: pd.DataFrame, rouge_threshold: float = 0.5) -> dict:
             if agg_scores:
                 overall[metric][aggregation] = round(sum(agg_scores) / len(agg_scores), 6)
 
-    return {"overall": overall, "per_dataset": per_dataset, "per_template": per_template}
-
-
-def _hf_config_name(run_name: str, split: str) -> str:
-    return f"{run_name}__{split}"
-
-
-def _hf_summary_path(run_name: str, split: str) -> str:
-    return f"{run_name}/{split}/summary.json"
-
-
-def _results_exist_on_hf(run_name: str, split: str) -> bool:
-    try:
-        files = list(list_repo_files(HF_RESULTS_REPO, repo_type="dataset"))
-        return _hf_summary_path(run_name, split) in files
-    except (RepositoryNotFoundError, Exception):
-        return False
-
-
-def _load_from_hf(run_name: str, split: str) -> tuple[pd.DataFrame, dict]:
-    config_name = _hf_config_name(run_name, split)
-    parquet_files = sorted(
-        f
-        for f in list_repo_files(HF_RESULTS_REPO, repo_type="dataset")
-        if f.startswith(f"{config_name}/") and f.endswith(".parquet")
-    )
-    local_parquets = [hf_hub_download(HF_RESULTS_REPO, p, repo_type="dataset") for p in parquet_files]
-    df = pd.concat([pd.read_parquet(p) for p in local_parquets], ignore_index=True)
-    local_summary = hf_hub_download(HF_RESULTS_REPO, _hf_summary_path(run_name, split), repo_type="dataset")
-    with open(local_summary, encoding="utf-8") as f:
-        summary = json.load(f)
-    return df, summary
-
-
-def _upload_to_hf(df: pd.DataFrame, summary: dict, run_name: str, split: str) -> None:
-    api = HfApi()
-    api.create_repo(HF_RESULTS_REPO, repo_type="dataset", private=True, exist_ok=True)
-    Dataset.from_pandas(df).push_to_hub(
-        HF_RESULTS_REPO, config_name=_hf_config_name(run_name, split), split="train", private=True
-    )
-    api.upload_file(
-        path_or_fileobj=json.dumps(summary, indent=4).encode("utf-8"),
-        path_in_repo=_hf_summary_path(run_name, split),
-        repo_id=HF_RESULTS_REPO,
-        repo_type="dataset",
-    )
+    return {"overall": dict(overall), "per_dataset": per_dataset, "per_template": per_template}
 
 
 def resolve_run_spec(run_spec: str) -> tuple[str, Path | None]:
@@ -228,7 +192,6 @@ def build_results(
     run_name: str,
     model_name: str | None,
     split: str,
-    truncate_at_non_ascii: bool,
     overwrite: bool = False,
     rouge_threshold: float = 0.5,
     artifact_path: Path | None = None,
@@ -238,9 +201,9 @@ def build_results(
     summary_path = out_dir / "summary.json"
 
     if not overwrite:
-        if _results_exist_on_hf(run_name, split):
+        if results_exist_on_hf(run_name, split):
             logger.info(f"Results for run '{run_name}' and split '{split}' found on Hugging Face Hub. Loading from there.")
-            df, summary = _load_from_hf(run_name, split)
+            df, summary = load_results_from_hf(run_name, split)
             out_dir.mkdir(parents=True, exist_ok=True)
             df.to_parquet(parquet_path, index=False)
             with open(summary_path, "w", encoding="utf-8") as f:
@@ -252,7 +215,7 @@ def build_results(
             df = pd.read_parquet(parquet_path)
             with open(summary_path, encoding="utf-8") as f:
                 summary = json.load(f)
-            _upload_to_hf(df, summary, run_name, split)
+            upload_results_to_hf(df, summary, run_name, split)
             return df, summary
 
     if not model_name and artifact_path is None:
@@ -263,7 +226,7 @@ def build_results(
     logger.info("Computing results from scratch...")
 
     generation_results, source_file = get_generation_results(run_name, model_name, split, artifact_path=artifact_path)
-    enriched_payload, df = _calculate_scores(generation_results, run_name, truncate_at_non_ascii)
+    enriched_payload, df = _calculate_scores(generation_results, run_name)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     df.to_parquet(parquet_path, index=False)
@@ -275,7 +238,7 @@ def build_results(
     with open(source_file, "w", encoding="utf-8") as f:
         json.dump(enriched_payload, f)
 
-    _upload_to_hf(df, summary, run_name, split)
+    upload_results_to_hf(df, summary, run_name, split)
     return df, summary
 
 
@@ -316,7 +279,6 @@ def main() -> None:
         overwrite=args.overwrite,
         rouge_threshold=args.rouge_threshold,
         artifact_path=artifact_path,
-        truncate_at_non_ascii=args.truncate_at_non_ascii,
     )
 
 

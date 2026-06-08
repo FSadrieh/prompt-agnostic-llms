@@ -27,11 +27,13 @@ from torchtune import config
 STAR_FONT = FontProperties(family="DejaVu Sans")
 
 METHOD_LABELS: dict[str, str] = {
-    "single_one": "Single (baseline)",
-    "single_all_random": "All shuffled",
-    "single_all_random_majority": "All majority shuffled",
-    "single_all_templates_per_batch": "All in one batch",
-    "single_one_template_per_batch": "One at a time",
+    "single_1": "Single (baseline)",
+    "single_2": "Single (baseline)",
+    "single_3": "Single (baseline)",
+    "single_4": "Single (baseline)",
+    "all_shuffled": "All shuffled",
+    "all_in_one_batch": "All in one batch",
+    "one_at_a_time": "One at a time",
     "ppcl": "PPCL",
     "coin": "CoIN",
 }
@@ -349,11 +351,10 @@ def _build_model_entry(
 def main(cfg: DictConfig) -> None:
     model_names: list[str] = list(cfg.model_names)
     methods: list[str] = list(cfg.methods)
-    baseline_method: str = cfg.get("baseline_method", "single_one")
+    baseline_method: str = cfg.get("baseline_method", "single_1")
     overwrite: bool = cfg.get("overwrite", False)
     metric: str = cfg.get("metric", "em")
     split: str = cfg.get("split", "test")
-    truncate_at_non_ascii: bool = cfg.get("truncate_at_non_ascii", False)
     calculate_ci: bool = cfg.get("calculate_ci", True)
     aggregate: bool = cfg.get("aggregate", False)
     output: Optional[str] = cfg.get("output", None)
@@ -372,7 +373,6 @@ def main(cfg: DictConfig) -> None:
                 "model_name": model_name,
                 "split": split,
                 "overwrite": overwrite,
-                "truncate_at_non_ascii": truncate_at_non_ascii,
             },
         )
         baseline_run = f"{model_name}_{baseline_method}"

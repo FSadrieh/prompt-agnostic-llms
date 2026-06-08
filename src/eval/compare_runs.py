@@ -18,8 +18,6 @@ from t0_scatter_plot import plot_t0_scatter
 from torchtune import config
 from tqdm import tqdm
 
-METRICS = ["em", "rougeL"]
-
 
 def load_runs(
     run_specs: list[str],
@@ -309,9 +307,8 @@ def main(cfg: DictConfig) -> None:
     metric: str = cfg.get("metric", "em")
     split: str = cfg.get("split", "test")
     per_dataset: bool = cfg.get("per_dataset", False)
-    truncate_at_non_ascii: bool = cfg.get("truncate_at_non_ascii", False)
     calculate_ci: bool = cfg.get("calculate_ci", True)
-    baseline_method: str = cfg.get("baseline_method", "single_one")
+    baseline_method: str = cfg.get("baseline_method", "single_1")
 
     for model_name in model_names:
         print(f"\n{'=' * 60}\nModel: {model_name}\n{'=' * 60}")
@@ -322,7 +319,6 @@ def main(cfg: DictConfig) -> None:
                 "model_name": model_name,
                 "split": split,
                 "overwrite": overwrite,
-                "truncate_at_non_ascii": truncate_at_non_ascii,
             },
         )
         if len(runs) < 2:
