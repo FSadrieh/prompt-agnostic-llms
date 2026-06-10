@@ -33,9 +33,27 @@ def _rouge_l_f1(prediction: str, label: str) -> float:
     return ROUGE.compute()["rougeL_fmeasure"].item()
 
 
+# Per-example (cross-template) metrics stored under top-level "__...__" payload keys, each split into "gen"/"lm".
+CROSS_TEMPLATE_METRIC_KEYS: dict[str, tuple[str, str]] = {
+    "js_div_gen": ("__js_div__", "gen"),
+    "js_div_lm": ("__js_div__", "lm"),
+    "hidden_sim_gen": ("__hidden_sim__", "gen"),
+    "hidden_sim_lm": ("__hidden_sim__", "lm"),
+    "hidden_sim_margin_gen": ("__hidden_sim_margin__", "gen"),
+    "hidden_sim_margin_lm": ("__hidden_sim_margin__", "lm"),
+}
+
+
 def _calculate_scores(payload: dict[str, Any], run_name: str) -> tuple[dict[str, Any], pd.DataFrame]:
+    cross_template_metrics = {
+        metric_name: payload.get(payload_key, {}).get(sub_key, {})
+        for metric_name, (payload_key, sub_key) in CROSS_TEMPLATE_METRIC_KEYS.items()
+    }
+
     records = []
     for dataset_id, template_map in tqdm(payload.items()):
+        if dataset_id.startswith("__") and dataset_id.endswith("__"):
+            continue
         for template_name, examples in template_map.items():
             for example_id, sample in examples.items():
                 em = sample.get("em")
@@ -45,21 +63,22 @@ def _calculate_scores(payload: dict[str, Any], run_name: str) -> tuple[dict[str,
                 rank_acc = sample.get("rank_correct")
                 payload[dataset_id][template_name][example_id]["em"] = em
                 payload[dataset_id][template_name][example_id]["rougeL"] = rouge_l
-                records.append(
-                    {
-                        "run": run_name,
-                        "dataset": dataset_id,
-                        "template": template_name,
-                        "example_id": int(example_id),
-                        "em": em,
-                        "rougeL": rouge_l,
-                        "rank_acc": float(rank_acc) if rank_acc is not None else float("nan"),
-                        "rank_predicted_text": sample.get("rank_predicted_text", ""),
-                        "prediction": sample["response"],
-                        "label": sample["label"],
-                        "prompt": sample.get("prompt", ""),
-                    }
-                )
+                record = {
+                    "run": run_name,
+                    "dataset": dataset_id,
+                    "template": template_name,
+                    "example_id": int(example_id),
+                    "em": em,
+                    "rougeL": rouge_l,
+                    "rank_acc": float(rank_acc) if rank_acc is not None else float("nan"),
+                    "rank_predicted_text": sample.get("rank_predicted_text", ""),
+                    "prediction": sample["response"],
+                    "label": sample["label"],
+                    "prompt": sample.get("prompt", ""),
+                }
+                for metric_name, values in cross_template_metrics.items():
+                    record[metric_name] = values.get(dataset_id, {}).get(example_id)
+                records.append(record)
     return payload, pd.DataFrame(records)
 
 
@@ -98,8 +117,18 @@ def _dataset_stats(template_means: pd.DataFrame, example_scores: pd.DataFrame, m
     }
 
 
+def _per_example_stats(example_scores: pd.DataFrame, metric: str) -> dict | None:
+    """Cross-template per-example quantities (JS divergence, hidden state similarity/margin), so only avg/std
+    across examples make sense."""
+    per_example = example_scores.groupby("example_id")[metric].mean().dropna()
+    if per_example.empty:
+        return None
+    return {"avg": round(float(per_example.mean()), 6), "std": round(float(per_example.std(ddof=0)), 6)}
+
+
 def _compute_summary(df: pd.DataFrame, rouge_threshold: float = 0.5) -> dict:
     has_rank_acc = "rank_acc" in df.columns and df["rank_acc"].notna().any()
+    cross_template_metrics = [m for m in CROSS_TEMPLATE_METRIC_KEYS if m in df.columns and df[m].notna().any()]
     metric_cols = ["em", "rougeL"] + (["rank_acc"] if has_rank_acc else [])
     template_means = df.groupby(["dataset", "template"])[metric_cols].mean()
 
@@ -119,6 +148,10 @@ def _compute_summary(df: pd.DataFrame, rouge_threshold: float = 0.5) -> dict:
                 per_dataset[dataset]["rank_acc"] = _dataset_stats(
                     ds_rank_template_means, ds_rank_examples, "rank_acc", threshold=1.0
                 )
+        for metric_name in cross_template_metrics:
+            stats = _per_example_stats(ds_examples, metric_name)
+            if stats is not None:
+                per_dataset[dataset][metric_name] = stats
 
     # Template level: (dataset, template) -> avg per metric
     per_template: dict[str, Any] = {}
@@ -140,7 +173,7 @@ def _compute_summary(df: pd.DataFrame, rouge_threshold: float = 0.5) -> dict:
         for aggregation in aggregations:
             agg_scores = []
             for dataset_score in per_dataset.values():
-                if metric not in dataset_score:
+                if metric not in dataset_score or aggregation not in dataset_score[metric]:
                     continue
                 score = dataset_score[metric][aggregation]
                 if isinstance(score, dict):

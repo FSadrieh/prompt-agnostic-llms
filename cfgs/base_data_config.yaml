@@ -35,7 +35,7 @@ individual_dataset_list: all # Name of a dictionary in src/data/dataset_definiti
 # Only merge parts of the datasets
 limit_samples_per_dataset_split: # Set to a positive integer to limit the number of samples per dataset. Only applied after shuffling.
   - 10240 # train
-  - 2048 # validation
+  - 512 # validation
   - 0 # test
 
 # Template mode for data preprocessing

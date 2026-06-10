@@ -1,6 +1,8 @@
 import torch
 import torch.nn.functional as f
 
+from src.train.prob_utils import cosine_sim_matrix
+
 
 class CoinLoss:
     def __init__(self, instruction_loss_fn):
@@ -47,8 +49,7 @@ class CoinLoss:
         labels = torch.arange(batch_size).to(original_instruction_inputs.device)
 
         original_to_paraphrased_sim = (
-            f.cosine_similarity(original_instruction_inputs.unsqueeze(1), paraphrased_instruction_inputs.unsqueeze(0), dim=2)
-            / self.temperature
+            cosine_sim_matrix(original_instruction_inputs, paraphrased_instruction_inputs) / self.temperature
         )
         paraphrased_to_original_sim = original_to_paraphrased_sim.T
 

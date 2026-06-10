@@ -43,6 +43,7 @@ from src.train.checkpointer import Checkpointer
 from src.train.gradients import Gradients
 from src.train.metrics import Metrics
 from src.train.models import merge_model_config
+from src.train.prob_utils import pool_hidden_states
 from src.utils import wait_for_debugger
 
 
@@ -637,23 +638,25 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 backend=self._compile_backend,
             )
 
-    def _loss_step(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+    def _loss_step(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         # Make attention mask causal by making it lower triangular.
         attention_mask = batch["attention_mask"]
         seq_len = attention_mask.size(1)
         causal_mask = torch.tril(torch.ones((seq_len, seq_len), device=attention_mask.device)).bool()
-        attention_mask = attention_mask[:, None, :] & causal_mask
+        causal_attention_mask = attention_mask[:, None, :] & causal_mask
 
         with self.activations_handling_ctx:
-            outputs = self._model(tokens=batch["tokens"], mask=attention_mask)
+            outputs = self._model(tokens=batch["tokens"], mask=causal_attention_mask)
 
         # Compute loss
         loss: torch.Tensor = self._loss_fn(outputs, batch["labels"])
 
         logits: torch.Tensor = self._model_module.output(outputs)
 
+        pooled_hidden_lm, pooled_hidden_gen = pool_hidden_states(outputs, attention_mask, batch["labels"], self._ignore_index)
+
         del outputs
-        return loss, logits
+        return loss, logits, pooled_hidden_lm, pooled_hidden_gen
 
     def _step(
         self,
@@ -674,7 +677,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             utils.batch_to_device(single_template_batch, self._device)
             # Calculate the number of unmasked tokens in the current batch
             current_num_tokens = (single_template_batch["labels"] != self._ignore_index).sum()
-            loss, logits = self._loss_step(single_template_batch)
+            loss, logits, pooled_hidden_lm, pooled_hidden_gen = self._loss_step(single_template_batch)
 
             # Loss is normalized by default so we multiply by the number of tokens
             # We want to achieve a token weighted mean accross templates and batches
@@ -687,6 +690,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 logits,
                 current_loss,
                 current_num_tokens,
+                pooled_hidden_lm,
+                pooled_hidden_gen,
             )
             if self._do_gradient_manipulation and is_train:
                 current_loss.backward()

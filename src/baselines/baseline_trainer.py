@@ -7,6 +7,7 @@ from torchtune import config, training, utils
 from custom_full_finetune_distributed import FullFinetuneRecipeDistributed
 from src.baselines.coin_train import CoinLoss
 from src.train.models import merge_model_config
+from src.train.prob_utils import js_divergence, per_example_avg_probs
 
 
 class BaselineTrainer(FullFinetuneRecipeDistributed):
@@ -57,21 +58,8 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
             total_num_tokens += losses["num_tokens"]
 
             mask = batch["labels"] != self._ignore_index
-            answer_outputs = outputs.view(-1, outputs.size(-1))[mask.view(-1)]
-
-            answer_logits: torch.Tensor = self._model_module.output(answer_outputs)
-            answer_probs = torch.softmax(answer_logits, dim=-1)
-
-            answer_lenghts = mask.sum(dim=1)
-            batch_indices = torch.repeat_interleave(torch.arange(mask.size(0), device=mask.device), answer_lenghts)
-
-            per_example_probs = torch.zeros(
-                mask.size(0), answer_logits.size(-1), device=outputs.device, dtype=answer_probs.dtype
-            )
-            per_example_probs.scatter_add_(0, batch_indices.unsqueeze(-1).expand_as(answer_probs), answer_probs)
-            per_example_probs /= answer_lenghts.unsqueeze(-1).float()
-
-            avg_probs_per_template.append(per_example_probs)
+            answer_logits: torch.Tensor = self._model_module.output(outputs.view(-1, outputs.size(-1))[mask.view(-1)])
+            avg_probs_per_template.append(per_example_avg_probs(answer_logits, mask.sum(dim=1), mask.size(0)))
 
         num_templates = len(avg_probs_per_template)
         js_total = torch.tensor(0.0, device=self._device)
@@ -79,7 +67,7 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
         for i in range(num_templates):
             for j in range(i + 1, num_templates):
                 for b in range(avg_probs_per_template[i].size(0)):
-                    js_total += self._js_divergence(avg_probs_per_template[i][b], avg_probs_per_template[j][b])
+                    js_total += js_divergence(avg_probs_per_template[i][b], avg_probs_per_template[j][b])
                     num_pairs += 1
         js_loss = (js_total / num_pairs if num_pairs > 0 else js_total) * total_num_tokens * self._js_loss_factor
 
@@ -112,16 +100,6 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
         losses = {key: value * current_num_tokens for key, value in losses.items()}
         losses["num_tokens"] = current_num_tokens
         return outputs, losses
-
-    @staticmethod
-    def _js_divergence(p: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
-        eps = torch.finfo(p.dtype).tiny
-        p = p.clamp_min(eps)
-        q = q.clamp_min(eps)
-        m = (0.5 * (p + q)).clamp_min(eps)
-        kl_pm = (p * (p.log() - m.log())).sum()
-        kl_qm = (q * (q.log() - m.log())).sum()
-        return 0.5 * (kl_pm + kl_qm)
 
 
 @config.parse

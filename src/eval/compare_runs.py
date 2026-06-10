@@ -18,6 +18,16 @@ from t0_scatter_plot import plot_t0_scatter
 from torchtune import config
 from tqdm import tqdm
 
+# Cross-template per-example metrics: name -> (display label, higher_is_better)
+CROSS_TEMPLATE_METRICS: dict[str, tuple[str, bool]] = {
+    "js_div_gen": ("js div (gen)", False),
+    "js_div_lm": ("js div (lm)", False),
+    "hidden_sim_gen": ("hidden sim (gen)", True),
+    "hidden_sim_lm": ("hidden sim (lm)", True),
+    "hidden_sim_margin_gen": ("hidden sim margin (gen)", True),
+    "hidden_sim_margin_lm": ("hidden sim margin (lm)", True),
+}
+
 
 def load_runs(
     run_specs: list[str],
@@ -89,6 +99,7 @@ def bootstrap_macro_diff(
     paired_scores_per_example: pd.DataFrame,
     run_A: str,
     run_B: str,
+    higher_is_better: bool = True,
     desc: str = "",
 ) -> bool:
     """
@@ -97,15 +108,20 @@ def bootstrap_macro_diff(
     - compute dataset-level mean difference
     - macro-average across datasets
     One-sided test at alpha: returns whether run_A is better than run_B.
+    If higher_is_better is False (e.g. JS divergence, where lower is better), the sign of the
+    difference is flipped so a positive result still means "run_A wins".
     """
     n_bootstrap = 9999
     alpha = 0.05
     rng = np.random.default_rng(42)
+    sign = 1.0 if higher_is_better else -1.0
     dataset_ids = paired_scores_per_example["dataset"].unique()
 
     dataset_scores = {d: paired_scores_per_example[paired_scores_per_example["dataset"] == d] for d in dataset_ids}
 
-    observed_diff = np.mean([np.mean(dataset_scores[d][run_A].values - dataset_scores[d][run_B].values) for d in dataset_ids])
+    observed_diff = sign * np.mean(
+        [np.mean(dataset_scores[d][run_A].values - dataset_scores[d][run_B].values) for d in dataset_ids]
+    )
 
     bootstrap_diffs = []
     for _ in tqdm(range(n_bootstrap), desc=desc or f"{run_A} vs {run_B}", leave=False):
@@ -113,7 +129,7 @@ def bootstrap_macro_diff(
         for d in dataset_ids:
             scores = dataset_scores[d]
             idx = rng.choice(len(scores), len(scores), replace=True)
-            dataset_diffs.append(np.mean(scores[run_A].values[idx] - scores[run_B].values[idx]))
+            dataset_diffs.append(sign * np.mean(scores[run_A].values[idx] - scores[run_B].values[idx]))
         bootstrap_diffs.append(np.mean(dataset_diffs))
 
     bootstrap_diffs = np.array(bootstrap_diffs)
@@ -124,8 +140,21 @@ def bootstrap_macro_diff(
     return ci_lower > 0
 
 
+def _fmt(v) -> str:
+    return f"{v:.4f}" if v is not None and not (isinstance(v, float) and v != v) else "N/A"
+
+
+def _fmt_best(v, run_name: str, best_group: set[str]) -> str:
+    s = _fmt(v)
+    return f"**{s}**" if s != "N/A" and run_name in best_group else s
+
+
 def _build_markdown_table_overall(
-    summary_df: pd.DataFrame, metric: str, best_groups: dict[str, set[str]], output_path: Path
+    summary_df: pd.DataFrame,
+    metric: str,
+    best_groups: dict[str, set[str]],
+    cross_best_groups: dict[str, set[str]],
+    output_path: Path,
 ) -> None:
     headers = [
         "Run",
@@ -139,10 +168,11 @@ def _build_markdown_table_overall(
         "local var",
         "cond. local var",
     ]
-    sorted_runs = summary_df[f"{metric}_avg"].sort_values(ascending=False).index.tolist()
+    present_cross_metrics = [m for m in CROSS_TEMPLATE_METRICS if f"{m}_avg" in summary_df.columns]
+    for m in present_cross_metrics:
+        headers.append(CROSS_TEMPLATE_METRICS[m][0])
 
-    def _fmt(v) -> str:
-        return f"{v:.4f}" if v is not None and not (isinstance(v, float) and v != v) else "N/A"
+    sorted_runs = summary_df[f"{metric}_avg"].sort_values(ascending=False).index.tolist()
 
     data_rows = []
     for run_name in sorted_runs:
@@ -156,20 +186,21 @@ def _build_markdown_table_overall(
         best_cell = f"**{best:.4f}**" if run_name in best_groups["best_template"] else f"{best:.4f}"
         worst_cell = f"**{worst:.4f}**" if run_name in best_groups["worst_template"] else f"{worst:.4f}"
 
-        data_rows.append(
-            [
-                run_name,
-                avg_cell,
-                std_cell,
-                best_cell,
-                worst_cell,
-                _fmt(summary_df.loc[run_name, f"{metric}_solvability"]),
-                _fmt(summary_df.loc[run_name, f"{metric}_robustness_rate"]),
-                _fmt(summary_df.loc[run_name, f"{metric}_conditional_robustness"]),
-                _fmt(summary_df.loc[run_name, f"{metric}_local_variance"]),
-                _fmt(summary_df.loc[run_name, f"{metric}_conditional_local_variance"]),
-            ]
-        )
+        row = [
+            run_name,
+            avg_cell,
+            std_cell,
+            best_cell,
+            worst_cell,
+            _fmt(summary_df.loc[run_name, f"{metric}_solvability"]),
+            _fmt(summary_df.loc[run_name, f"{metric}_robustness_rate"]),
+            _fmt(summary_df.loc[run_name, f"{metric}_conditional_robustness"]),
+            _fmt(summary_df.loc[run_name, f"{metric}_local_variance"]),
+            _fmt(summary_df.loc[run_name, f"{metric}_conditional_local_variance"]),
+        ]
+        for m in present_cross_metrics:
+            row.append(_fmt_best(summary_df.loc[run_name, f"{m}_avg"], run_name, cross_best_groups.get(m, set())))
+        data_rows.append(row)
 
     return _save_markdown_table(metric, headers, data_rows, output_path)
 
@@ -187,8 +218,12 @@ def _save_markdown_table(metric, headers: list[str], data_rows: list[list[str]],
     print(f"Saved to {output_path}")
 
 
-def get_bootstrap_results(stat: str, metric: str, summary_df: pd.DataFrame, merged_scores: pd.DataFrame) -> set[str]:
-    sorted_runs = summary_df[f"{metric}_{stat}"].sort_values(ascending=False).index.tolist()
+def get_bootstrap_results(
+    stat: str, metric: str, summary_df: pd.DataFrame, merged_scores: pd.DataFrame, higher_is_better: bool = True
+) -> set[str]:
+    sorted_runs = summary_df[f"{metric}_{stat}"].dropna().sort_values(ascending=not higher_is_better).index.tolist()
+    if not sorted_runs:
+        return set()
     best_run = sorted_runs[0]
     best_group = {best_run}
 
@@ -199,6 +234,7 @@ def get_bootstrap_results(stat: str, metric: str, summary_df: pd.DataFrame, merg
             paired_scores,
             best_run,
             other_run,
+            higher_is_better=higher_is_better,
             desc=f"{metric}/{stat}: {best_run} vs {other_run}",
         )
         if not best_is_better:
@@ -283,19 +319,30 @@ def build_table(
         s = summary["overall"][metric]
         for stat in stats:
             row[f"{metric}_{stat}"] = s.get(stat)
+        for cross_metric in CROSS_TEMPLATE_METRICS:
+            cross_summary = summary["overall"].get(cross_metric)
+            if cross_summary:
+                row[f"{cross_metric}_avg"] = cross_summary.get("avg")
+                row[f"{cross_metric}_std"] = cross_summary.get("std")
         rows.append(row)
 
     summary_df = pd.DataFrame(rows).set_index("run")
     merged_scores = pd.concat(merged_scores_list, ignore_index=True)
 
     best_groups: dict[str, set[str]] = {stat: set() for stat in stats if stat not in no_ci_stats}
+    cross_best_groups: dict[str, set[str]] = {}
     if calculate_ci:
         for stat in stats:
             if stat in no_ci_stats:
                 continue
             best_groups[stat] = get_bootstrap_results(stat, metric, summary_df, merged_scores)
+        for cross_metric, (_, higher_is_better) in CROSS_TEMPLATE_METRICS.items():
+            if f"{cross_metric}_avg" in summary_df.columns:
+                cross_best_groups[cross_metric] = get_bootstrap_results(
+                    "avg", cross_metric, summary_df, merged_scores, higher_is_better=higher_is_better
+                )
 
-    _build_markdown_table_overall(summary_df, metric, best_groups, base_output_path)
+    _build_markdown_table_overall(summary_df, metric, best_groups, cross_best_groups, base_output_path)
     return base_output_path
 
 
