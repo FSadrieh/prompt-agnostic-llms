@@ -101,10 +101,9 @@ def get_tokenizer(tokenizer_cfg: dict) -> BaseTokenizer:
     tokenizer_type = tokenizer_cfg._component_.split(".")[-1]
     if "llama" in tokenizer_type:
         return LlamaTokenizer(tokenizer_cfg)
-    elif "qwen" in tokenizer_type:
+    if "qwen" in tokenizer_type:
         return QwenTokenizer(tokenizer_cfg)
-    else:
-        raise ValueError(f"Unsupported tokenizer type: {tokenizer_type}. Only Llama and Qwen tokenizers are supported.")
+    raise ValueError(f"Unsupported tokenizer type: {tokenizer_type}. Only Llama and Qwen tokenizers are supported.")
 
 
 def tokenize_dataset(

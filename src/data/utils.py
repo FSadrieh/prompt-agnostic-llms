@@ -240,14 +240,21 @@ def apply_template_mode(
     )
 
 
-def make_labels(example_tokens: list[int], example_prompt: list[int]) -> tuple[torch.Tensor, torch.Tensor]:
+def make_labels(example_tokens: list[int], example_prompt: list[int], eos_token: int) -> tuple[torch.Tensor, torch.Tensor]:
     """Makes the label and generation label.
     Both labels only cover the assistant response and the eot token. For the training label we need to set the rest to -100.
     """
-    generation_label = example_tokens[len(example_prompt) : -1]
+    # We do not want the model to predict the eos_token, which Llama puts there, but not Qwen
+    # So if we have a eos_token at the end we mask it fromt he label
+    if example_tokens[-1] == eos_token:
+        additional_left_shift = 1
+        generation_label = example_tokens[len(example_prompt) : -1]
+    else:
+        additional_left_shift = 0
+        generation_label = example_tokens[len(example_prompt) :]
     # We also need to shift the labels one to the left, because the model needs to predict the next token.
-    # Therefore we add a -100 at the end of the label. The 2 is for the eos token and for the left shift
-    label = torch.tensor([-100] * (len(example_prompt) - 1) + generation_label + [-100] * 2)
+    # Therefore we add a -100 at the end of the label one for the shift and a potential second for the eos_token
+    label = torch.tensor([-100] * (len(example_prompt) - 1) + generation_label + [-100] * (1 + additional_left_shift))
 
     return label, torch.tensor(generation_label)
 

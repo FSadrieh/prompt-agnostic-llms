@@ -3,31 +3,27 @@ import os
 import torch
 from datasets import Dataset
 
-from src.data.utils import log_error, make_labels, padding_helper
+from src.data.utils import make_labels, padding_helper
 
 
 def prepare_coin_data(
     tokenized_dataset: Dataset,
     coin_dataset_path: str,
     batch_size: int,
-    num_majority_templates: int,
-    preprocessing_workers: int,
+    preprocessing_workers: int | None,
     seed: int,
     finetune_pad_token_id: int,
     label_pad_token_id: int,
+    eos_token_id: int,
 ) -> Dataset:
     """Prepares the dataset for CoIN training by creating batches of samples and their corresponding negative samples."""
     os.makedirs(coin_dataset_path, exist_ok=True)
-    if num_majority_templates < 3:
-        log_error(
-            coin_dataset_path,
-            ValueError(f"num_majority_templates must be at least 3 for CoIN training, but got {num_majority_templates}."),
-        )
-        return None
 
     # 1. Step: Add labels:
     def add_labels(example):
-        labels = [make_labels(example["tokens"][i], example["prompt"][i])[0] for i in range(len(example["tokens"]))]
+        labels = [
+            make_labels(example["tokens"][i], example["prompt"][i], eos_token_id)[0] for i in range(len(example["tokens"]))
+        ]
         answer_tokens = [tok for tok in labels[0] if tok != label_pad_token_id]
         return {"labels": labels, "answer_tokens": answer_tokens}
 

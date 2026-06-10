@@ -309,6 +309,7 @@ def main(cfg: DictConfig) -> None:
     per_dataset: bool = cfg.get("per_dataset", False)
     calculate_ci: bool = cfg.get("calculate_ci", True)
     baseline_method: str = cfg.get("baseline_method", "single_1")
+    assert split in ["test", "val"], "Wrong split given. Choose between test and val"
 
     for model_name in model_names:
         print(f"\n{'=' * 60}\nModel: {model_name}\n{'=' * 60}")

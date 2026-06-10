@@ -11,14 +11,15 @@ methods:
   - ppcl
   - all_shuffled
   - all_in_one_batch
+  - single_0
   - single_1
   - single_2
-  - single_3
-  - single_4
   - one_at_a_time
+  - ties
+  - dare_ties
 
 # Compare settings (all overridable via CLI key=value)
-baseline_method: single_1
+baseline_method: single_0
 overwrite: false
 metric: em
 split: test

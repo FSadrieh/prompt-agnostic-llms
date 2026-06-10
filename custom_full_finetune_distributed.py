@@ -847,7 +847,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 # The saved checkpoint has LoRA merged into the base weights. Zero out the
                 # in-memory adapter parameters so the merged weight is not applied twice.
                 for p in get_adapter_params(self._model_module).values():
-                    p.zero_()
+                    p.data.zero_()
             else:
                 self._model_module.load_state_dict(checkpoint_dict[training.MODEL_KEY])
             self.validate("test", test_on_val_data=False, full_dataset=True)
@@ -862,7 +862,13 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         try:
             for split in ("test", "val"):
                 try:
-                    build_results(self._run_name, self._model_name, split, artifact_path=Path(self._output_dir))
+                    build_results(
+                        run_name=self._run_name,
+                        model_name=self._model_name,
+                        split=split,
+                        overwrite=True,
+                        artifact_path=Path(self._output_dir),
+                    )
                     utils.log_rank_zero(self._logger, f"Uploaded {split} results to HF Hub.")
                 except FileNotFoundError:
                     pass  # this split was not evaluated in this run

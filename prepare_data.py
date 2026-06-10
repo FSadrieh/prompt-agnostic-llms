@@ -181,6 +181,9 @@ class DataPreparer:
                 data_args=data_args,
                 split=split,
             )
+            if len(result) == 0:
+                logger.warning(f"Skipping {hf_dataset_id} (subset={subset}, split={hf_split}) — produced no batches.")
+                continue
             prepared_datasets.append(result)
 
         logger.info("All individual datasets are prepared.")
@@ -201,18 +204,13 @@ class DataPreparer:
                 data_args=data_args,
             )["batched"]
             if not check_done(dataset_path):
-                if data_args["batch_mode"] == "coin":
-                    try:
-                        error = check_error(dataset_path)
-                        if error and "num_majority_templates must be at least 3 for CoIN training, but got" in error["error"]:
-                            logger.warning(
-                                f"Skipping {hf_dataset_id} subset: {subset} split: {hf_split} for CoIN dataset. {error}"
-                            )
-                            continue
-                    except Exception as e_inner:
-                        logger.error(
-                            f"Failed to check error log for {hf_dataset_id} subset: {subset} split: {hf_split}: {e_inner}"
-                        )
+                try:
+                    error = check_error(dataset_path)
+                    if error and "majority template_mode" in error["error"]:
+                        logger.warning(f"Skipping {hf_dataset_id} subset: {subset} split: {hf_split}. {error}")
+                        continue
+                except Exception as e_inner:
+                    logger.error(f"Failed to check error log for {hf_dataset_id} subset: {subset} split: {hf_split}: {e_inner}")
                 unfinished_datasets.append((hf_dataset_id, subset, hf_split, is_old_dataset))
         logger.info(
             f"Status check for split={split}: {len(datasets) - len(unfinished_datasets)}/{len(datasets)} datasets are prepared."
