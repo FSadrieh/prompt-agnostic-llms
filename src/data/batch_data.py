@@ -1,3 +1,4 @@
+import os
 import time
 from collections import defaultdict
 
@@ -52,6 +53,7 @@ class Batcher:
                 f"num_majority_templates must be at least {MIN_MAJORITY_TEMPLATES} for majority template_mode"
                 f", but got {num_majority_templates}."
             )
+            os.makedirs(individual_dataset_paths["batched"], exist_ok=True)
             log_error(individual_dataset_paths["batched"], err)
             return Dataset.from_dict({"batches": []})
 
