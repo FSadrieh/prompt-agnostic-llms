@@ -292,7 +292,6 @@ def main(cfg: DictConfig) -> None:
     metric: str = cfg.get("metric", "rougeL")
     split: str = cfg.get("split", "test")
     overwrite: bool = cfg.get("overwrite", False)
-    truncate_at_non_ascii: bool = cfg.get("truncate_at_non_ascii", False)
     low_tau_threshold: float = cfg.get("low_tau_threshold", 0.3)
 
     output_dir = Path(PROJECT_DIR) / "results" / "template_rank_correlation" / metric / split
@@ -310,7 +309,6 @@ def main(cfg: DictConfig) -> None:
                     model_name=model_name,
                     split=split,
                     overwrite=overwrite,
-                    truncate_at_non_ascii=truncate_at_non_ascii,
                 )
                 all_runs[run_name] = df
             except (FileNotFoundError, ValueError):

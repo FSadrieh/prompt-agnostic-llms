@@ -10,12 +10,9 @@ def get_dataloaders(
     data_location: str,
     dataset_name: str,
     tokenizer_name: str,
-    run_test: bool,
     batch_sizes: dict[str, int],
-    test_on_val_data: bool,
     world_size: int,
     rank: int,
-    filter_templates: bool,
     template_mode: str,
     batch_mode: str,
     limits: dict[str, int],
@@ -43,15 +40,11 @@ def get_dataloaders(
         "tokenizer_name": tokenizer_name,
     }
 
-    if not run_test:
-        splits = ["train", "validation", "test"]
-    else:
-        splits = ["validation"] if test_on_val_data else ["test"]
-
     dataloaders = {"train": None, "validation": None, "test": None}
 
-    for split in splits:
+    for split in dataloaders:
         split_batch_mode = batch_mode if split == "train" else "batched"
+        dataloading_batch_mode = split_batch_mode if not batch_mode.startswith("single_") else "batched"
         assert (
             batch_sizes[split] % world_size == 0 and batch_sizes[split] >= world_size
         ), f"Batch size for {split} must be divisible by world size and greater/equal than world_size."
@@ -63,9 +56,8 @@ def get_dataloaders(
                 "split": split,
                 "data_args": {
                     "batch_size": batch_sizes[split],
-                    "template_mode": template_mode if split == "train" else "all",
-                    "filter_templates": filter_templates,
-                    "batch_mode": split_batch_mode,
+                    "template_mode": template_mode,
+                    "batch_mode": dataloading_batch_mode,
                     "limit": limits[split],
                 },
             }
@@ -118,13 +110,12 @@ def _get_collator(world_size: int, rank: int, batch_mode: str):
         def collate(
             examples: list[dict[str, list[dict[str, list[list[int | str]]]]]],
         ) -> list[dict[str, torch.Tensor | str]]:
-            """Collate function for single template batches data mode. Returns a list of batches, one per template."""
             collated_batch = []
             for example in examples[0]["batches"]:
                 collated_batch.append(_collate_single_template_batch(example))
             return collated_batch
 
-    elif "single" in batch_mode or batch_mode == "coin":
+    elif batch_mode in ["coin", "one_at_a_time", "all_in_one_batch", "all_shuffled"]:
 
         def collate(
             examples: list[dict[str, dict[str, list[list[int | str]]]]],
@@ -132,7 +123,7 @@ def _get_collator(world_size: int, rank: int, batch_mode: str):
             """Collate function for single template batches data mode. Returns a single batch containing all samples."""
             return [_collate_single_template_batch(examples[0]["batches"])]
 
-    elif batch_mode.startswith("template_idx_"):
+    elif batch_mode.startswith("single_"):
         template_idx = int(batch_mode.split("_")[-1])
 
         def collate(

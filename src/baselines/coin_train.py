@@ -1,6 +1,8 @@
 import torch
 import torch.nn.functional as f
 
+from src.train.prob_utils import cosine_sim_matrix
+
 
 class CoinLoss:
     def __init__(self, instruction_loss_fn):
@@ -8,7 +10,7 @@ class CoinLoss:
         self.contrastive_loss_ratio = 1000.0
         self._instruction_loss_fn = instruction_loss_fn
 
-    def _coin_loss(self, hidden_states: torch.Tensor, labels: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    def _coin_loss(self, hidden_states: torch.Tensor, labels: torch.Tensor) -> dict[str, torch.Tensor]:
         running_instruction_loss = torch.tensor(0.0, device=hidden_states.device)
         running_contrastive_loss = torch.tensor(0.0, device=hidden_states.device)
         batches_hidden_states = hidden_states.split(4, dim=0)
@@ -36,15 +38,18 @@ class CoinLoss:
         full_contrastive_loss = running_contrastive_loss / num_batches
         loss = full_instruction_loss + full_contrastive_loss
 
-        return loss, {"instruction_loss": full_instruction_loss.detach(), "contrastive_loss": full_contrastive_loss.detach()}
+        return {
+            "loss": loss,
+            "instruction_loss": full_instruction_loss.detach(),
+            "contrastive_loss": full_contrastive_loss.detach(),
+        }
 
     def _contrastive_loss(self, original_instruction_inputs, paraphrased_instruction_inputs):
         batch_size = original_instruction_inputs.size(0)
         labels = torch.arange(batch_size).to(original_instruction_inputs.device)
 
         original_to_paraphrased_sim = (
-            f.cosine_similarity(original_instruction_inputs.unsqueeze(1), paraphrased_instruction_inputs.unsqueeze(0), dim=2)
-            / self.temperature
+            cosine_sim_matrix(original_instruction_inputs, paraphrased_instruction_inputs) / self.temperature
         )
         paraphrased_to_original_sim = original_to_paraphrased_sim.T
 

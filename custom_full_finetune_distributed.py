@@ -8,6 +8,7 @@ import os
 import sys
 import time
 from itertools import islice
+from pathlib import Path
 from typing import Any, Optional, Union
 
 import torch
@@ -36,10 +37,13 @@ from tqdm import tqdm
 
 from src.data.load_data import get_dataloaders
 from src.data.tokenizer import BaseTokenizer, get_tokenizer
+from src.eval.get_results_for_run import build_results
+from src.eval.upload_to_hf import upload_checkpoint_to_hf
 from src.train.checkpointer import Checkpointer
 from src.train.gradients import Gradients
 from src.train.metrics import Metrics
 from src.train.models import merge_model_config
+from src.train.prob_utils import pool_hidden_states
 from src.utils import wait_for_debugger
 
 
@@ -200,6 +204,11 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             self._metric_logger = cfg.metric_logger
             self._output_dir = os.path.join(base_output_dir, run_name)
 
+        self._run_name = run_name
+        self._model_name = cfg.model_name
+        self._offline = cfg.offline
+        self._test_base_model = cfg.get("test_base_model", False)
+
         # Needed for saving the config
         cfg.output_dir = self._output_dir
 
@@ -214,7 +223,6 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._eval_batches = cfg.get("eval_batches", 0)
         self._run_test = cfg.get("run_test", False)
         self._run_test_after_training = cfg.get("run_test_after_training", False)
-        self.test_on_val_data = cfg.test_on_val_data
 
         generator_args = {
             "do_sample": cfg.generation.get("do_sample", False),
@@ -233,7 +241,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             log_peak_memory_stats=self._log_peak_memory_stats,
             generator_args=generator_args,
             checkpointer=self._checkpointer,
-            is_single_training=self._batch_mode == "single" or self._batch_mode.startswith("template_idx_"),
+            is_single_training=self._batch_mode.startswith("single_"),
+            patience=cfg.patience,
         )
 
         # ==================== Gradients ========================
@@ -250,6 +259,11 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             cfg.get("shard_size", 1),
             cfg.get("clip_grad_norm", None),
         )
+
+        self._do_gradient_manipulation = True
+
+        self._train_step_fn = self._step
+        self._val_step_fn = self._step
 
     @property
     def _model_module(self) -> nn.Module:
@@ -355,12 +369,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             data_location=self._data_location,
             dataset_name=self._dataset_name,
             tokenizer_name=tokenizer.name,
-            run_test=cfg.run_test,
             batch_sizes=batch_sizes,
-            test_on_val_data=self.test_on_val_data,
             world_size=self.world_size,
             rank=self.rank,
-            filter_templates=cfg.filter_templates,
             template_mode=cfg.template_mode,
             batch_mode=cfg.batch_mode,
             limits=limits,
@@ -627,28 +638,29 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 backend=self._compile_backend,
             )
 
-    def _loss_step(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+    def _loss_step(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         # Make attention mask causal by making it lower triangular.
         attention_mask = batch["attention_mask"]
         seq_len = attention_mask.size(1)
         causal_mask = torch.tril(torch.ones((seq_len, seq_len), device=attention_mask.device)).bool()
-        attention_mask = attention_mask[:, None, :] & causal_mask
+        causal_attention_mask = attention_mask[:, None, :] & causal_mask
 
         with self.activations_handling_ctx:
-            outputs = self._model(tokens=batch["tokens"], mask=attention_mask)
+            outputs = self._model(tokens=batch["tokens"], mask=causal_attention_mask)
 
         # Compute loss
         loss: torch.Tensor = self._loss_fn(outputs, batch["labels"])
 
         logits: torch.Tensor = self._model_module.output(outputs)
 
+        pooled_hidden_lm, pooled_hidden_gen = pool_hidden_states(outputs, attention_mask, batch["labels"], self._ignore_index)
+
         del outputs
-        return loss, logits
+        return loss, logits, pooled_hidden_lm, pooled_hidden_gen
 
     def _step(
         self,
         template_grouped_batches: list[dict[str, torch.Tensor]],
-        batch_idx: int,
         is_train: bool = True,
     ) -> None:
         """
@@ -665,32 +677,34 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             utils.batch_to_device(single_template_batch, self._device)
             # Calculate the number of unmasked tokens in the current batch
             current_num_tokens = (single_template_batch["labels"] != self._ignore_index).sum()
-            loss, logits = self._loss_step(single_template_batch)
+            loss, logits, pooled_hidden_lm, pooled_hidden_gen = self._loss_step(single_template_batch)
 
             # Loss is normalized by default so we multiply by the number of tokens
             # We want to achieve a token weighted mean accross templates and batches
             # We divide later by the total number of tokens
             current_loss = loss * current_num_tokens
-            current_loss.backward()
 
             self._metrics.log_single_batch_metrics(
-                self.global_step,
-                batch_idx,
                 single_template_batch,
                 templates,
                 logits,
                 current_loss,
                 current_num_tokens,
+                pooled_hidden_lm,
+                pooled_hidden_gen,
             )
-            self._gradients.get_gradients(self._model_module)
-            # We remove the gradients from the model to avoid accumulation across templates
-            # We will reapply them later
-            self._optimizer.zero_grad(set_to_none=True)
+            if self._do_gradient_manipulation and is_train:
+                current_loss.backward()
+                self._gradients.get_gradients(self._model_module)
+                # We remove the gradients from the model to avoid accumulation across templates
+                # We will reapply them later
+                self._optimizer.zero_grad(set_to_none=True)
 
-        self._gradients.aggregate_gradients(is_train)
-        self._metrics.log_batch_metrics(self.global_step, batch_idx)
+        if self._do_gradient_manipulation and is_train:
+            self._gradients.aggregate_gradients(is_train)
+        self._metrics.log_batch_metrics()
 
-    def validate(self, val_mode: str, test_on_val_data: bool = True, full_dataset: bool = False) -> dict[str, float]:
+    def validate(self, val_mode: str, test_on_val_data: bool = True, full_dataset: bool = False) -> bool:
         """
         Run validation loop and return average validation loss.
 
@@ -714,8 +728,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         ):
             if batch_idx >= eval_batches:
                 break
-            with torch.no_grad():  # TODO:
-                self._step(template_grouped_batches, batch_idx, is_train=False)
+            with torch.no_grad():
+                self._val_step_fn(template_grouped_batches, is_train=False)
 
         self._model.train()
         return self._metrics.finalize_validation(self.global_step)
@@ -729,11 +743,14 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         # zero out the gradients before starting training
         self._optimizer.zero_grad()
+        should_early_stop = False
 
         self._profiler.start()
 
         if self._run_test:
-            self.validate("test", test_on_val_data=self.test_on_val_data, full_dataset=True)
+            self.validate("test", test_on_val_data=False, full_dataset=True)
+            self.validate("test", test_on_val_data=True, full_dataset=True)
+            self._post_test_hub_upload()
             self._profiler.stop()
             return
 
@@ -754,17 +771,22 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         for curr_epoch in range(start_epoch, self.total_epochs):
             pbar = tqdm(total=self._steps_per_epoch, disable=not self._is_rank_zero)
             batches_to_skip = batches_to_skip_in_first_epoch if curr_epoch == start_epoch else 0
+            if should_early_stop:
+                break
 
             for idx, batch in enumerate(islice(self._dataloader, batches_to_skip, None)):
                 # actual_idx is the position within the epoch (needed for logging and max_steps check)
                 actual_idx = idx + batches_to_skip
-                self._step(batch, actual_idx)
+                self._train_step_fn(batch)
 
                 if (idx + 1) % self._gradient_accumulation_steps == 0:
                     # Get total number of tokens across all ranks to normalize gradients
                     num_tokens = self._metrics.get_num_tokens()
 
-                    grad_norm = self._gradients.set_gradients(self._model_module, num_tokens)
+                    if self._do_gradient_manipulation:
+                        grad_norm = self._gradients.set_gradients(self._model_module, num_tokens)
+                    else:
+                        grad_norm = self._gradients.scale_and_clip_grads(self._model_module, num_tokens)
 
                     self._optimizer.step()
                     self._optimizer.zero_grad(set_to_none=True)
@@ -786,7 +808,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                     # will include multiple forward / backward passes if gradient accumulation > 1
                     self._profiler.step()
 
-                    # Run validation after gradient update
+                    # Run validation after n steps
                     if self._run_val_every_n_steps is not None and self.global_step % self._run_val_every_n_steps == 0:
                         pbar.refresh()
                         self._checkpointer.save_checkpoint(
@@ -798,9 +820,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                             self._adapter_config,
                         )
                         self._checkpointer.save_training_state(self._optimizer, self.global_step, self._is_rank_zero)
-                        self.validate("val")
+                        should_early_stop = self.validate("val")
 
-                if ((actual_idx + 1) // self._gradient_accumulation_steps) == self.max_steps_per_epoch:
+                if ((actual_idx + 1) // self._gradient_accumulation_steps) == self.max_steps_per_epoch or should_early_stop:
                     break
 
             self._checkpointer.save_checkpoint(
@@ -815,6 +837,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
 
         self._profiler.stop()
 
+        if should_early_stop:
+            utils.log_rank_zero(self._logger, f"Early stopping at epoch {curr_epoch+1} and global_step {self.global_step}.")
+
         if self._run_test_after_training:
             checkpoint_dict = self._checkpointer.prepare_for_post_training_test()
             if self._use_lora:
@@ -824,10 +849,45 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                     self._device,
                     cpu_offload=False,
                 )
+                # The saved checkpoint has LoRA merged into the base weights. Zero out the
+                # in-memory adapter parameters so the merged weight is not applied twice.
+                for p in get_adapter_params(self._model_module).values():
+                    p.data.zero_()
             else:
                 self._model_module.load_state_dict(checkpoint_dict[training.MODEL_KEY])
             self.validate("test", test_on_val_data=False, full_dataset=True)
             self.validate("test", test_on_val_data=True, full_dataset=True)
+            self._post_test_hub_upload()
+
+    def _post_test_hub_upload(self) -> None:
+        """Upload test results and the model checkpoint to HF Hub."""
+        if not self._is_rank_zero or self._offline:
+            return
+
+        try:
+            for split in ("test", "val"):
+                try:
+                    build_results(
+                        run_name=self._run_name,
+                        model_name=self._model_name,
+                        split=split,
+                        overwrite=True,
+                        artifact_path=Path(self._output_dir),
+                    )
+                    utils.log_rank_zero(self._logger, f"Uploaded {split} results to HF Hub.")
+                except FileNotFoundError:
+                    pass  # this split was not evaluated in this run
+        except Exception as e:
+            utils.log_rank_zero(self._logger, f"Result upload failed (non-fatal): {e}")
+
+        if self._test_base_model:
+            utils.log_rank_zero(self._logger, "Tested base model; skipping checkpoint upload to HF Hub.")
+            return
+        try:
+            upload_checkpoint_to_hf(self._checkpointer.current_checkpoint_dir, self._run_name)
+            utils.log_rank_zero(self._logger, f"Uploaded model checkpoint to HF Hub: {self._run_name}")
+        except Exception as e:
+            utils.log_rank_zero(self._logger, f"Checkpoint upload failed (non-fatal): {e}")
 
     def cleanup(self) -> None:
         if self._is_rank_zero:

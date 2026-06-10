@@ -633,6 +633,9 @@ VAL_REMOVED_TEMPLATES = {
 }
 
 TEST_REMOVED_TEMPLATES = {
+    ("super_glue", "copa"): {"744047dc-1298-45a2-8d68-d67e3f834ded"},
+    ("super_glue", "rte"): {"8fb1c6aa-20e9-438c-bece-c6af1c746449"},
+    ("super_glue", "wic"): {"f934a96d-fe4d-4075-aa47-5595b9a604c7"},
     ("hellaswag", None): {
         "196a016d-bd25-4387-90b9-53197fd43b1e",  # Topic Classification
         "1fd44f45-d0e6-41ad-a01f-737f4c53645b",  # Sentence completion

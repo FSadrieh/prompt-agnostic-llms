@@ -148,7 +148,12 @@ class Checkpointer:
             self._logger.info(f"Loading base checkpoint. From {self._checkpoint_client._cfg.checkpointer.checkpoint_dir}")
             return self._checkpoint_client.load_base_checkpoint()
 
-        checkpoint_dir = self.find_checkpoint_dir()
+        checkpoint_dir = Checkpointer.find_checkpoint_dir(
+            self._output_dir,
+            self._cfg.checkpoint_type,
+            self._cfg.get("checkpoint_selection_metric"),
+            self._cfg.get("checkpoint_selection_comparator", "greater"),
+        )
         # We need to change 3 directories for testing:
         # - self.current_checkpoint_dir: For loading the model in generation
         # - self._checkpoint_client.checkpoint_dir: For loading the model for teacher-forcing validation
@@ -181,47 +186,53 @@ class Checkpointer:
         self._checkpoint_client._checkpointer = None
         self._checkpoint_client._resume_from_checkpoint = False
 
-    def find_checkpoint_dir(self) -> str:
-        """Finds the checkpoint directory to load from based on the provided configuration."""
-        checkpoint_type = self._cfg.checkpoint_type
+    @staticmethod
+    def find_checkpoint_dir(
+        output_dir: str,
+        checkpoint_type: str,
+        checkpoint_selection_metric: str | None = None,
+        checkpoint_selection_comparator: str = "greater",
+    ) -> str:
+        """Return the step checkpoint directory in output_dir matching checkpoint_type."""
         if checkpoint_type not in ["last", "best"] and not checkpoint_type.startswith("step"):
             raise ValueError(
                 f"Invalid checkpoint type: {checkpoint_type}. Must be one of ['last', 'best', 'step_X']"
                 "where X is the global step number."
             )
 
-        # If the checkpoint_type starts with a type we try to load a certain checkpoint
         if checkpoint_type.startswith("step"):
-            if os.path.exists(os.path.join(self._output_dir, checkpoint_type, "config.json")):
-                return os.path.join(self._output_dir, checkpoint_type)
+            if os.path.exists(os.path.join(output_dir, checkpoint_type, "config.json")):
+                return os.path.join(output_dir, checkpoint_type)
             raise ValueError(
                 f"Checkpoint directory for step checkpoint {checkpoint_type} does not exist: "
-                f"{os.path.join(self._output_dir, checkpoint_type)}"
+                f"{os.path.join(output_dir, checkpoint_type)}"
             )
 
-        checkpoint_dirs = glob(os.path.join(self._output_dir, "step_*"))
+        checkpoint_dirs = glob(os.path.join(output_dir, "step_*"))
         if len(checkpoint_dirs) == 1:
             return checkpoint_dirs[0]
-        if self._cfg.checkpoint_type == "last":
+        if not checkpoint_dirs:
+            raise ValueError(f"No step_* checkpoint directories found in {output_dir}.")
+        if checkpoint_type == "last":
             return max(checkpoint_dirs, key=lambda x: int(x.split("step_")[-1]))
 
-        # Otherwise we try to load the best checkpoint
+        # best: rank by checkpoint_selection_metric in metrics.json
+        if checkpoint_selection_metric is None:
+            raise ValueError("checkpoint_selection_metric must be set when checkpoint_type == 'best'.")
         checkpoint_performance = []
         for checkpoint_dir in checkpoint_dirs:
             if os.path.exists(os.path.join(checkpoint_dir, "metrics.json")):
                 with open(os.path.join(checkpoint_dir, "metrics.json"), "r") as f:
                     metrics = json.load(f)
-                checkpoint_performance.append((checkpoint_dir, metrics.get(self._cfg.checkpoint_selection_metric, 0)))
+                checkpoint_performance.append((checkpoint_dir, metrics.get(checkpoint_selection_metric, 0)))
         if checkpoint_performance:
-            # We load the checkpoint with the best performance on the validation set
-            if self._cfg.checkpoint_selection_comparator == "greater":
-                selected_checkpoint = max(checkpoint_performance, key=lambda x: x[1])[0]
-            elif self._cfg.checkpoint_selection_comparator == "less":
-                selected_checkpoint = min(checkpoint_performance, key=lambda x: x[1])[0]
+            if checkpoint_selection_comparator == "greater":
+                return max(checkpoint_performance, key=lambda x: x[1])[0]
+            elif checkpoint_selection_comparator == "less":
+                return min(checkpoint_performance, key=lambda x: x[1])[0]
             else:
-                raise ValueError(f"Invalid checkpoint selection comparator: {self._cfg.checkpoint_selection_comparator}.")
-            return selected_checkpoint
-        raise ValueError(f"No checkpoint directories with metrics found in {self._output_dir}. Cannot load best checkpoint.")
+                raise ValueError(f"Invalid checkpoint selection comparator: {checkpoint_selection_comparator}.")
+        raise ValueError(f"No checkpoint directories with metrics found in {output_dir}. Cannot load best checkpoint.")
 
     def save_checkpoint(
         self,
@@ -263,7 +274,12 @@ class Checkpointer:
         Updates current_checkpoint_dir so that save_checkpoint_metrics writes to the right place.
         Returns the checkpoint dict (same format as load_checkpoint).
         """
-        checkpoint_dir = self.find_checkpoint_dir()
+        checkpoint_dir = Checkpointer.find_checkpoint_dir(
+            self._output_dir,
+            self._cfg.checkpoint_type,
+            self._cfg.get("checkpoint_selection_metric"),
+            self._cfg.get("checkpoint_selection_comparator", "greater"),
+        )
         self._logger.info(f"Post-training test: loading checkpoint from {checkpoint_dir}")
         self.current_checkpoint_dir = checkpoint_dir
         orig_dir = self._checkpoint_client._cfg.checkpointer.checkpoint_dir
@@ -303,10 +319,20 @@ class Checkpointer:
             metric_filename = "metrics.json"
             prediction_data_filename = "prediction_data.json"
             save(metric_filename, prediction_data_filename)
-            metric_key = self._cfg.get("checkpoint_selection_metric")
-            metric_value = log_dict.get(metric_key) if metric_key else None
-            if metric_value is not None:
-                if self._best_metric_value is None or self._is_better(float(metric_value), self._best_metric_value):
-                    self._best_metric_value = float(metric_value)
-                    self._best_checkpoint_dir = self.current_checkpoint_dir
-                self._cleanup_old_checkpoints(self.current_checkpoint_dir)
+
+    def delete_old_checkpoints_and_check_early_stop(self, log_dict: dict[str, Any]) -> bool:
+        if self.current_checkpoint_dir == self._base_checkpoint:
+            return (
+                True  # We don't want to delete checkpoints or check for early stopping if we are still in the base checkpoint
+            )
+        metric_key = self._cfg.get("checkpoint_selection_metric")
+        metric_value = log_dict.get(metric_key) if metric_key else None
+        better_than_best = True
+        if metric_value is not None:
+            better_than_best = self._best_metric_value is None or self._is_better(float(metric_value), self._best_metric_value)
+            if better_than_best:
+                self._best_metric_value = float(metric_value)
+                self._best_checkpoint_dir = self.current_checkpoint_dir
+            self._cleanup_old_checkpoints(self.current_checkpoint_dir)
+
+        return better_than_best

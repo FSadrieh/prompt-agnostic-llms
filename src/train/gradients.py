@@ -145,12 +145,12 @@ class Gradients:
                     parameter.grad = global_grads[grad_pointer : grad_pointer + parameter_length].view_as(parameter)
                     grad_pointer += parameter_length
 
-        grad_norm = self._scale_and_clip_grads(model, num_tokens)
+        grad_norm = self.scale_and_clip_grads(model, num_tokens)
         # Reset grads storage
         self._local_grads = torch.tensor([])
         return grad_norm
 
-    def _scale_and_clip_grads(self, model: nn.Module, num_tokens: int) -> float | None:
+    def scale_and_clip_grads(self, model: nn.Module, num_tokens: int) -> float | None:
         # Manually scale the gradients from unnormalized loss by total # of tokens
         # The inverse operation of the loss normalization done in each batch
         self._grad_scaler(

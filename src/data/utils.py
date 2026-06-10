@@ -32,7 +32,7 @@ def get_individual_dataset_paths(
             tokenizer_name,
             data_args["batch_mode"],
             str(data_args["batch_size"]),
-            "filtered" if data_args["filter_templates"] else "unfiltered",
+            "filtered",
             data_args["template_mode"],
         ),
         "properties": os.path.join(dataset_folder, "dataset_properties.json"),
@@ -56,7 +56,7 @@ def get_processed_dataset_path(
         data_args["batch_mode"],
         str(data_args["limit"]) if data_args["limit"] else "full",
         str(data_args["batch_size"]),
-        "filtered" if data_args["filter_templates"] else "unfiltered",
+        "filtered",
         data_args["template_mode"],
     )
 
@@ -69,7 +69,7 @@ def try_to_load_dataset(data_path: str, split: str, processing_step: str) -> Dat
         dataset = Dataset.load_from_disk(data_path)
         logger.info(f"{processing_step} data for {split} exists at {data_path}.")
         return dataset
-    except OSError:
+    except (OSError, IndexError):
         logger.info(f"{processing_step} data for {split} does not exist at {data_path}.")
         return None
 
@@ -240,16 +240,37 @@ def apply_template_mode(
     )
 
 
-def make_labels(example_tokens: list[int], example_prompt: list[int]) -> tuple[torch.Tensor, torch.Tensor]:
+def make_labels(example_tokens: list[int], example_prompt: list[int], eos_token: int) -> tuple[torch.Tensor, torch.Tensor]:
     """Makes the label and generation label.
     Both labels only cover the assistant response and the eot token. For the training label we need to set the rest to -100.
     """
-    generation_label = example_tokens[len(example_prompt) : -1]
+    # We do not want the model to predict the eos_token, which Llama puts there, but not Qwen
+    # So if we have a eos_token at the end we mask it from the label
+    if example_tokens[-1] == eos_token:
+        additional_left_shift = 1
+        generation_label = example_tokens[len(example_prompt) : -1]
+    else:
+        additional_left_shift = 0
+        generation_label = example_tokens[len(example_prompt) :]
     # We also need to shift the labels one to the left, because the model needs to predict the next token.
-    # Therefore we add a -100 at the end of the label. The 2 is for the eos token and for the left shift
-    label = torch.tensor([-100] * (len(example_prompt) - 1) + generation_label + [-100] * 2)
+    # Therefore we add a -100 at the end of the label one for the shift and a potential second for the eos_token
+    label = torch.tensor([-100] * (len(example_prompt) - 1) + generation_label + [-100] * (1 + additional_left_shift))
 
     return label, torch.tensor(generation_label)
+
+
+def pad_answer_choices(answer_choices_list: list[list[list[int]]], pad_token_id: int) -> torch.Tensor:
+    """Pads a ragged list of answer choice token sequences to a 3D tensor [batch_size, num_choices, max_seq_len].
+
+    Each sequence is left-padded (padding prepended) so real tokens are flush-right, consistent with prompt padding.
+    """
+    num_choices = max(len(choices) for choices in answer_choices_list)
+    max_seq_len = max(len(tok) for choices in answer_choices_list for tok in choices)
+    result = torch.full((len(answer_choices_list), num_choices, max_seq_len), pad_token_id, dtype=torch.long)
+    for i, choices in enumerate(answer_choices_list):
+        for j, tok in enumerate(choices):
+            result[i, j, max_seq_len - len(tok) :] = torch.tensor(tok)
+    return result
 
 
 def padding_helper(to_pad: list[torch.Tensor], pad_token_id: int, pad_right=True) -> torch.Tensor:

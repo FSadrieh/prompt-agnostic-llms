@@ -1,3 +1,4 @@
+import os
 import time
 from collections import defaultdict
 
@@ -12,9 +13,12 @@ from src.data.utils import (
     log_done,
     log_error,
     make_labels,
+    pad_answer_choices,
     padding_helper,
     write_properties,
 )
+
+MIN_MAJORITY_TEMPLATES = 3
 
 
 class Batcher:
@@ -26,6 +30,7 @@ class Batcher:
         self.finetune_pad_token_id = tokenizer.finetune_pad_id
         self.label_pad_token_id = -100
         self._generation_pad_token_id = tokenizer.pad_id
+        self._eos_token_id = tokenizer.eos_id
 
     def batch_data(
         self,
@@ -43,32 +48,41 @@ class Batcher:
         if batch_preprocessing_workers <= 1:
             batch_preprocessing_workers = None
 
+        if data_args.get("template_mode") == "majority" and num_majority_templates < MIN_MAJORITY_TEMPLATES:
+            err = ValueError(
+                f"num_majority_templates must be at least {MIN_MAJORITY_TEMPLATES} for majority template_mode"
+                f", but got {num_majority_templates}."
+            )
+            os.makedirs(individual_dataset_paths["batched"], exist_ok=True)
+            log_error(individual_dataset_paths["batched"], err)
+            return Dataset.from_dict({"batches": []})
+
         if data_args["batch_mode"] == "coin":
             batched_dataset = prepare_coin_data(
-                prepared_dataset,
-                individual_dataset_paths["batched"],
-                data_args["batch_size"],
-                num_majority_templates,
-                batch_preprocessing_workers,
-                self.seed,
-                self.finetune_pad_token_id,
-                self.label_pad_token_id,
+                tokenized_dataset=prepared_dataset,
+                coin_dataset_path=individual_dataset_paths["batched"],
+                batch_size=data_args["batch_size"],
+                preprocessing_workers=batch_preprocessing_workers,
+                seed=self.seed,
+                finetune_pad_token_id=self.finetune_pad_token_id,
+                label_pad_token_id=self.label_pad_token_id,
+                eos_token_id=self._eos_token_id,
             )
-            if batched_dataset is None:
-                return Dataset.from_dict({"batches": []})
-        elif data_args["batch_mode"] == "single_all_random":
-            batched_dataset = self.batch_single_data(
+        elif data_args["batch_mode"] == "all_shuffled":
+            batched_dataset = self.batch_all_shuffled(
                 prepared_dataset, data_args["batch_size"], split == "train", batch_preprocessing_workers
             )
         else:
             batched_dataset = prepared_dataset.map(
                 make_batch_function(
-                    data_args["batch_size"],
-                    self.finetune_pad_token_id,
-                    self.label_pad_token_id,
-                    self._generation_pad_token_id,
-                    split == "train",
-                    data_args["batch_mode"],
+                    min_batch_size=data_args["batch_size"],
+                    finetune_pad_token_id=self.finetune_pad_token_id,
+                    label_pad_token_id=self.label_pad_token_id,
+                    generation_pad_token_id=self._generation_pad_token_id,
+                    is_training=split == "train",
+                    batch_mode=data_args["batch_mode"],
+                    is_test=split == "test",
+                    eos_token_id=self._eos_token_id,
                 ),
                 batched=True,
                 batch_size=data_args["batch_size"],  # Keep it this way to only need to flush once
@@ -104,7 +118,7 @@ class Batcher:
         )
         return batched_dataset
 
-    def batch_single_data(
+    def batch_all_shuffled(
         self,
         tokenized_dataset: Dataset,
         batch_size: int,
@@ -118,23 +132,22 @@ class Batcher:
             load_from_cache_file=False,
             batched=True,
             batch_size=1,
+            remove_columns=tokenized_dataset.column_names,
         )
-        # # To keep the same amount of tokens in each batch we need to multiply the batch size by the number of templates
-        # num_templates = len(separated_dataset) / len(tokenized_dataset)
-        # batch_size = int(batch_size * num_templates)
 
         separated_dataset = separated_dataset.shuffle(seed=self.seed)
         dataset = separated_dataset.map(
-            make_single_batch_function(
+            make_all_shuffled_batch_function(
                 batch_size,
                 self.finetune_pad_token_id,
                 self.label_pad_token_id,
                 self._generation_pad_token_id,
                 is_training,
+                self._eos_token_id,
             ),
             batched=True,
             batch_size=batch_size,  # Keep it this way to only need to flush once
-            remove_columns=tokenized_dataset.column_names,
+            remove_columns=separated_dataset.column_names,
             num_proc=batch_preprocessing_workers,
             desc="Batching dataset",
             load_from_cache_file=False,
@@ -153,17 +166,18 @@ def unpack_templates(examples: dict) -> dict:
     return {"tokens": tokens_out, "prompt": prompt_out, "templates": templates_out}
 
 
-def make_single_batch_function(
+def make_all_shuffled_batch_function(
     min_batch_size: int,
     finetune_pad_token_id: int,
     label_pad_token_id: int,
     generation_pad_token_id: int,
     is_training: bool,
+    eos_token_id: int,
 ):
-    """Batch function for the single template data mode."""
+    """Batch function for the all_shuffled data mode."""
 
     def batch_function(examples):
-        single_template_batch = {
+        batch = {
             "tokens": [],
             "labels": [],
             "templates": [],
@@ -172,20 +186,16 @@ def make_single_batch_function(
         for example_tokens, example_prompt, example_template in zip(
             examples["tokens"], examples["prompt"], examples["templates"]
         ):
-            single_template_batch["tokens"].append(torch.tensor(example_tokens))
-            label, __ = make_labels(example_tokens, example_prompt)
-            single_template_batch["labels"].append(label)
-            single_template_batch["templates"].append(example_template)
+            batch["tokens"].append(torch.tensor(example_tokens))
+            label, __ = make_labels(example_tokens, example_prompt, eos_token_id)
+            batch["labels"].append(label)
+            batch["templates"].append(example_template)
 
-        if len(single_template_batch["tokens"]) < min_batch_size:
+        if len(batch["tokens"]) < min_batch_size:
             return {"batches": []}
 
         return {
-            "batches": [
-                _flush_batch(
-                    single_template_batch, finetune_pad_token_id, label_pad_token_id, generation_pad_token_id, is_training
-                )
-            ]
+            "batches": [_flush_batch(batch, finetune_pad_token_id, label_pad_token_id, generation_pad_token_id, is_training)]
         }
 
     return batch_function
@@ -198,6 +208,8 @@ def make_batch_function(
     generation_pad_token_id: int,
     is_training: bool,
     batch_mode: str,
+    eos_token_id: int,
+    is_test: bool = False,
 ):
     """
     Return the preprocessing function for the dataset.
@@ -235,30 +247,37 @@ def make_batch_function(
 
         # We go through all examples. Each examples is a list of the same input with different templates
         # We now want to put all examples of the same template in the same batch
-        for sample_tokens, sample_prompt, sample_templates in zip(
+        for sample_tokens, sample_prompt, sample_templates, sample_answer_choices, sample_correct_idxs in zip(
             examples["tokens"],
             examples["prompt"],
             examples["templates"],
+            examples["answer_choices_tokens"],
+            examples["correct_choice_idx"],
         ):
             # We put each template in its own batch
-            for example_tokens, example_prompt, example_template in zip(sample_tokens, sample_prompt, sample_templates):
+            for example_tokens, example_prompt, example_template, example_answer_choices, example_correct_idx in zip(
+                sample_tokens, sample_prompt, sample_templates, sample_answer_choices, sample_correct_idxs
+            ):
                 try:
                     # We encode the dataset name and example_id in the template name.
                     # We need to extract the template name before we can group by it
                     template = get_template_name_from_template_id(example_template)
                     single_template_batches[template]["tokens"].append(torch.tensor(example_tokens))
-                    label, generation_label = make_labels(example_tokens, example_prompt)
+                    label, generation_label = make_labels(example_tokens, example_prompt, eos_token_id)
                     single_template_batches[template]["labels"].append(label)
                     single_template_batches[template]["templates"].append(example_template)
                     if not is_training:
                         single_template_batches[template]["prompt"].append(torch.tensor(example_prompt))
                         single_template_batches[template]["generation_label"].append(generation_label)
+                        if is_test:
+                            single_template_batches[template]["answer_choices_tokens"].append(example_answer_choices)
+                            single_template_batches[template]["correct_choice_idx"].append(example_correct_idx)
                 except KeyError:
                     # We make sure each batch has only one dataset. As we only want full batches we skip the whole batch
                     return {"batches": []}
 
         # Flush the batch
-        if batch_mode == "single_all_templates_per_batch" or batch_mode == "ppcl":
+        if batch_mode in ["all_in_one_batch", "ppcl"]:
             templates = list(single_template_batches.keys())
             num_templates = len(templates)
             for template_batch in single_template_batches.values():
@@ -267,7 +286,7 @@ def make_batch_function(
             num_samples = len(single_template_batches[templates[0]]["tokens"])
             samples_per_group = (num_samples + num_templates - 1) // num_templates  # ceil, no samples dropped
             batches = []
-            if batch_mode == "single_all_templates_per_batch":
+            if batch_mode == "all_in_one_batch":
                 # We want to create batches with all templates, but as one batch
                 for i in range(num_templates):
                     start = i * samples_per_group
@@ -280,7 +299,12 @@ def make_batch_function(
                             group_batch[k].extend(template_batch[k][start:end])
                     batches.append(
                         _flush_batch(
-                            dict(group_batch), finetune_pad_token_id, label_pad_token_id, generation_pad_token_id, is_training
+                            dict(group_batch),
+                            finetune_pad_token_id,
+                            label_pad_token_id,
+                            generation_pad_token_id,
+                            is_training,
+                            is_test,
                         )
                     )
                 return {"batches": batches}
@@ -298,7 +322,12 @@ def make_batch_function(
                     }
                     group.append(
                         _flush_batch(
-                            per_template, finetune_pad_token_id, label_pad_token_id, generation_pad_token_id, is_training
+                            per_template,
+                            finetune_pad_token_id,
+                            label_pad_token_id,
+                            generation_pad_token_id,
+                            is_training,
+                            is_test,
                         )
                     )
                 batches.append(group)
@@ -310,13 +339,15 @@ def make_batch_function(
                 return {"batches": []}
             template_batches.append(
                 _flush_batch(
-                    dict(single_template_batch), finetune_pad_token_id, label_pad_token_id, generation_pad_token_id, is_training
+                    dict(single_template_batch),
+                    finetune_pad_token_id,
+                    label_pad_token_id,
+                    generation_pad_token_id,
+                    is_training,
+                    is_test,
                 )
             )
-        if batch_mode == "single_one":
-            # We return one batch with only one template
-            return {"batches": [template_batches[0]]}
-        if batch_mode == "single_one_template_per_batch":
+        if batch_mode == "one_at_a_time":
             # We return all batches with only one template each
             return {"batches": template_batches}
         # We return one super batch with all templates for batched
@@ -331,6 +362,7 @@ def _flush_batch(
     label_pad_token_id: int,
     generation_pad_token_id: int,
     is_training: bool,
+    is_test: bool = False,
 ) -> dict:
     """
     Takes all lists and makes one batch out of them. Converts the lists to tensors and pads them.
@@ -369,5 +401,11 @@ def _flush_batch(
             pad_token_id=generation_pad_token_id,
             pad_right=True,
         ).long()
+        if is_test:
+            batch["answer_choices_tokens"] = pad_answer_choices(
+                batch["answer_choices_tokens"],
+                pad_token_id=generation_pad_token_id,
+            )
+            batch["correct_choice_idx"] = torch.tensor(batch["correct_choice_idx"], dtype=torch.long)
 
     return batch

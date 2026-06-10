@@ -1,5 +1,5 @@
 import time
-from collections import deque
+from collections import defaultdict, deque
 
 import torch
 from torchmetrics import Accuracy
@@ -9,6 +9,12 @@ from torchtune import training
 from src.data.tokenizer import BaseTokenizer
 from src.train.checkpointer import Checkpointer
 from src.train.generate import Generator
+from src.train.prob_utils import (
+    pairwise_cosine_margin_per_example,
+    pairwise_cosine_sim_per_example,
+    per_example_avg_probs,
+    pool_logits_gen,
+)
 
 
 class Metrics:
@@ -27,6 +33,7 @@ class Metrics:
         generator_args: dict,
         checkpointer: Checkpointer,
         is_single_training: bool,
+        patience: int,
     ):
         self._device = device
         self._dtype = dtype
@@ -38,6 +45,8 @@ class Metrics:
         self._num_classes = None
         self._log_peak_memory_stats = log_peak_memory_stats
         self._checkpointer = checkpointer
+        self._patience = patience
+        self._running_patience = patience
 
         # Metrics
         self._acc = None
@@ -55,26 +64,12 @@ class Metrics:
         self._ppl = Perplexity(ignore_index=-100, dist_sync_on_step=False, sync_on_compute=False).to(self._device)
         self._initialize_single_batch_metrics()
         self._gradient_metrics = {}
-        self._running_metrics = {}
+        self._running_metrics = defaultdict(lambda: torch.tensor(0.0, device=self._device))
         self._running_metrics_per_template = {}
         self._loss_window = deque(maxlen=50)
 
         # Generator args
         self._generator = Generator(**generator_args)
-        # self._sample_table = wandb.Table(
-        #     columns=[
-        #         "timestep",
-        #         "template",
-        #         "prompt",
-        #         "pred",
-        #         "pred_with_st",
-        #         "label",
-        #         "em",
-        #     ],
-        #     log_mode="INCREMENTAL",
-        # )
-        # self._sample_table_data = {}
-        # self._samples_in_sample_table = 2
 
         self._should_calculate_val_metrics = False
         self._is_single_training = is_single_training
@@ -91,13 +86,13 @@ class Metrics:
 
     def log_single_batch_metrics(
         self,
-        global_step: int,
-        batch_idx: int,
         single_template_batch: dict[str, torch.Tensor],
         templates: list[str],
         logits: torch.Tensor,
         current_loss: torch.Tensor,
         current_num_tokens: int,
+        pooled_hidden_lm: torch.Tensor,
+        pooled_hidden_gen: torch.Tensor,
     ) -> None:
         dataset_name, template_name, _ = templates[0].split(";")
         dataset_template = f"{dataset_name};{template_name}"
@@ -107,25 +102,29 @@ class Metrics:
 
         if self._should_calculate_val_metrics:
             self._log_validation_single_batch(
-                global_step, batch_idx, single_template_batch, templates, dataset_template, logits
+                single_template_batch, templates, dataset_template, logits, pooled_hidden_lm, pooled_hidden_gen
             )
 
-    def log_batch_metrics(self, global_step: int, batch_idx: int) -> None:
+    def log_batch_metrics(self) -> None:
         current_metrics = calculate_single_template_batches_losses(
             self._single_batch_metrics["loss"], self._single_batch_metrics["num_tokens"]
         )
         current_metrics.update(self._gradient_metrics)
         self._gradient_metrics = {}
         for key, value in current_metrics.items():
-            self._running_metrics[key] = self._running_metrics.get(key, torch.tensor(0.0, device=self._device)) + value
+            self._running_metrics[key] += value.detach().clone()
         if self._should_calculate_val_metrics:
-            self._log_validation_batch(global_step, batch_idx)
+            self._log_validation_batch()
         self._initialize_single_batch_metrics()
+
+    def log_baseline_step_metrics(self, log_losses: dict[str, torch.Tensor]) -> None:
+        for key, value in log_losses.items():
+            self._running_metrics[key] += value.detach().clone()
 
     # TRAINING METRICS
 
     def setup_training_metrics(self):
-        self._running_metrics = {}
+        self._running_metrics = defaultdict(lambda: torch.tensor(0.0, device=self._device))
         self._initialize_single_batch_metrics()
         self._t0 = time.perf_counter()
         self._loss_window.clear()
@@ -156,7 +155,7 @@ class Metrics:
                 step=global_step,
             )
 
-        self._running_metrics = {}
+        self._running_metrics = defaultdict(lambda: torch.tensor(0.0, device=self._device))
         self._t0 = time.perf_counter()
 
     # VALIDATION METRICS
@@ -165,25 +164,31 @@ class Metrics:
         for m in (self._acc, self._bleu, self._squad, self._rouge, self._ppl):
             m.reset()
         self._generator.setup_model(self._checkpointer.current_checkpoint_dir)
-        self._running_metrics = {}
+        self._running_metrics = defaultdict(lambda: torch.tensor(0.0, device=self._device))
         self._initialize_single_batch_metrics()
         self._running_metrics_per_template = {}
+        self._running_js_div_gen: dict[str, dict[str, float]] = {}
+        self._running_js_div_lm: dict[str, dict[str, float]] = {}
+        self._running_hidden_sim_gen: dict[str, dict[str, float]] = {}
+        self._running_hidden_sim_lm: dict[str, dict[str, float]] = {}
+        self._running_hidden_sim_margin_gen: dict[str, dict[str, float]] = {}
+        self._running_hidden_sim_margin_lm: dict[str, dict[str, float]] = {}
         self._should_calculate_val_metrics = True
         self._val_mode = val_mode
         self._test_on_val_data = test_on_val_data
         self._acc_per_template = {}
         self._rougeL_per_template = {}
-        # self._sample_table_data = {}
+        self._rank_acc_per_template = {}
         self._prediction_data = {}
 
     def _log_validation_single_batch(
         self,
-        global_step: int,
-        batch_idx: int,
         single_template_batch: dict[str, torch.Tensor],
         templates: list[str],
         dataset_template: str,
         logits: torch.Tensor,
+        pooled_hidden_lm: torch.Tensor,
+        pooled_hidden_gen: torch.Tensor,
     ):
         labels = single_template_batch["labels"]
         self._ppl.update(
@@ -204,26 +209,47 @@ class Metrics:
             target=labels.view(-1)[mask],
         )
 
-        self._log_generation_metrics(global_step, batch_idx, single_template_batch, templates, dataset_template)
+        answer_mask = labels != -100
+        lm_probs = per_example_avg_probs(
+            logits.detach().float().view(-1, logits.size(-1))[answer_mask.view(-1)],
+            answer_mask.sum(dim=1),
+            labels.size(0),
+        ).cpu()
+        gen_probs = pool_logits_gen(logits, labels, -100).cpu()
+        self._single_batch_metrics["per_example_probs_lm"][dataset_template] = lm_probs
+        self._single_batch_metrics["per_example_probs_gen"][dataset_template] = gen_probs
+        self._single_batch_metrics["per_example_hidden_lm"][dataset_template] = pooled_hidden_lm.float().cpu()
+        self._single_batch_metrics["per_example_hidden_gen"][dataset_template] = pooled_hidden_gen.float().cpu()
+        self._single_batch_metrics["example_ids"][dataset_template] = [t.split(";")[2] for t in templates]
+
+        self._log_generation_metrics(single_template_batch, templates, dataset_template)
+        if self._val_mode == "test" and not self._test_on_val_data:
+            self._log_rank_classification_metrics(single_template_batch, templates, dataset_template)
 
     def _log_generation_metrics(
         self,
-        global_step: int,
-        batch_idx: int,
         single_template_batch: dict[str, torch.Tensor],
         templates: list[str],
         dataset_template: str,
     ):
         prompts = single_template_batch["prompt"]
         labels = single_template_batch["generation_label"]
-        pred_text, label_text, predictions = self._generator.generate(prompts, labels, labels.shape[1])
+        pred_text, label_text = self._generator.generate(prompts, labels, labels.shape[1])
         prompt_texts = [self._tokenizer.decode(prompt.tolist()) for prompt in prompts]
+        _per_example_rouge = ROUGEScore(rouge_keys=("rougeL",)).to(self._device)
         for i, template in enumerate(templates):
+            # Note the only thing different will be the example_id
             dataset_name, template_name, example_id = template.split(";")
+            em = int(pred_text[i].lower() == label_text[i].lower())
+            _per_example_rouge.reset()
+            _per_example_rouge.update(preds=[pred_text[i]], target=[label_text[i]])
+            rouge_l = _per_example_rouge.compute()["rougeL_fmeasure"].item()
             self._prediction_data.setdefault(dataset_name, {}).setdefault(template_name, {})[example_id] = {
                 "response": pred_text[i],
                 "label": label_text[i],
                 "prompt": prompt_texts[i],
+                "em": em,
+                "rougeL": rouge_l,
             }
         # Get it into the squad format
         squad_label = [{"id": str(i), "answers": {"text": [text], "answer_start": [0]}} for i, text in enumerate(label_text)]
@@ -242,27 +268,34 @@ class Metrics:
             )
         self._rougeL_per_template[dataset_template].update(preds=pred_text, target=label_text)
 
-        # if batch_idx == 0 and self._is_rank_zero:
-        #     pred_texts = pred_text[: self._samples_in_sample_table]
-        #     label_texts = label_text[: self._samples_in_sample_table]
-        #     prompt_texts = [self._tokenizer.decode(prompt.tolist()) for prompt in prompts[: self._samples_in_sample_table]]
-        #     em_scores = [int(pred.lower() == label.lower()) for pred, label in zip(pred_texts, label_texts)]
-        #     pred_text_with_st = [
-        #         self._tokenizer.decode_with_special_tokens(pred.tolist())
-        #         for pred in predictions[: self._samples_in_sample_table]
-        #     ]
+    def _log_rank_classification_metrics(
+        self,
+        single_template_batch: dict[str, torch.Tensor],
+        templates: list[str],
+        dataset_template: str,
+    ):
+        answer_choices_tokens = single_template_batch["answer_choices_tokens"]  # [B, N, L]
+        prompt = single_template_batch["prompt"]  # [B, prompt_len]
+        correct_idx = single_template_batch["correct_choice_idx"]  # [B]
 
-        #     self._sample_table_data[dataset_template] = [
-        #         (global_step, dataset_template, prompt, pred, pred_with_st, label, em)
-        #         for prompt, pred, pred_with_st, label, em in zip(
-        #             prompt_texts, pred_texts, pred_text_with_st, label_texts, em_scores
-        #         )
-        #     ]
+        scores = self._generator.score_choices(answer_choices_tokens, prompt)  # [B, N]
+        predicted_idx = scores.argmax(dim=-1)  # [B]
+
+        accuracy = (predicted_idx == correct_idx).float()
+        self._single_batch_metrics["rank_acc"][dataset_template] = accuracy.mean().item()
+
+        for i, template in enumerate(templates):
+            dataset_name, template_name, example_id = template.split(";")
+            entry = self._prediction_data.get(dataset_name, {}).get(template_name, {}).get(example_id)
+            if entry is not None:
+                entry["rank_correct"] = accuracy[i].item()
+                pred_choice_tokens = answer_choices_tokens[i, predicted_idx[i].item()].tolist()
+                entry["rank_predicted_text"] = self._tokenizer.decode(
+                    [t for t in pred_choice_tokens if t != self._tokenizer.pad_id]
+                )[len(entry["prompt"]) :]
 
     def _log_validation_batch(
         self,
-        global_step: int,
-        batch_idx: int,
     ):
         # Log per template metrics
         def _init_metric(label: str):
@@ -278,19 +311,30 @@ class Metrics:
             # Loss is already normalized
             _add_to_metric("loss", self._single_batch_metrics["loss"][template])
             _add_to_metric("num_tokens", num_tokens)
+            if self._val_mode == "test":
+                _init_metric("rank_acc")
+                _add_to_metric("rank_acc", self._single_batch_metrics["rank_acc"].get(template, 0.0) * num_tokens)
+        self._accumulate_js_divergence(
+            self._single_batch_metrics["per_example_probs_gen"],
+            self._running_js_div_gen,
+        )
+        self._accumulate_js_divergence(
+            self._single_batch_metrics["per_example_probs_lm"],
+            self._running_js_div_lm,
+        )
+        self._accumulate_hidden_sim(
+            self._single_batch_metrics["per_example_hidden_gen"],
+            self._running_hidden_sim_gen,
+            self._running_hidden_sim_margin_gen,
+        )
+        self._accumulate_hidden_sim(
+            self._single_batch_metrics["per_example_hidden_lm"],
+            self._running_hidden_sim_lm,
+            self._running_hidden_sim_margin_lm,
+        )
 
-        # Fill and log the sample table
-        # if self._is_rank_zero and wandb.run is not None and batch_idx == 0:
-        #     for i in range(self._samples_in_sample_table):
-        #         for rows in self._sample_table_data.values():
-        #             self._sample_table.add_data(*rows[i])
-
-        #     self._metric_logger.log_dict(
-        #         {"tables/sample_table": self._sample_table},
-        #         step=global_step,
-        #     )
-
-    def finalize_validation(self, global_step: int) -> dict[str, torch.Tensor]:
+    def finalize_validation(self, global_step: int) -> bool:
+        """Returns if we should early stop training."""
         # Aggregate validation metrics across all ranks
         torch.distributed.all_reduce(self._running_metrics["num_tokens"])
         metrics = calculate_total_metrics(self._running_metrics)
@@ -341,9 +385,37 @@ class Metrics:
         log_dict.update(self._log_per_dataset_metrics(em_per_dataset, "em"))
         log_dict.update(self._log_per_dataset_metrics(rougeL_per_dataset, "rougeL"))
 
-        # Synchronize the prediction data accross ranks
+        rank_acc_per_dataset = {}
+        per_template_rank_acc_prefix = f"per_template/{self._val_mode}_rank_acc_"
+        per_template_rank_accs = []
+        for metric_name, rank_acc in normalized_metrics_per_template.items():
+            if not metric_name.startswith(per_template_rank_acc_prefix):
+                continue
+            per_template_rank_accs.append(rank_acc)
+            dataset_name, template_name = metric_name[len(per_template_rank_acc_prefix) :].split(";")
+            rank_acc_per_dataset.setdefault(dataset_name, {})[template_name] = rank_acc
+        if per_template_rank_accs:
+            log_dict[f"{self._val_mode}/rank_accuracy"] = sum(per_template_rank_accs) / len(per_template_rank_accs)
+        if rank_acc_per_dataset:
+            log_dict.update(self._log_per_dataset_metrics(rank_acc_per_dataset, "rank_acc"))
+
+        # Synchronize the prediction data and per-example JS divergence across ranks
         all_predictions = [None for _ in range(self._world_size)]
         torch.distributed.all_gather_object(all_predictions, self._prediction_data)
+        all_js_div_gen = [None for _ in range(self._world_size)]
+        torch.distributed.all_gather_object(all_js_div_gen, self._running_js_div_gen)
+        all_js_div_lm = [None for _ in range(self._world_size)]
+        torch.distributed.all_gather_object(all_js_div_lm, self._running_js_div_lm)
+        all_hidden_sim_gen = [None for _ in range(self._world_size)]
+        torch.distributed.all_gather_object(all_hidden_sim_gen, self._running_hidden_sim_gen)
+        all_hidden_sim_lm = [None for _ in range(self._world_size)]
+        torch.distributed.all_gather_object(all_hidden_sim_lm, self._running_hidden_sim_lm)
+        all_hidden_sim_margin_gen = [None for _ in range(self._world_size)]
+        torch.distributed.all_gather_object(all_hidden_sim_margin_gen, self._running_hidden_sim_margin_gen)
+        all_hidden_sim_margin_lm = [None for _ in range(self._world_size)]
+        torch.distributed.all_gather_object(all_hidden_sim_margin_lm, self._running_hidden_sim_margin_lm)
+
+        should_stop = torch.tensor(False, device=self._device, dtype=torch.bool)
         if self._is_rank_zero:
             merged_prediction_data = {}
             for prediction_data in all_predictions:
@@ -352,18 +424,60 @@ class Metrics:
                         for example_id, data in examples.items():
                             merged_prediction_data.setdefault(dataset_name, {}).setdefault(template_name, {})[example_id] = data
 
+            merged_js_div_gen = _merge_per_example_dict(all_js_div_gen)
+            merged_js_div_lm = _merge_per_example_dict(all_js_div_lm)
+            self._log_per_example_metric(log_dict, merged_js_div_gen, "js_div_gen")
+            self._log_per_example_metric(log_dict, merged_js_div_lm, "js_div_lm")
+            if merged_js_div_gen or merged_js_div_lm:
+                merged_prediction_data["__js_div__"] = {"gen": merged_js_div_gen, "lm": merged_js_div_lm}
+
+            merged_hidden_sim_gen = _merge_per_example_dict(all_hidden_sim_gen)
+            merged_hidden_sim_lm = _merge_per_example_dict(all_hidden_sim_lm)
+            merged_hidden_sim_margin_gen = _merge_per_example_dict(all_hidden_sim_margin_gen)
+            merged_hidden_sim_margin_lm = _merge_per_example_dict(all_hidden_sim_margin_lm)
+            self._log_per_example_metric(log_dict, merged_hidden_sim_gen, "hidden_sim_gen")
+            self._log_per_example_metric(log_dict, merged_hidden_sim_lm, "hidden_sim_lm")
+            self._log_per_example_metric(log_dict, merged_hidden_sim_margin_gen, "hidden_sim_margin_gen")
+            self._log_per_example_metric(log_dict, merged_hidden_sim_margin_lm, "hidden_sim_margin_lm")
+            if merged_hidden_sim_gen or merged_hidden_sim_lm:
+                merged_prediction_data["__hidden_sim__"] = {"gen": merged_hidden_sim_gen, "lm": merged_hidden_sim_lm}
+            if merged_hidden_sim_margin_gen or merged_hidden_sim_margin_lm:
+                merged_prediction_data["__hidden_sim_margin__"] = {
+                    "gen": merged_hidden_sim_margin_gen,
+                    "lm": merged_hidden_sim_margin_lm,
+                }
+
             self._metric_logger.log_dict(
                 log_dict,
                 step=global_step,
             )
             self._user_logger.info(log_dict)
             self._checkpointer.save_checkpoint_metrics(log_dict, merged_prediction_data, self._val_mode, self._test_on_val_data)
+            better_than_best = self._checkpointer.delete_old_checkpoints_and_check_early_stop(log_dict)
+            if not better_than_best:
+                self._running_patience -= 1
+                if self._running_patience <= 0:
+                    self._user_logger.info(
+                        f"No improvement in {self._val_mode} for {self._patience} validations. Stopping training."
+                    )
+                    should_stop = torch.tensor(True, device=self._device, dtype=torch.bool)
+                else:
+                    self._user_logger.info(
+                        f"No improvement in {self._val_mode}. Still have {self._running_patience} validations left."
+                    )
+            else:
+                self._running_patience = self._patience
+                self._user_logger.info(f"New best checkpoint for {self._val_mode}! Resetting patience counter.")
+
+        # Broadcast the stop decision to all ranks to ensure synchronization
+        if self._world_size > 1:
+            torch.distributed.broadcast(should_stop, src=0)
 
         self._should_calculate_val_metrics = False
-        self._running_metrics = {}
+        self._running_metrics = defaultdict(lambda: torch.tensor(0.0, device=self._device))
         self._running_metrics_per_template = {}
 
-        return log_dict
+        return bool(should_stop.item())
 
     def _log_per_dataset_metrics(self, metric_per_dataset: dict[str, dict[str, float]], metric_name: str) -> dict[str, float]:
         """Main metrics:
@@ -584,13 +698,100 @@ class Metrics:
     def _initialize_single_batch_metrics(self):
         self._single_batch_metrics: dict[str, dict[str, torch.Tensor | list[torch.Tensor]]] = {
             "em": {},
+            "rank_acc": {},
             "loss": {},
             "num_tokens": {},
+            "per_example_probs_gen": {},
+            "per_example_probs_lm": {},
+            "per_example_hidden_lm": {},
+            "per_example_hidden_gen": {},
+            "example_ids": {},
         }
 
     def get_num_tokens(self) -> torch.Tensor:
         torch.distributed.all_reduce(self._running_metrics["num_tokens"])
         return self._running_metrics["num_tokens"]
+
+    @staticmethod
+    def _pairwise_js_divergence_per_example(probs_list: list[torch.Tensor]) -> torch.Tensor:
+        """Mean pairwise JS divergence across all template pairs, per example.
+
+        Input: list of [B, V] CPU tensors. Output: [B] CPU tensor.
+        """
+        n = len(probs_list)
+        B = probs_list[0].size(0)
+        js_sum = torch.zeros(B, dtype=probs_list[0].dtype)
+        n_pairs = 0
+        eps = torch.finfo(probs_list[0].dtype).tiny
+        for i in range(n):
+            for j in range(i + 1, n):
+                p = probs_list[i].clamp_min(eps)
+                q = probs_list[j].clamp_min(eps)
+                m = (0.5 * (p + q)).clamp_min(eps)
+                js = 0.5 * ((p * (p.log() - m.log())).sum(dim=1) + (q * (q.log() - m.log())).sum(dim=1))
+                js_sum += js
+                n_pairs += 1
+        return js_sum / n_pairs if n_pairs > 0 else js_sum
+
+    def _accumulate_js_divergence(
+        self,
+        per_example_probs: dict[str, torch.Tensor],
+        running_div: dict[str, dict[str, float]],
+    ) -> None:
+        probs_items = list(per_example_probs.items())
+        if len(probs_items) < 2:
+            return
+        dataset_template = probs_items[0][0]
+        dataset_name = dataset_template.split(";")[0]
+        example_ids = self._single_batch_metrics["example_ids"][dataset_template]
+        js_per_example = self._pairwise_js_divergence_per_example([p for _, p in probs_items])
+        ds_div = running_div.setdefault(dataset_name, {})
+        for b, example_id in enumerate(example_ids):
+            ds_div[example_id] = js_per_example[b].item()
+
+    def _accumulate_hidden_sim(
+        self,
+        per_example_hidden: dict[str, torch.Tensor],
+        running_sim: dict[str, dict[str, float]],
+        running_margin: dict[str, dict[str, float]],
+    ) -> None:
+        hidden_items = list(per_example_hidden.items())
+        if len(hidden_items) < 2:
+            return
+        dataset_template = hidden_items[0][0]
+        dataset_name = dataset_template.split(";")[0]
+        example_ids = self._single_batch_metrics["example_ids"][dataset_template]
+        hidden_states_list = [h for _, h in hidden_items]
+        sim_per_example = pairwise_cosine_sim_per_example(hidden_states_list)
+        margin_per_example = pairwise_cosine_margin_per_example(hidden_states_list)
+        ds_sim = running_sim.setdefault(dataset_name, {})
+        ds_margin = running_margin.setdefault(dataset_name, {})
+        for b, example_id in enumerate(example_ids):
+            ds_sim[example_id] = sim_per_example[b].item()
+            ds_margin[example_id] = margin_per_example[b].item()
+
+    def _log_per_example_metric(
+        self,
+        log_dict: dict,
+        per_example_metric: dict[str, dict[str, float]],
+        metric_name: str,
+    ) -> None:
+        per_dataset = {
+            dataset_name: sum(scores.values()) / len(scores) for dataset_name, scores in per_example_metric.items() if scores
+        }
+        for dataset_name, mean_value in per_dataset.items():
+            log_dict[f"per_dataset/{self._val_mode}_{metric_name}_{dataset_name}"] = mean_value
+        if per_dataset:
+            log_dict[f"{self._val_mode}/{metric_name}_mean_across_datasets"] = sum(per_dataset.values()) / len(per_dataset)
+
+
+def _merge_per_example_dict(all_values: list[dict[str, dict[str, float]]]) -> dict[str, dict[str, float]]:
+    """Merge per-rank per-example dicts into a single dict[dataset_name][example_id] -> value."""
+    merged: dict[str, dict[str, float]] = {}
+    for values in all_values:
+        for dataset_name, example_scores in values.items():
+            merged.setdefault(dataset_name, {}).update(example_scores)
+    return merged
 
 
 def calculate_single_template_batches_losses(
@@ -675,6 +876,8 @@ def normalize_per_template_metrics(
     for template, num_tokens in running_single_batch_metrics["num_tokens"].items():
         torch.distributed.reduce(num_tokens, dst=0)
         _reduce_and_normalize_metric("em")
+        if "rank_acc" in running_single_batch_metrics:
+            _reduce_and_normalize_metric("rank_acc")
         _reduce_and_normalize_metric("loss")
     for dataset_metric_key, dataset_metrics in metrics_per_dataset.items():
         metrics_per_dataset[dataset_metric_key] = sum(dataset_metrics) / len(dataset_metrics)
