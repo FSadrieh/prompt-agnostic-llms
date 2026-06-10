@@ -245,7 +245,7 @@ def make_labels(example_tokens: list[int], example_prompt: list[int], eos_token:
     Both labels only cover the assistant response and the eot token. For the training label we need to set the rest to -100.
     """
     # We do not want the model to predict the eos_token, which Llama puts there, but not Qwen
-    # So if we have a eos_token at the end we mask it fromt he label
+    # So if we have a eos_token at the end we mask it from the label
     if example_tokens[-1] == eos_token:
         additional_left_shift = 1
         generation_label = example_tokens[len(example_prompt) : -1]

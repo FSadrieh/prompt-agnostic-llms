@@ -211,10 +211,14 @@ class Checkpointer:
         checkpoint_dirs = glob(os.path.join(output_dir, "step_*"))
         if len(checkpoint_dirs) == 1:
             return checkpoint_dirs[0]
+        if not checkpoint_dirs:
+            raise ValueError(f"No step_* checkpoint directories found in {output_dir}.")
         if checkpoint_type == "last":
             return max(checkpoint_dirs, key=lambda x: int(x.split("step_")[-1]))
 
         # best: rank by checkpoint_selection_metric in metrics.json
+        if checkpoint_selection_metric is None:
+            raise ValueError("checkpoint_selection_metric must be set when checkpoint_type == 'best'.")
         checkpoint_performance = []
         for checkpoint_dir in checkpoint_dirs:
             if os.path.exists(os.path.join(checkpoint_dir, "metrics.json")):

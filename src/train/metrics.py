@@ -10,7 +10,6 @@ from src.data.tokenizer import BaseTokenizer
 from src.train.checkpointer import Checkpointer
 from src.train.generate import Generator
 from src.train.prob_utils import (
-    js_divergence,
     pairwise_cosine_margin_per_example,
     pairwise_cosine_sim_per_example,
     per_example_avg_probs,
@@ -715,15 +714,22 @@ class Metrics:
 
     @staticmethod
     def _pairwise_js_divergence_per_example(probs_list: list[torch.Tensor]) -> torch.Tensor:
-        """Mean pairwise JS divergence across all template pairs, per example. Input: list of [B, V] CPU tensors."""
+        """Mean pairwise JS divergence across all template pairs, per example.
+
+        Input: list of [B, V] CPU tensors. Output: [B] CPU tensor.
+        """
         n = len(probs_list)
         B = probs_list[0].size(0)
-        js_sum = torch.zeros(B)
+        js_sum = torch.zeros(B, dtype=probs_list[0].dtype)
         n_pairs = 0
+        eps = torch.finfo(probs_list[0].dtype).tiny
         for i in range(n):
             for j in range(i + 1, n):
-                for b in range(B):
-                    js_sum[b] += js_divergence(probs_list[i][b], probs_list[j][b])
+                p = probs_list[i].clamp_min(eps)
+                q = probs_list[j].clamp_min(eps)
+                m = (0.5 * (p + q)).clamp_min(eps)
+                js = 0.5 * ((p * (p.log() - m.log())).sum(dim=1) + (q * (q.log() - m.log())).sum(dim=1))
+                js_sum += js
                 n_pairs += 1
         return js_sum / n_pairs if n_pairs > 0 else js_sum
 

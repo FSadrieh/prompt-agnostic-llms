@@ -43,7 +43,8 @@ def get_dataloaders(
     dataloaders = {"train": None, "validation": None, "test": None}
 
     for split in dataloaders:
-        split_batch_mode = batch_mode if split == "train" and not batch_mode.startswith("single_") else "batched"
+        split_batch_mode = batch_mode if split == "train" else "batched"
+        dataloading_batch_mode = split_batch_mode if not batch_mode.startswith("single_") else "batched"
         assert (
             batch_sizes[split] % world_size == 0 and batch_sizes[split] >= world_size
         ), f"Batch size for {split} must be divisible by world size and greater/equal than world_size."
@@ -56,7 +57,7 @@ def get_dataloaders(
                 "data_args": {
                     "batch_size": batch_sizes[split],
                     "template_mode": template_mode,
-                    "batch_mode": split_batch_mode,
+                    "batch_mode": dataloading_batch_mode,
                     "limit": limits[split],
                 },
             }
