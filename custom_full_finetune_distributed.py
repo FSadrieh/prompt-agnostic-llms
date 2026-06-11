@@ -243,6 +243,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             checkpointer=self._checkpointer,
             is_single_training=self._batch_mode.startswith("single_"),
             patience=cfg.patience,
+            calculate_js_div_and_hidden_sim=cfg.get("calculate_js_div_and_hidden_sim", False),
         )
 
         # ==================== Gradients ========================
@@ -358,12 +359,12 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             "validation": cfg.limit_samples_per_dataset_split[1],
             "test": cfg.limit_samples_per_dataset_split[2],
         }
-        if cfg.batch_mode in ["coin", "ppcl"] and cfg.template_mode != "majority":
+        if cfg.batch_mode in ["coin", "ppcl"] and cfg.train_template_mode != "majority":
             self._logger.warning(
-                f"{cfg.batch_mode} must be used with template_mode 'majority', but got {cfg.template_mode}."
-                "Setting template_mode to 'majority'."
+                f"{cfg.batch_mode} must be used with train_template_mode 'majority', but got {cfg.train_template_mode}."
+                "Setting train_template_mode to 'majority'."
             )
-            cfg.template_mode = "majority"
+            cfg.train_template_mode = "majority"
 
         dataloaders = get_dataloaders(
             data_location=self._data_location,
@@ -372,7 +373,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             batch_sizes=batch_sizes,
             world_size=self.world_size,
             rank=self.rank,
-            template_mode=cfg.template_mode,
+            train_template_mode=cfg.train_template_mode,
+            eval_template_mode=cfg.eval_template_mode,
             batch_mode=cfg.batch_mode,
             limits=limits,
         )

@@ -34,6 +34,7 @@ class Metrics:
         checkpointer: Checkpointer,
         is_single_training: bool,
         patience: int,
+        calculate_js_div_and_hidden_sim: bool = False,
     ):
         self._device = device
         self._dtype = dtype
@@ -73,6 +74,7 @@ class Metrics:
 
         self._should_calculate_val_metrics = False
         self._is_single_training = is_single_training
+        self._calculate_js_div_and_hidden_sim = calculate_js_div_and_hidden_sim
 
     def setup(self, num_classes: int, tokenizer: BaseTokenizer, metric_logger):
         self._num_classes = num_classes
@@ -209,18 +211,19 @@ class Metrics:
             target=labels.view(-1)[mask],
         )
 
-        answer_mask = labels != -100
-        lm_probs = per_example_avg_probs(
-            logits.detach().float().view(-1, logits.size(-1))[answer_mask.view(-1)],
-            answer_mask.sum(dim=1),
-            labels.size(0),
-        ).cpu()
-        gen_probs = pool_logits_gen(logits, labels, -100).cpu()
-        self._single_batch_metrics["per_example_probs_lm"][dataset_template] = lm_probs
-        self._single_batch_metrics["per_example_probs_gen"][dataset_template] = gen_probs
-        self._single_batch_metrics["per_example_hidden_lm"][dataset_template] = pooled_hidden_lm.float().cpu()
-        self._single_batch_metrics["per_example_hidden_gen"][dataset_template] = pooled_hidden_gen.float().cpu()
-        self._single_batch_metrics["example_ids"][dataset_template] = [t.split(";")[2] for t in templates]
+        if self._calculate_js_div_and_hidden_sim:
+            answer_mask = labels != -100
+            lm_probs = per_example_avg_probs(
+                logits.detach().float().view(-1, logits.size(-1))[answer_mask.view(-1)],
+                answer_mask.sum(dim=1),
+                labels.size(0),
+            ).cpu()
+            gen_probs = pool_logits_gen(logits, labels, -100).cpu()
+            self._single_batch_metrics["per_example_probs_lm"][dataset_template] = lm_probs
+            self._single_batch_metrics["per_example_probs_gen"][dataset_template] = gen_probs
+            self._single_batch_metrics["per_example_hidden_lm"][dataset_template] = pooled_hidden_lm.float().cpu()
+            self._single_batch_metrics["per_example_hidden_gen"][dataset_template] = pooled_hidden_gen.float().cpu()
+            self._single_batch_metrics["example_ids"][dataset_template] = [t.split(";")[2] for t in templates]
 
         self._log_generation_metrics(single_template_batch, templates, dataset_template)
         if self._val_mode == "test" and not self._test_on_val_data:

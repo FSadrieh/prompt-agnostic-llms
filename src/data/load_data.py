@@ -13,7 +13,8 @@ def get_dataloaders(
     batch_sizes: dict[str, int],
     world_size: int,
     rank: int,
-    template_mode: str,
+    train_template_mode: str,
+    eval_template_mode: str,
     batch_mode: str,
     limits: dict[str, int],
 ) -> dict[str, StatefulDataLoader | None]:
@@ -44,6 +45,7 @@ def get_dataloaders(
 
     for split in dataloaders:
         split_batch_mode = batch_mode if split == "train" else "batched"
+        split_template_mode = train_template_mode if split == "train" else eval_template_mode
         dataloading_batch_mode = split_batch_mode if not batch_mode.startswith("single_") else "batched"
         assert (
             batch_sizes[split] % world_size == 0 and batch_sizes[split] >= world_size
@@ -56,7 +58,7 @@ def get_dataloaders(
                 "split": split,
                 "data_args": {
                     "batch_size": batch_sizes[split],
-                    "template_mode": template_mode,
+                    "template_mode": split_template_mode,
                     "batch_mode": dataloading_batch_mode,
                     "limit": limits[split],
                 },

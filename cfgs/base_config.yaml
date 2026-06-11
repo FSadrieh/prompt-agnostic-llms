@@ -30,6 +30,7 @@ lora: False # If True, uses LoRA fine-tuning.
 run_val_every_n_steps: 1_000  # Change to an integer to enable validation every N steps
 eval_batches: 128
 val_batch_size: 32
+calculate_js_div_and_hidden_sim: False # If True, also computes (expensive) JS divergence and hidden state similarity metrics
 
 # Test
 run_test: False # Only runs tests
@@ -78,7 +79,8 @@ trim_mode: dare # Select between 'random' (uniform), 'ties' (magnitude), and 'da
 
 # Data arguments
 batch_mode: "batched" # Options: batched, all_shuffled, coin, single_<n>, one_at_a_time, all_in_one_batch, ppcl
-template_mode: majority # Template mode for data preprocessing. Options: 'majority', 'other', 'all', 'fixed_<n>'
+train_template_mode: majority # Template mode for the training split. Options: 'majority', 'other', 'all', 'fixed_<n>'
+eval_template_mode: all # Template mode for the validation split. Options: 'majority', 'other', 'all', 'fixed_<n>'
 limit_samples_per_dataset_split: # Set to a positive integer to limit the number of samples per dataset. Only applied after shuffling.
   - 10240 # train
   - 512 # validation
