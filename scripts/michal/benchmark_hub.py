@@ -23,7 +23,9 @@ _cfg = yaml.safe_load((REPO_ROOT / "cfgs" / "base_config.yaml").read_text())
 
 DATASETS = [
     ("test", "llama3_tokenizer", "batched", "full/32/filtered/majority"),
+    ("test", "llama3_tokenizer", "batched", "full/32/filtered/all"),
     ("test", "qwen3_tokenizer", "batched", "full/32/filtered/majority"),
+    ("test", "qwen3_tokenizer", "batched", "full/32/filtered/all"),
     ("train", "llama3_tokenizer", "batched", "10240/64/filtered/majority"),
     ("train", "llama3_tokenizer", "coin", "10240/64/filtered/majority"),
     ("train", "llama3_tokenizer", "ppcl", "10240/64/filtered/majority"),
@@ -37,7 +39,9 @@ DATASETS = [
     ("train", "qwen3_tokenizer", "all_in_one_batch", "10240/64/filtered/majority"),
     ("train", "qwen3_tokenizer", "one_at_a_time", "10240/64/filtered/majority"),
     ("validation", "llama3_tokenizer", "batched", "512/32/filtered/majority"),
+    ("validation", "llama3_tokenizer", "batched", "512/32/filtered/all"),
     ("validation", "qwen3_tokenizer", "batched", "512/32/filtered/majority"),
+    ("validation", "qwen3_tokenizer", "batched", "512/32/filtered/all"),
 ]
 
 
