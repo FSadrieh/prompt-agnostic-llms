@@ -61,6 +61,24 @@ def get_processed_dataset_path(
     )
 
 
+def get_grpo_dataset_path(
+    data_location: str,
+    dataset_name: str,
+    split: str,
+    limit: int | None,
+    num_templates: int,
+) -> str:
+    """Returns the path for the plain-text GRPO dataset produced by prepare_grpo_data.py."""
+    return os.path.join(
+        data_location,
+        "grpo",
+        dataset_name,
+        split,
+        str(limit) if limit else "full",
+        f"{num_templates}_templates",
+    )
+
+
 def try_to_load_dataset(data_path: str, split: str, processing_step: str) -> Dataset | None:
     """Function to try to load a dataset from disk.
 
