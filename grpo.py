@@ -174,7 +174,12 @@ def _build_prompts(dataset: Dataset, box_prompt_location: str) -> Dataset:
                 ]
             }
 
-        content = f"{prompt}\n\n{SYSTEM_INSTRUCTION}" if "append" else f"{SYSTEM_INSTRUCTION}\n\n{prompt}"
+        if box_prompt_location == "append":
+            content = f"{prompt}\n\n{SYSTEM_INSTRUCTION}"
+        elif box_prompt_location == "prepend":
+            content = f"{SYSTEM_INSTRUCTION}\n\n{prompt}"
+        else:
+            raise ValueError(f"Invalid box_prompt_location: {box_prompt_location}. Expected 'append', 'prepend', or 'system'.")
         return {"prompt": [{"role": "user", "content": content}]}
 
     return dataset.map(to_prompt, input_columns="prompt", desc="Building prompts")

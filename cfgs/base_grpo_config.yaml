@@ -7,7 +7,7 @@ model_name: null
 # The run_name is used for the wandb run name and checkpoint saving (artifacts/grpo/<run_name>).
 run_name: null
 
-project_dir: /sc/projects/sci-aisc/prompt-agnostic-llms
+project_dir: .
 data_dir: null # Optional override for the directory that contains <dataset_name>/..., relative paths resolve from project_dir.
 
 # Dataset

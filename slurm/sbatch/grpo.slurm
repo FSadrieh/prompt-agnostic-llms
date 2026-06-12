@@ -12,7 +12,7 @@
 #SBATCH --mem=64G
 #SBATCH --time=1-00:00:00               # Maximum runtime (D-HH:MM:SS)
 #SBATCH --mail-type=END
-#SBATCH --mail-user=frederic.sadrieh@student.hpi.uni-potsdam.de
+
 
 # Usage:
 # sbatch --job-name=<run_name> slurm/sbatch/train.slurm <model_name>

@@ -92,7 +92,7 @@ def render_dataset(
     )
     if len(templates) < num_templates or majority_template_count < num_templates:
         logger.warning(
-            f"Skipping {dataset_id} ({split}): only {majority_template_count} majority templates need num_templates."
+            f"Skipping {dataset_id} ({split}): only {majority_template_count} majority templates need {num_templates}."
         )
         return None, {"dataset": dataset_id, "num_templates": len(templates)}
     templates = templates[:num_templates]
@@ -158,6 +158,8 @@ def main() -> None:
             rendered_datasets.append(dataset)
             properties[info.pop("dataset")] = info
 
+        if not rendered_datasets:
+            raise RuntimeError(f"No GRPO datasets rendered for split '{split}' (all were skipped).")
         merged = concatenate_datasets(rendered_datasets)
         merged.save_to_disk(output_path, num_proc=preprocessing_workers)
         with open(os.path.join(output_path, "properties.json"), "w", encoding="utf-8") as f:
