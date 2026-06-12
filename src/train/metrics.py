@@ -114,7 +114,11 @@ class Metrics:
         current_metrics.update(self._gradient_metrics)
         self._gradient_metrics = {}
         for key, value in current_metrics.items():
-            self._running_metrics[key] += value.detach().clone()
+            if isinstance(value, torch.Tensor):
+                value = value.detach().clone()
+            else:
+                value = torch.tensor(value, device=self._device)
+            self._running_metrics[key] += value
         if self._should_calculate_val_metrics:
             self._log_validation_batch()
         self._initialize_single_batch_metrics()
