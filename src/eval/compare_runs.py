@@ -10,13 +10,14 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from get_results_for_run import PROJECT_DIR, build_results, resolve_run_spec
 from omegaconf import DictConfig
 from print_on_steroids import logger
-from t0_heatmap import plot_t0_heatmap
-from t0_scatter_plot import plot_t0_scatter
 from torchtune import config
 from tqdm import tqdm
+
+from src.eval.get_results_for_run import PROJECT_DIR, build_results, resolve_run_spec
+from src.eval.t0_heatmap import plot_t0_heatmap
+from src.eval.t0_scatter_plot import plot_t0_scatter
 
 # Cross-template per-example metrics: name -> (display label, higher_is_better)
 CROSS_TEMPLATE_METRICS: dict[str, tuple[str, bool]] = {
@@ -356,7 +357,10 @@ def main(cfg: DictConfig) -> None:
     per_dataset: bool = cfg.get("per_dataset", False)
     calculate_ci: bool = cfg.get("calculate_ci", True)
     baseline_method: str = cfg.get("baseline_method", "single_1")
+    template_mode: str = cfg.get("template_mode", "all")
     assert split in ["test", "val"], "Wrong split given. Choose between test and val"
+    # Results of non-default template modes live under '<split>_<mode>'; the plots still need the plain split
+    result_split = split if template_mode == "all" else f"{split}_{template_mode}"
 
     for model_name in model_names:
         print(f"\n{'=' * 60}\nModel: {model_name}\n{'=' * 60}")
@@ -367,12 +371,15 @@ def main(cfg: DictConfig) -> None:
                 "model_name": model_name,
                 "split": split,
                 "overwrite": overwrite,
+                "template_mode": template_mode,
             },
         )
         if len(runs) < 2:
             warnings.warn(f"Fewer than 2 runs found for model '{model_name}', skipping comparison.")
             continue
-        table_path = build_table(runs, split, overwrite, metric, per_dataset, label=model_name, calculate_ci=calculate_ci)
+        table_path = build_table(
+            runs, result_split, overwrite, metric, per_dataset, label=model_name, calculate_ci=calculate_ci
+        )
         scatter_path = table_path.with_suffix(".png")
         plot_t0_scatter(runs, output_path=scatter_path, split=split, metric=metric)
         heatmap_path = table_path.with_name(table_path.stem + "_heatmap.png")

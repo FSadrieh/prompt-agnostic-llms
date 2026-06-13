@@ -11,9 +11,9 @@ from print_on_steroids import logger
 from torchtune import config
 from tqdm import tqdm
 
-from prepare_individual_dataset import prepare
 from src.data.batch_data import Batcher
 from src.data.dataset_definition import DATASETS
+from src.data.prepare_individual_dataset import prepare
 from src.data.tokenizer import get_tokenizer
 from src.data.utils import (
     check_done,
@@ -236,7 +236,7 @@ class DataPreparer:
         wrap_cmd = (
             'ENTRY=$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$TODO_FILE") && '
             "IFS=';' read -r HF_DATASET_ID SUBSET HF_SPLIT IS_OLD_DATASET <<< \"$ENTRY\" && "
-            "python prepare_individual_dataset.py "
+            "python src/data/prepare_individual_dataset.py "
             "--config cfgs/base_data_config.yaml "
             f"model_name={self.cfg.model_name} "
             f"data_location={self.data_location} "

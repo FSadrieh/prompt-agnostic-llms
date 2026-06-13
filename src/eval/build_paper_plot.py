@@ -3,9 +3,9 @@ Prompt robustness delta dot plot generator.
 Reads model names, methods, and settings from cfgs/experiments.yaml.
 
 Usage:
-    python build_paper_plot.py --config cfgs/experiments.yaml [key=value ...]
-    python build_paper_plot.py --config cfgs/experiments.yaml metric=rougeL
-    python build_paper_plot.py --config cfgs/experiments.yaml aggregate=true
+    python src/eval/build_paper_plot.py --config cfgs/experiments.yaml [key=value ...]
+    python src/eval/build_paper_plot.py --config cfgs/experiments.yaml metric=rougeL
+    python src/eval/build_paper_plot.py --config cfgs/experiments.yaml aggregate=true
 """
 
 from __future__ import annotations
@@ -18,11 +18,12 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from compare_runs import get_bootstrap_results, load_runs
 from matplotlib.font_manager import FontProperties
 from matplotlib.lines import Line2D
 from omegaconf import DictConfig
 from torchtune import config
+
+from src.eval.compare_runs import get_bootstrap_results, load_runs
 
 STAR_FONT = FontProperties(family="DejaVu Sans")
 
@@ -358,10 +359,13 @@ def main(cfg: DictConfig) -> None:
     calculate_ci: bool = cfg.get("calculate_ci", True)
     aggregate: bool = cfg.get("aggregate", False)
     output: Optional[str] = cfg.get("output", None)
+    template_mode: str = cfg.get("template_mode", "all")
 
     comparison_methods = [m for m in methods if m != baseline_method]
     metric_label = METRIC_LABEL.get(metric, metric)
     suffix = "_rouge" if metric == "rougeL" else ""
+    if template_mode != "all":
+        suffix += f"_{template_mode}"
 
     model_data: dict = {}
     for model_name in model_names:
@@ -373,6 +377,7 @@ def main(cfg: DictConfig) -> None:
                 "model_name": model_name,
                 "split": split,
                 "overwrite": overwrite,
+                "template_mode": template_mode,
             },
         )
         baseline_run = f"{model_name}_{baseline_method}"

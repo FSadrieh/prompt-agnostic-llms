@@ -6,7 +6,7 @@ Three data constructions, selected via cfg.batch_mode:
   - all_in_one_batch: one advantage group covers all templates of one example,
                       i.e. num_templates * (num_generations / num_templates) rollouts
 
-Data comes from prepare_grpo_data.py (plain prompt/answer strings, tokenizer-independent).
+Data comes from src/data/prepare_grpo_data.py (plain prompt/answer strings, tokenizer-independent).
 During training only the boxed exact-match reward is monitored; per-template evaluation runs
 offline via the existing generation pipeline on the saved HF checkpoints.
 
@@ -118,7 +118,7 @@ def _load_grpo_dataset(cfg: DictConfig, split: str) -> Dataset:
     try:
         dataset = load_from_disk(path)
     except OSError as exc:
-        raise OSError(f"Could not load GRPO {split} dataset from {path}. Run prepare_grpo_data.py first.") from exc
+        raise OSError(f"Could not load GRPO {split} dataset from {path}. Run src/data/prepare_grpo_data.py first.") from exc
     logger.info(f"Loaded GRPO {split} dataset ({len(dataset)} rows) from {path}")
     return dataset
 
@@ -152,9 +152,9 @@ def _assert_example_major(dataset: Dataset, num_templates: int) -> None:
     ), f"GRPO dataset length ({len(dataset)}) is not divisible by num_templates ({num_templates})."
     template_idx = np.array(dataset["template_idx"]).reshape(-1, num_templates)
     example_id = np.array(dataset["example_id"]).reshape(-1, num_templates)
-    assert (
-        (template_idx == np.arange(num_templates)).all() and (example_id == example_id[:, :1]).all()
-    ), "GRPO dataset is not example-major (templates of one example must be consecutive rows). Re-run prepare_grpo_data.py."
+    assert (template_idx == np.arange(num_templates)).all() and (
+        example_id == example_id[:, :1]
+    ).all(), "GRPO dataset is not example-major (templates of one example must be consecutive rows). Re-run prepare."
 
 
 def _build_prompts(dataset: Dataset, box_prompt_location: str) -> Dataset:

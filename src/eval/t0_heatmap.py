@@ -16,7 +16,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.gridspec import GridSpec
-from t0_scatter_plot import (
+
+from src.eval.t0_scatter_plot import (
     CATEGORIES,
     DATASET_LABEL,
     VAL_CATEGORIES,

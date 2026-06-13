@@ -8,7 +8,7 @@ example-major: the rows of one example are consecutive, ordered by template_idx,
 grpo.py's all_in_one_batch mode relies on for building advantage groups.
 
 Requires promptsource, so run in the tune env (not trl):
-    python prepare_grpo_data.py dataset_name=master-thesis
+    python src/data/prepare_grpo_data.py dataset_name=master-thesis
 """
 
 import json

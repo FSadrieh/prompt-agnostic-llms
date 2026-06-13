@@ -218,7 +218,7 @@ class Metrics:
         if self._calculate_js_div_and_hidden_sim:
             answer_mask = labels != -100
             lm_probs = per_example_avg_probs(
-                logits.detach().float().view(-1, logits.size(-1))[answer_mask.view(-1)],
+                logits.detach().view(-1, logits.size(-1))[answer_mask.view(-1)].float(),
                 answer_mask.sum(dim=1),
                 labels.size(0),
             ).cpu()

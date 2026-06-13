@@ -24,15 +24,22 @@ class Generator:
         self._device = device
         self._dtype = dtype
         self._seed = seed
+        self._loaded_checkpoint_dir = None
 
     def setup_tokenizer(self, tokenizer: BaseTokenizer):
         self._tokenizer = tokenizer
 
     def setup_model(self, checkpoint_dir: str):
+        if self._loaded_checkpoint_dir == checkpoint_dir:
+            return
+        if self._loaded_checkpoint_dir is not None:
+            del self.model
+            torch.cuda.empty_cache()
         self.model = AutoModelForCausalLM.from_pretrained(checkpoint_dir, dtype=self._dtype).to(self._device)
         self.model.config.pad_token_id = self._tokenizer.pad_id
         self.model.config.eos_token_id = self._tokenizer.eos_id
         self.model.eval()
+        self._loaded_checkpoint_dir = checkpoint_dir
 
     @torch.inference_mode()
     def score_choices(self, answer_choices_tokens: torch.Tensor, prompt: torch.Tensor) -> torch.Tensor:

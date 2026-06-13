@@ -68,7 +68,7 @@ def get_grpo_dataset_path(
     limit: int | None,
     num_templates: int,
 ) -> str:
-    """Returns the path for the plain-text GRPO dataset produced by prepare_grpo_data.py."""
+    """Returns the path for the plain-text GRPO dataset produced by src/data/prepare_grpo_data.py."""
     return os.path.join(
         data_location,
         "grpo",

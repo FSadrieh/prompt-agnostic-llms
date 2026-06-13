@@ -13,11 +13,12 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from get_results_for_run import PROJECT_DIR, build_results
 from omegaconf import DictConfig
 from scipy.stats import kendalltau
 from torchtune import config
 from tqdm import tqdm
+
+from src.eval.get_results_for_run import PROJECT_DIR, build_results
 
 # ── Core computation ───────────────────────────────────────────────────────────
 
@@ -293,8 +294,11 @@ def main(cfg: DictConfig) -> None:
     split: str = cfg.get("split", "test")
     overwrite: bool = cfg.get("overwrite", False)
     low_tau_threshold: float = cfg.get("low_tau_threshold", 0.3)
+    template_mode: str = cfg.get("template_mode", "all")
+    # Results of non-default template modes live under '<split>_<mode>'
+    result_split = split if template_mode == "all" else f"{split}_{template_mode}"
 
-    output_dir = Path(PROJECT_DIR) / "results" / "template_rank_correlation" / metric / split
+    output_dir = Path(PROJECT_DIR) / "results" / "template_rank_correlation" / metric / result_split
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Load all available runs up front
@@ -309,6 +313,7 @@ def main(cfg: DictConfig) -> None:
                     model_name=model_name,
                     split=split,
                     overwrite=overwrite,
+                    template_mode=template_mode,
                 )
                 all_runs[run_name] = df
             except (FileNotFoundError, ValueError):

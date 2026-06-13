@@ -50,7 +50,7 @@ data/
 
 ## Usage
 
-Run `prepare_data.py` from the project root to prepare datasets for all splits (train/validation/test).
+Run `python src/data/prepare_data.py` from the project root to prepare datasets for all splits (train/validation/test).
 
 The preparation process automatically:
 - Checks for existing processed data

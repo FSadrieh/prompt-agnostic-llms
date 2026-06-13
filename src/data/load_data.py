@@ -32,7 +32,7 @@ def get_dataloaders(
     Returns:
         dict[str, StatefulDataLoader | None]: Dictionary containing the train, validation, and test dataloaders.
 
-    Hint: You must first prepare the data using the prepare_data.py script before using this function.
+    Hint: You must first prepare the data using the src/data/prepare_data.py script before using this function.
     """
 
     dataset_args = {

@@ -1,4 +1,4 @@
-# Base configuration for GRPO training (grpo.py + prepare_grpo_data.py, TRL-based RL training)
+# Base configuration for GRPO training (grpo.py + src/data/prepare_grpo_data.py, TRL-based RL training)
 #
 # REQUIRED: You must specify model_name and run_name
 # Example: python grpo.py --config cfgs/base_grpo_config.yaml model_name=Qwen-1.7B run_name=my-run
@@ -13,14 +13,14 @@ data_dir: null # Optional override for the directory that contains <dataset_name
 # Dataset
 dataset_name: master-thesis
 seed: 42
-preprocessing_workers: 8 # Used by prepare_grpo_data.py
+preprocessing_workers: 8 # Used by src/data/prepare_grpo_data.py
 
-# prepare_grpo_data.py: which splits to render
+# src/data/prepare_grpo_data.py: which splits to render
 splits:
   - train
   - validation
 
-overwrite: False # prepare_grpo_data.py: whether to overwrite already-prepared GRPO datasets
+overwrite: False # src/data/prepare_grpo_data.py: whether to overwrite already-prepared GRPO datasets
 
 # Only use parts of the datasets
 limit_samples_per_dataset_split: # Set to a positive integer to limit the number of samples per dataset. Only applied after shuffling.
@@ -55,7 +55,7 @@ metric_logger:
 # GRPO-specific parameters
 # batch_mode is reused with the options: single_<n>, one_at_a_time, all_in_one_batch
 grpo:
-  num_templates: 4 # Fixed templates per dataset; must match the dataset built by prepare_grpo_data.py
+  num_templates: 4 # Fixed templates per dataset; must match the dataset built by src/data/prepare_grpo_data.py
   num_generations: 8 # Group size G. In all_in_one_batch mode each example gets G/num_templates rollouts per template
   num_generations_eval: 1 # Completions per validation row during reward eval (TRL default would be num_generations)
   eval_examples_per_dataset: 8 # Reward eval uses the first n examples (x num_templates rows) per dataset

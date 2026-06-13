@@ -187,6 +187,9 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         # ==================== CUSTOM DEBUG & LOGGING INIT ====================
 
         base_output_dir = os.path.join(cfg.project_dir, "artifacts", cfg.model_name)
+        self._eval_template_mode = cfg.get("eval_template_mode", "all")
+        # Non-default template modes get their own result namespace so e.g. a majority test doesn't overwrite "all" results
+        eval_mode_suffix = "" if self._eval_template_mode == "all" else f"_{self._eval_template_mode}"
         if cfg.offline:
             run_name = "offline"
             self._output_dir = os.path.join(base_output_dir, run_name)
@@ -200,7 +203,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             # We set for testing the same run name in the config, but of course
             # dont want to overrride the checkpoint so we add _test to the metric logger name
             # and output dir (see below in setup) to not be the same as the checkpoint dir
-            cfg.metric_logger.name = f"{run_name}_test" if cfg.run_test else run_name
+            cfg.metric_logger.name = f"{run_name}_test{eval_mode_suffix}" if cfg.run_test else run_name
             self._metric_logger = cfg.metric_logger
             self._output_dir = os.path.join(base_output_dir, run_name)
 
@@ -875,6 +878,7 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                         split=split,
                         overwrite=True,
                         artifact_path=Path(self._output_dir),
+                        template_mode=self._eval_template_mode,
                     )
                     utils.log_rank_zero(self._logger, f"Uploaded {split} results to HF Hub.")
                 except FileNotFoundError:
