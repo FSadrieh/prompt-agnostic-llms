@@ -23,26 +23,24 @@ from matplotlib.lines import Line2D
 from omegaconf import DictConfig
 from torchtune import config
 
-from src.eval.compare_runs import get_bootstrap_results, load_runs
+from src.eval.compare_runs import get_bootstrap_results, load_runs, resolve_plot_path
 
 STAR_FONT = FontProperties(family="DejaVu Sans")
 
 METHOD_LABELS: dict[str, str] = {
-    "single_1": "Single (baseline)",
-    "single_2": "Single (baseline)",
-    "single_3": "Single (baseline)",
-    "single_4": "Single (baseline)",
+    "single_0": "Single first template (baseline)",
+    "single_1": "Single second template",
+    "single_2": "Single third template",
     "all_shuffled": "All shuffled",
     "all_in_one_batch": "All in one batch",
     "one_at_a_time": "One at a time",
     "ppcl": "PPCL",
     "coin": "CoIN",
+    "ties": "TIES-Merging",
+    "dare_ties": "DARE TIES",
 }
 
-METRIC_LABEL: dict[str, str] = {
-    "em": "em",
-    "rougeL": "ROUGE-L",
-}
+METRIC_LABEL: dict[str, str] = {"em": "em", "rougeL": "ROUGE-L", "label_acc": "Logit Ranking"}
 
 # ---------------------------------------------------------------------------
 # Style
@@ -273,7 +271,7 @@ def plot_model(model_name: str, data: dict, output_path: Optional[str] = None, m
     )
 
     fig.tight_layout(rect=(0, 0.05, 1, 1))
-    path = output_path or f"{model_name}_robustness.pdf"
+    path = resolve_plot_path(output_path, f"{model_name}_robustness.pdf")
     fig.savefig(path, bbox_inches="tight", dpi=300)
     print(f"Saved: {path}")
     plt.close(fig)
@@ -288,11 +286,14 @@ _CI_STATS = {"avg", "best_template", "worst_template"}
 
 def _build_model_entry(
     model_name: str,
+    split: str,
+    template_mode: str,
     baseline_method: str,
     comparison_methods: list[str],
     runs: dict,
     metric: str,
     calculate_ci: bool,
+    overwrite_significance: bool = False,
 ) -> dict:
     stats = [
         "avg",
@@ -321,7 +322,9 @@ def _build_model_entry(
     best_groups: dict[str, set[str]] = {}
     if calculate_ci:
         for stat in _CI_STATS:
-            best_groups[stat] = get_bootstrap_results(stat, metric, summary_df, merged_scores)
+            best_groups[stat] = get_bootstrap_results(
+                split, template_mode, stat, metric, summary_df, merged_scores, overwrite_significance=overwrite_significance
+            )
 
     def make_entry(method: str) -> dict:
         run_name = f"{model_name}_{method}"
@@ -354,18 +357,17 @@ def main(cfg: DictConfig) -> None:
     methods: list[str] = list(cfg.methods)
     baseline_method: str = cfg.get("baseline_method", "single_1")
     overwrite: bool = cfg.get("overwrite", False)
-    metric: str = cfg.get("metric", "em")
+    metric: str = cfg.get("metric", "rank_acc")
     split: str = cfg.get("split", "test")
     calculate_ci: bool = cfg.get("calculate_ci", True)
+    overwrite_significance: bool = cfg.get("overwrite_significance", False)
     aggregate: bool = cfg.get("aggregate", False)
     output: Optional[str] = cfg.get("output", None)
     template_mode: str = cfg.get("template_mode", "all")
 
     comparison_methods = [m for m in methods if m != baseline_method]
     metric_label = METRIC_LABEL.get(metric, metric)
-    suffix = "_rouge" if metric == "rougeL" else ""
-    if template_mode != "all":
-        suffix += f"_{template_mode}"
+    suffix = f"_{template_mode}_{split}_{metric}"
 
     model_data: dict = {}
     for model_name in model_names:
@@ -384,17 +386,27 @@ def main(cfg: DictConfig) -> None:
         if baseline_run not in runs:
             warnings.warn(f"Baseline run '{baseline_run}' not found, skipping model.")
             continue
-        model_data[model_name] = _build_model_entry(model_name, baseline_method, comparison_methods, runs, metric, calculate_ci)
+        model_data[model_name] = _build_model_entry(
+            model_name,
+            split,
+            template_mode,
+            baseline_method,
+            comparison_methods,
+            runs,
+            metric,
+            calculate_ci,
+            overwrite_significance,
+        )
 
     if not model_data:
         warnings.warn("No model data found, nothing to plot.")
         return
 
     if aggregate:
-        out = output or f"robustness_grid{suffix}_aggregate.pdf"
+        out = resolve_plot_path(output, f"robustness_grid{suffix}_aggregate.pdf")
         plot_model("All Models (avg)", aggregate_model_data(model_data), output_path=out, metric_label=metric_label)
     else:
-        out = output or f"robustness_grid{suffix}.pdf"
+        out = resolve_plot_path(output, f"robustness_grid{suffix}.pdf")
         plot_grid(model_data, output_path=out, metric_label=metric_label)
 
 
