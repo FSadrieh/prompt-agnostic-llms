@@ -94,11 +94,9 @@ def _dataset_stats(template_means: pd.DataFrame, example_scores: pd.DataFrame, m
     grp_correct = correct.groupby(example_scores["example_id"])
     per_example_any = grp_correct.any()
     per_example_all = grp_correct.all()
-    per_example_frac = grp_correct.mean()
 
     local_variance = per_example_var.mean()
-    contested = (per_example_frac > 0) & (per_example_frac < 1)
-    conditional_local_variance = per_example_var[contested].mean() if contested.any() else None
+    conditional_local_variance = per_example_var[per_example_any].mean() if per_example_any.any() else None
 
     return {
         "avg": round(vals.mean(), 6),
@@ -126,7 +124,7 @@ def _per_example_stats(example_scores: pd.DataFrame, metric: str) -> dict | None
     return {"avg": round(float(per_example.mean()), 6), "std": round(float(per_example.std(ddof=0)), 6)}
 
 
-def _compute_summary(df: pd.DataFrame, rouge_threshold: float = 0.5) -> dict:
+def _compute_summary(df: pd.DataFrame, rouge_threshold: float = 0.375) -> dict:
     has_rank_acc = "rank_acc" in df.columns and df["rank_acc"].notna().any()
     cross_template_metrics = [m for m in CROSS_TEMPLATE_METRIC_KEYS if m in df.columns and df[m].notna().any()]
     metric_cols = ["em", "rougeL"] + (["rank_acc"] if has_rank_acc else [])
@@ -227,7 +225,7 @@ def build_results(
     model_name: str | None,
     split: str,
     overwrite: bool = False,
-    rouge_threshold: float = 0.5,
+    rouge_threshold: float = 0.375,
     artifact_path: Path | None = None,
     template_mode: str = "all",
 ) -> tuple[pd.DataFrame, dict]:

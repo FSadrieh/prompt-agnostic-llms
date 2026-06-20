@@ -33,8 +33,10 @@ class Generator:
         if self._loaded_checkpoint_dir == checkpoint_dir:
             return
         if self._loaded_checkpoint_dir is not None:
-            del self.model
-            torch.cuda.empty_cache()
+            if hasattr(self, "model"):
+                del self.model
+            if torch.cuda.is_available() and self._device.type == "cuda":
+                torch.cuda.empty_cache()
         self.model = AutoModelForCausalLM.from_pretrained(checkpoint_dir, dtype=self._dtype).to(self._device)
         self.model.config.pad_token_id = self._tokenizer.pad_id
         self.model.config.eos_token_id = self._tokenizer.eos_id

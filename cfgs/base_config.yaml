@@ -78,7 +78,15 @@ drop_grads_pct: 0.0 # Drop 0.0 * 100% of gradients needs to be in [0.0, 1.0)
 trim_mode: dare # Select between 'random' (uniform), 'ties' (magnitude), and 'dare' (bernoulli, with rescaling)
 
 # Data arguments
-batch_mode: "batched" # Options: batched, all_shuffled, coin, single_<n>, one_at_a_time, all_in_one_batch, ppcl
+# Options: batched, all_shuffled, all_shuffled_<n>_templates, coin, single_<n>, single_random, single_specific,
+#          one_at_a_time, all_in_one_batch, ppcl
+# all_shuffled_<n>_templates: like all_shuffled but keeps only the first n templates per example (template-count sweep).
+# single_<n>: train on the n-th template of every dataset.
+# single_random: train on one template per dataset, chosen deterministically from `seed` (different datasets -> different templates).
+# single_specific: train on one template per dataset, read from `single_template_map` (e.g. worst/best template of each dataset).
+batch_mode: "batched"
+# Path to a JSON/YAML {dataset_name: template_name} mapping. Only used when batch_mode == single_specific.
+single_template_map: null
 train_template_mode: majority # Template mode for the training split. Options: 'majority', 'other', 'all', 'fixed_<n>'
 eval_template_mode: all # Template mode for the validation split. Options: 'majority', 'other', 'all', 'fixed_<n>'
 limit_samples_per_dataset_split: # Set to a positive integer to limit the number of samples per dataset. Only applied after shuffling.
@@ -143,3 +151,12 @@ sanity_check_dataloading: False
 ppcl:
   ce_loss_factor: 1.0
   js_loss_factor: 1.0
+
+coin:
+  # Which hidden-state position the contrastive loss pools:
+  #   lm   -> last real token (prompt+answer+eos), original CoIN behaviour
+  #   gen  -> last prompt token (just before the answer starts), the gen-mode margin position
+  #   both -> average of the contrastive losses at both positions
+  pool_mode: lm
+  temperature: 0.05
+  contrastive_loss_ratio: 1000.0

@@ -20,6 +20,7 @@ from src.data.utils import (
     check_error,
     get_individual_dataset_paths,
     get_processed_dataset_path,
+    is_all_shuffled_mode,
     log_done,
     try_to_load_dataset,
 )
@@ -89,8 +90,9 @@ class DataPreparer:
             "coin",
             "ppcl",
         }
-        if cfg.batch_mode not in batch_modes:
-            raise ValueError(f"batch_mode must be one of {batch_modes}.")
+        # 'all_shuffled_<n>_templates' caps the number of templates per example (see is_all_shuffled_mode).
+        if cfg.batch_mode not in batch_modes and not is_all_shuffled_mode(cfg.batch_mode):
+            raise ValueError(f"batch_mode must be one of {batch_modes} or 'all_shuffled_<n>_templates'.")
 
         if cfg.batch_mode == "coin" and cfg.train_batch_size % 4 != 0:
             raise ValueError(f"coin requires train_batch_size to be divisible by 4 found {cfg.train_batch_size}.")

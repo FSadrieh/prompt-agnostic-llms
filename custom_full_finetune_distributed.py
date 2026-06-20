@@ -380,6 +380,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
             eval_template_mode=cfg.eval_template_mode,
             batch_mode=cfg.batch_mode,
             limits=limits,
+            seed=self.seed,
+            single_template_map_path=cfg.get("single_template_map"),
         )
         self._dataloader, self._val_dataloader, self._test_dataloader = (
             dataloaders["train"],

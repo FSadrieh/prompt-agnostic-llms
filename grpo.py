@@ -158,12 +158,7 @@ def _assert_example_major(dataset: Dataset, num_templates: int) -> None:
 
 
 def _build_prompts(dataset: Dataset, box_prompt_location: str) -> Dataset:
-    """Append the boxed-answer instruction and build the final prompt.
-
-    Instruct models get chat messages (TRL applies the chat template itself). Base models get
-    the plain string — TRL skips the chat template for non-conversational prompts — because
-    chat markers like <|im_start|> are out-of-distribution for them.
-    """
+    """Append the boxed-answer instruction and build the final prompt."""
 
     def to_prompt(prompt: str) -> dict:
         if box_prompt_location == "system":
@@ -342,6 +337,12 @@ def train_trl(cfg: DictConfig) -> None:
         reward_weights=reward_weights,
         per_device_train_batch_size=cfg.train_micro_batch_size,
         per_device_eval_batch_size=cfg.val_batch_size,
+        use_vllm=cfg.grpo.use_vllm,
+        vllm_mode="colocate",
+        vllm_gpu_memory_utilization=cfg.grpo.vllm_gpu_memory_utilization,
+        vllm_max_model_length=cfg.grpo.vllm_max_model_length,
+        log_completions=cfg.log_completions,
+        num_completions_to_print=cfg.num_completions_to_print,
     )
 
     trainer_kwargs = dict(

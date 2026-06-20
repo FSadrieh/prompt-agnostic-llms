@@ -24,12 +24,12 @@ overwrite: False # src/data/prepare_grpo_data.py: whether to overwrite already-p
 
 # Only use parts of the datasets
 limit_samples_per_dataset_split: # Set to a positive integer to limit the number of samples per dataset. Only applied after shuffling.
-  - 10240 # train
-  - 512 # validation
+  - 256 # train
+  - 64 # validation
   - 0 # test
 
 # Model Arguments
-instruct: False # If True, uses the instruct version
+instruct: True # If True, uses the instruct version
 
 # Training
 epochs: 1
@@ -37,7 +37,7 @@ epochs: 1
 # batch_mode controls how prompt templates are arranged into GRPO training rows.
 # Options: single_<n>, one_at_a_time, all_in_one_batch
 batch_mode: one_at_a_time
-train_micro_batch_size: 64
+train_micro_batch_size: 8
 gradient_accumulation_steps: 4
 
 # Validation (reward eval)
@@ -47,6 +47,8 @@ val_batch_size: 32
 # Logging
 debug: False
 offline: False
+log_completions: True # Log a table of prompts/completions/rewards to wandb (and stdout if num_completions_to_print > 0)
+num_completions_to_print: 4 # Per logging step, also pretty-print this many completions to stdout (0/null to disable)
 metric_logger:
   _component_: torchtune.training.metric_logging.WandBLogger
   project: prompt-agnostic-llms
@@ -60,6 +62,12 @@ grpo:
   num_generations_eval: 1 # Completions per validation row during reward eval (TRL default would be num_generations)
   eval_examples_per_dataset: 8 # Reward eval uses the first n examples (x num_templates rows) per dataset
   max_completion_length: 512 # TRL default is 256, which cuts completions off before the box
-  format_reward_weight: 0.1 # If > 0, adds a weighted reward for producing any \boxed{} answer (cold-start help for base models)
+  format_reward_weight: 0.0 # If > 0, adds a weighted reward for producing any \boxed{} answer (cold-start help for base models)
 
-box_prompt_location: append # Where to put the box prompt, choices: append, prepend, system
+  # vLLM generation backend. Requires vllm installed in the env (see cloned vllm env).
+  # colocate mode runs vLLM on the same GPU(s) as training, so the two share GPU memory.
+  use_vllm: True # If True, generate completions with vLLM (5-20x faster than HF generate)
+  vllm_gpu_memory_utilization: 0.3 # Fraction of GPU pre-allocated to vLLM KV cache (rest is for training)
+  vllm_max_model_length: null # Cap KV cache to prompt + max_completion_length; null lets vLLM infer from the model config
+
+box_prompt_location: system # Where to put the box prompt, choices: append, prepend, system

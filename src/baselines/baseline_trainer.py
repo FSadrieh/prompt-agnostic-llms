@@ -25,20 +25,27 @@ class BaselineTrainer(FullFinetuneRecipeDistributed):
         super().setup(cfg)
         if self._compile_scale_grads:
             self._grad_scaler = torch.compile(self._grad_scaler, backend=self._compile_backend)
-        self._loss_train_fn = self.make_loss_fn(cfg.batch_mode)
+        self._loss_train_fn = self.make_loss_fn(cfg)
 
         self._ce_loss_factor = cfg.ppcl.ce_loss_factor
         self._js_loss_factor = cfg.ppcl.js_loss_factor
 
-    def make_loss_fn(self, batch_mode: str) -> torch.nn.Module:
+    def make_loss_fn(self, cfg: DictConfig) -> torch.nn.Module:
         def loss_fn(outputs: torch.Tensor, labels: torch.Tensor) -> dict[str, torch.Tensor]:
             return {"loss": self._loss_fn(outputs, labels)}
 
         def coin_loss_fn(outputs: torch.Tensor, labels: torch.Tensor) -> dict[str, torch.Tensor]:
             return self.coin_loss._coin_loss(outputs, labels)
 
-        if batch_mode == "coin":
-            self.coin_loss = CoinLoss(self._loss_fn)
+        if cfg.batch_mode == "coin":
+            coin_cfg = cfg.get("coin", {})
+            self.coin_loss = CoinLoss(
+                self._loss_fn,
+                ignore_index=self._ignore_index,
+                pool_mode=coin_cfg.get("pool_mode", "lm"),
+                temperature=coin_cfg.get("temperature", 0.05),
+                contrastive_loss_ratio=coin_cfg.get("contrastive_loss_ratio", 1000.0),
+            )
             return coin_loss_fn
         return loss_fn
 

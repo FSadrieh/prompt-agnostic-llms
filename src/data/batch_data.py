@@ -9,7 +9,9 @@ from print_on_steroids import logger
 from src.data.coin import prepare_coin_data
 from src.data.tokenizer import BaseTokenizer
 from src.data.utils import (
+    get_all_shuffled_template_limit,
     get_template_name_from_template_id,
+    is_all_shuffled_mode,
     log_done,
     log_error,
     make_labels,
@@ -68,9 +70,13 @@ class Batcher:
                 label_pad_token_id=self.label_pad_token_id,
                 eos_token_id=self._eos_token_id,
             )
-        elif data_args["batch_mode"] == "all_shuffled":
+        elif is_all_shuffled_mode(data_args["batch_mode"]):
             batched_dataset = self.batch_all_shuffled(
-                prepared_dataset, data_args["batch_size"], split == "train", batch_preprocessing_workers
+                prepared_dataset,
+                data_args["batch_size"],
+                split == "train",
+                batch_preprocessing_workers,
+                template_limit=get_all_shuffled_template_limit(data_args["batch_mode"]),
             )
         else:
             batched_dataset = prepared_dataset.map(
@@ -124,9 +130,10 @@ class Batcher:
         batch_size: int,
         is_training: bool,
         batch_preprocessing_workers: int,
+        template_limit: int | None = None,
     ) -> Dataset:
         separated_dataset = tokenized_dataset.map(
-            unpack_templates,
+            make_unpack_templates(template_limit),
             num_proc=batch_preprocessing_workers,
             desc="Unpacking templates",
             load_from_cache_file=False,
@@ -155,15 +162,26 @@ class Batcher:
         return dataset
 
 
-def unpack_templates(examples: dict) -> dict:
-    """Explode each multi-template example into one row per template."""
-    tokens_out, prompt_out, templates_out = [], [], []
-    for sample_tokens, sample_prompt, sample_templates in zip(examples["tokens"], examples["prompt"], examples["templates"]):
-        for tok, prom, tmpl in zip(sample_tokens, sample_prompt, sample_templates):
-            tokens_out.append(tok)
-            prompt_out.append(prom)
-            templates_out.append(tmpl)
-    return {"tokens": tokens_out, "prompt": prompt_out, "templates": templates_out}
+def make_unpack_templates(template_limit: int | None = None):
+    """Build the map function that explodes each multi-template example into one row per template.
+
+    template_limit caps how many templates per example are kept (the first `template_limit`); None keeps all.
+    This drives the 'all_shuffled_<n>_templates' modes used to study how the number of templates affects training.
+    """
+
+    def unpack_templates(examples: dict) -> dict:
+        tokens_out, prompt_out, templates_out = [], [], []
+        for sample_tokens, sample_prompt, sample_templates in zip(
+            examples["tokens"], examples["prompt"], examples["templates"]
+        ):
+            limit = len(sample_templates) if template_limit is None else min(template_limit, len(sample_templates))
+            for tok, prom, tmpl in zip(sample_tokens[:limit], sample_prompt[:limit], sample_templates[:limit]):
+                tokens_out.append(tok)
+                prompt_out.append(prom)
+                templates_out.append(tmpl)
+        return {"tokens": tokens_out, "prompt": prompt_out, "templates": templates_out}
+
+    return unpack_templates
 
 
 def make_all_shuffled_batch_function(

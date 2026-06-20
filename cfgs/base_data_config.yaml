@@ -45,4 +45,4 @@ limit_samples_per_dataset_split: # Set to a positive integer to limit the number
 #   4. fixed_<n>: Only use the first n templates. Enforces all datasets to have the same amount of templates.
 template_mode: majority
 
-batch_mode: batched # Options: batched, all_shuffled, coin, single_<n>, one_at_a_time, all_in_one_batch
+batch_mode: batched # Options: batched, all_shuffled, all_shuffled_<n>_templates, coin, single_<n>, one_at_a_time, all_in_one_batch

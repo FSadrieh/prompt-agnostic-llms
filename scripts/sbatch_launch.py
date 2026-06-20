@@ -14,6 +14,10 @@ MODEL_ARGS = {
 
 METHOD_ARGS = {
     "coin": ["src/baselines/baseline_trainer.py", {"batch_mode": "coin", "train_template_mode": "majority"}],
+    "coin_gen": [
+        "src/baselines/baseline_trainer.py",
+        {"batch_mode": "coin", "train_template_mode": "majority", "coin.pool_mode": "gen"},
+    ],
     "ppcl": [
         "src/baselines/baseline_trainer.py",
         {"batch_mode": "ppcl", "train_template_mode": "majority", "compile": "false"},
@@ -23,6 +27,34 @@ METHOD_ARGS = {
     "single_0": ["src/baselines/baseline_trainer.py", {"batch_mode": "single_0"}],
     "single_1": ["src/baselines/baseline_trainer.py", {"batch_mode": "single_1"}],
     "single_2": ["src/baselines/baseline_trainer.py", {"batch_mode": "single_2"}],
+    # One template per dataset chosen at random from the seed. train_template_mode=all so every template is a candidate.
+    "single_random": [
+        "src/baselines/baseline_trainer.py",
+        {"batch_mode": "single_random"},
+    ],
+    # One template per dataset read from selected_templates/<model>_{worst,best}.json (path injected in get_run_args).
+    "single_worst": [
+        "src/baselines/baseline_trainer.py",
+        {"batch_mode": "single_specific", "train_template_mode": "all"},
+    ],
+    "single_best": [
+        "src/baselines/baseline_trainer.py",
+        {"batch_mode": "single_specific", "train_template_mode": "all"},
+    ],
+    # Template-count sweep: single_random (1) -> 2 -> 3 -> all majority (all_shuffled) -> non-majority.
+    # all_shuffled* keeps the first n templates per example; prepare the matching data first (same template_mode).
+    "all_shuffled_2_templates": [
+        "src/baselines/baseline_trainer.py",
+        {"batch_mode": "all_shuffled_2_templates"},
+    ],
+    "all_shuffled_3_templates": [
+        "src/baselines/baseline_trainer.py",
+        {"batch_mode": "all_shuffled_3_templates"},
+    ],
+    "all_shuffled_non_majority": [
+        "src/baselines/baseline_trainer.py",
+        {"batch_mode": "all_shuffled", "train_template_mode": "all"},
+    ],
     "one_at_a_time": ["src/baselines/baseline_trainer.py", {"batch_mode": "one_at_a_time"}],
     "ties": [
         "custom_full_finetune_distributed.py",
@@ -31,6 +63,25 @@ METHOD_ARGS = {
     "dare_ties": [
         "custom_full_finetune_distributed.py",
         {"batch_mode": "ppcl", "gradient_aggregation_type": "sign_agreement", "drop_grads_pct": 0.2},
+    ],
+    "ties_all": [
+        "custom_full_finetune_distributed.py",
+        {
+            "batch_mode": "ppcl",
+            "gradient_aggregation_type": "sign_agreement",
+            "drop_grads_pct": 0.2,
+            "trim_mode": "ties",
+            "train_template_mode": "all",
+        },
+    ],
+    "dare_ties_all": [
+        "custom_full_finetune_distributed.py",
+        {
+            "batch_mode": "ppcl",
+            "gradient_aggregation_type": "sign_agreement",
+            "drop_grads_pct": 0.2,
+            "train_template_mode": "all",
+        },
     ],
 }
 
@@ -59,8 +110,14 @@ LR = {
 
 
 def get_lr(model_name: str, batch_mode: str) -> float:
-    if batch_mode.startswith("single") or batch_mode in ["all_shuffled", "all_in_one_batch", "one_at_a_time"]:
+    if batch_mode.startswith(("single", "all_shuffled")) or batch_mode in ["all_in_one_batch", "one_at_a_time"]:
         return LR[f"{model_name}_single"]
+    if batch_mode.startswith("coin"):
+        return LR[f"{model_name}_coin"]
+    if batch_mode.startswith("dare_ties"):
+        return LR[f"{model_name}_dare_ties"]
+    if batch_mode.startswith("ties"):
+        return LR[f"{model_name}_ties"]
 
     return LR[f"{model_name}_{batch_mode}"]
 
@@ -72,7 +129,10 @@ def get_run_args(model_name: str, batch_mode: str) -> tuple[int, str, dict]:
     extra_args = model_extra_args.copy()
     extra_args.update(mode_extra_args)
     extra_args["optimizer.lr"] = lr
-    if batch_mode in ("ties", "dare_ties") and num_gpus == 1:
+    if batch_mode in ("single_worst", "single_best"):
+        selection = batch_mode.split("_")[1]  # "worst" or "best"
+        extra_args["single_template_map"] = f"selected_templates/{model_name}_{selection}.json"
+    if (batch_mode.startswith("ties") or batch_mode.startswith("dare_ties")) and num_gpus == 1:
         num_gpus = 2
         extra_args["train_micro_batch_size"] = extra_args["train_micro_batch_size"] // 2
     return num_gpus, trainer, extra_args
