@@ -512,7 +512,7 @@ def main(cfg: DictConfig) -> None:
             {
                 "model_name": model_name,
                 "split": split,
-                "overwrite": False,
+                "overwrite": overwrite,
                 "template_mode": template_mode,
             },
         )

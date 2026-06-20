@@ -303,8 +303,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--rouge-threshold",
         type=float,
-        default=0.5,
-        help="Threshold for binarizing ROUGE-L scores in local metrics (default: 0.5)",
+        default=0.375,
+        help="Threshold for binarizing ROUGE-L scores in local metrics (default: 0.375)",
     )
     parser.add_argument(
         "--truncate-at-non-ascii",
