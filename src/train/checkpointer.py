@@ -311,8 +311,13 @@ class Checkpointer:
 
         # If we are currently testing the model we want to save for sure
         if val_mode == "test":
-            metric_filename = "test_on_val_metrics.json" if test_on_val_data else "test_metrics.json"
-            prediction_data_filename = "test_on_val_prediction_data.json" if test_on_val_data else "test_prediction_data.json"
+            # Suffix non-default template modes so e.g. a majority-template test does not overwrite the "all" results
+            template_mode = self._cfg.get("eval_template_mode", "all")
+            suffix = "" if template_mode == "all" else f"_{template_mode}"
+            metric_filename = f"test_on_val_metrics{suffix}.json" if test_on_val_data else f"test_metrics{suffix}.json"
+            prediction_data_filename = (
+                f"test_on_val_prediction_data{suffix}.json" if test_on_val_data else f"test_prediction_data{suffix}.json"
+            )
             save(metric_filename, prediction_data_filename)
         # Otherwise we only want to save after validation in training. We do not want to save into the base model checkpoint
         elif self.current_checkpoint_dir != self._base_checkpoint:

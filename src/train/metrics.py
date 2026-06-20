@@ -114,7 +114,11 @@ class Metrics:
         current_metrics.update(self._gradient_metrics)
         self._gradient_metrics = {}
         for key, value in current_metrics.items():
-            self._running_metrics[key] += value.detach().clone()
+            if isinstance(value, torch.Tensor):
+                value = value.detach().clone()
+            else:
+                value = torch.tensor(value, device=self._device)
+            self._running_metrics[key] += value
         if self._should_calculate_val_metrics:
             self._log_validation_batch()
         self._initialize_single_batch_metrics()
@@ -214,7 +218,7 @@ class Metrics:
         if self._calculate_js_div_and_hidden_sim:
             answer_mask = labels != -100
             lm_probs = per_example_avg_probs(
-                logits.detach().float().view(-1, logits.size(-1))[answer_mask.view(-1)],
+                logits.detach().view(-1, logits.size(-1))[answer_mask.view(-1)].float(),
                 answer_mask.sum(dim=1),
                 labels.size(0),
             ).cpu()

@@ -1,0 +1,73 @@
+# Base configuration for GRPO training (grpo.py + src/data/prepare_grpo_data.py, TRL-based RL training)
+#
+# REQUIRED: You must specify model_name and run_name
+# Example: python grpo.py --config cfgs/base_grpo_config.yaml model_name=Qwen-1.7B run_name=my-run
+# Available models: Llama-1B, Llama-8B, Qwen-1B, Qwen-1.7B, Qwen-8B
+model_name: null
+# The run_name is used for the wandb run name and checkpoint saving (artifacts/grpo/<run_name>).
+run_name: null
+
+project_dir: .
+data_dir: null # Optional override for the directory that contains <dataset_name>/..., relative paths resolve from project_dir.
+
+# Dataset
+dataset_name: master-thesis
+seed: 42
+preprocessing_workers: 8 # Used by src/data/prepare_grpo_data.py
+
+# src/data/prepare_grpo_data.py: which splits to render
+splits:
+  - train
+  - validation
+
+overwrite: False # src/data/prepare_grpo_data.py: whether to overwrite already-prepared GRPO datasets
+
+# Only use parts of the datasets
+limit_samples_per_dataset_split: # Set to a positive integer to limit the number of samples per dataset. Only applied after shuffling.
+  - 256 # train
+  - 64 # validation
+  - 0 # test
+
+# Model Arguments
+instruct: True # If True, uses the instruct version
+
+# Training
+epochs: 1
+
+# batch_mode controls how prompt templates are arranged into GRPO training rows.
+# Options: single_<n>, one_at_a_time, all_in_one_batch
+batch_mode: one_at_a_time
+train_micro_batch_size: 8
+gradient_accumulation_steps: 4
+
+# Validation (reward eval)
+run_val_every_n_steps: 1_000  # Change to an integer to enable validation every N steps
+val_batch_size: 32
+
+# Logging
+debug: False
+offline: False
+log_completions: True # Log a table of prompts/completions/rewards to wandb (and stdout if num_completions_to_print > 0)
+num_completions_to_print: 4 # Per logging step, also pretty-print this many completions to stdout (0/null to disable)
+metric_logger:
+  _component_: torchtune.training.metric_logging.WandBLogger
+  project: prompt-agnostic-llms
+  entity: transformersclub
+
+# GRPO-specific parameters
+# batch_mode is reused with the options: single_<n>, one_at_a_time, all_in_one_batch
+grpo:
+  num_templates: 4 # Fixed templates per dataset; must match the dataset built by src/data/prepare_grpo_data.py
+  num_generations: 8 # Group size G. In all_in_one_batch mode each example gets G/num_templates rollouts per template
+  num_generations_eval: 1 # Completions per validation row during reward eval (TRL default would be num_generations)
+  eval_examples_per_dataset: 8 # Reward eval uses the first n examples (x num_templates rows) per dataset
+  max_completion_length: 512 # TRL default is 256, which cuts completions off before the box
+  format_reward_weight: 0.0 # If > 0, adds a weighted reward for producing any \boxed{} answer (cold-start help for base models)
+
+  # vLLM generation backend. Requires vllm installed in the env (see cloned vllm env).
+  # colocate mode runs vLLM on the same GPU(s) as training, so the two share GPU memory.
+  use_vllm: True # If True, generate completions with vLLM (5-20x faster than HF generate)
+  vllm_gpu_memory_utilization: 0.3 # Fraction of GPU pre-allocated to vLLM KV cache (rest is for training)
+  vllm_max_model_length: null # Cap KV cache to prompt + max_completion_length; null lets vLLM infer from the model config
+
+box_prompt_location: system # Where to put the box prompt, choices: append, prepend, system

@@ -1,11 +1,26 @@
 import json
 import os
+import re
 import socket
 import time
 
 import torch
 from datasets import Dataset
 from print_on_steroids import logger
+
+# 'all_shuffled' uses every available template per example; 'all_shuffled_<n>_templates' caps it at n templates.
+_ALL_SHUFFLED_LIMIT_RE = re.compile(r"^all_shuffled_(\d+)_templates$")
+
+
+def is_all_shuffled_mode(batch_mode: str) -> bool:
+    """Whether batch_mode is 'all_shuffled' or a template-limited variant 'all_shuffled_<n>_templates'."""
+    return batch_mode == "all_shuffled" or _ALL_SHUFFLED_LIMIT_RE.match(batch_mode) is not None
+
+
+def get_all_shuffled_template_limit(batch_mode: str) -> int | None:
+    """Templates per example to keep for an all_shuffled mode. None ('all_shuffled') means keep all templates."""
+    match = _ALL_SHUFFLED_LIMIT_RE.match(batch_mode)
+    return int(match.group(1)) if match else None
 
 
 def get_individual_dataset_paths(
@@ -58,6 +73,24 @@ def get_processed_dataset_path(
         str(data_args["batch_size"]),
         "filtered",
         data_args["template_mode"],
+    )
+
+
+def get_grpo_dataset_path(
+    data_location: str,
+    dataset_name: str,
+    split: str,
+    limit: int | None,
+    num_templates: int,
+) -> str:
+    """Returns the path for the plain-text GRPO dataset produced by src/data/prepare_grpo_data.py."""
+    return os.path.join(
+        data_location,
+        "grpo",
+        dataset_name,
+        split,
+        str(limit) if limit else "full",
+        f"{num_templates}_templates",
     )
 
 

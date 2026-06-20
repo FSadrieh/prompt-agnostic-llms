@@ -3,6 +3,7 @@ import subprocess
 
 SWEEP_LR = [1e-5, 3e-5, 5e-5, 7e-5, 9e-5, 1e-4]
 SWEEP_JS = [1.0, 10.0, 100.0]
+TEST_TIME_LIMIT = "03:00:00"
 
 MODEL_ARGS = {
     "Llama-1B": [1, {"train_micro_batch_size": 64}],
@@ -12,13 +13,48 @@ MODEL_ARGS = {
 }
 
 METHOD_ARGS = {
-    "coin": ["src/baselines/baseline_trainer.py", {"batch_mode": "coin", "template_mode": "majority"}],
-    "ppcl": ["src/baselines/baseline_trainer.py", {"batch_mode": "ppcl", "template_mode": "majority", "compile": "false"}],
+    "coin": ["src/baselines/baseline_trainer.py", {"batch_mode": "coin", "train_template_mode": "majority"}],
+    "coin_gen": [
+        "src/baselines/baseline_trainer.py",
+        {"batch_mode": "coin", "train_template_mode": "majority", "coin.pool_mode": "gen"},
+    ],
+    "ppcl": [
+        "src/baselines/baseline_trainer.py",
+        {"batch_mode": "ppcl", "train_template_mode": "majority", "compile": "false"},
+    ],
     "all_shuffled": ["src/baselines/baseline_trainer.py", {"batch_mode": "all_shuffled"}],
     "all_in_one_batch": ["src/baselines/baseline_trainer.py", {"batch_mode": "all_in_one_batch"}],
     "single_0": ["src/baselines/baseline_trainer.py", {"batch_mode": "single_0"}],
-    "single_1": ["src/baselines/baseline_trainer.py", {"batch_mode": "single_0"}],
+    "single_1": ["src/baselines/baseline_trainer.py", {"batch_mode": "single_1"}],
     "single_2": ["src/baselines/baseline_trainer.py", {"batch_mode": "single_2"}],
+    # One template per dataset chosen at random from the seed. train_template_mode=all so every template is a candidate.
+    "single_random": [
+        "src/baselines/baseline_trainer.py",
+        {"batch_mode": "single_random"},
+    ],
+    # One template per dataset read from selected_templates/<model>_{worst,best}.json (path injected in get_run_args).
+    "single_worst": [
+        "src/baselines/baseline_trainer.py",
+        {"batch_mode": "single_specific", "train_template_mode": "all"},
+    ],
+    "single_best": [
+        "src/baselines/baseline_trainer.py",
+        {"batch_mode": "single_specific", "train_template_mode": "all"},
+    ],
+    # Template-count sweep: single_random (1) -> 2 -> 3 -> all majority (all_shuffled) -> non-majority.
+    # all_shuffled* keeps the first n templates per example; prepare the matching data first (same template_mode).
+    "all_shuffled_2_templates": [
+        "src/baselines/baseline_trainer.py",
+        {"batch_mode": "all_shuffled_2_templates"},
+    ],
+    "all_shuffled_3_templates": [
+        "src/baselines/baseline_trainer.py",
+        {"batch_mode": "all_shuffled_3_templates"},
+    ],
+    "all_shuffled_non_majority": [
+        "src/baselines/baseline_trainer.py",
+        {"batch_mode": "all_shuffled", "train_template_mode": "all"},
+    ],
     "one_at_a_time": ["src/baselines/baseline_trainer.py", {"batch_mode": "one_at_a_time"}],
     "ties": [
         "custom_full_finetune_distributed.py",
@@ -28,48 +64,77 @@ METHOD_ARGS = {
         "custom_full_finetune_distributed.py",
         {"batch_mode": "ppcl", "gradient_aggregation_type": "sign_agreement", "drop_grads_pct": 0.2},
     ],
+    "ties_all": [
+        "custom_full_finetune_distributed.py",
+        {
+            "batch_mode": "ppcl",
+            "gradient_aggregation_type": "sign_agreement",
+            "drop_grads_pct": 0.2,
+            "trim_mode": "ties",
+            "train_template_mode": "all",
+        },
+    ],
+    "dare_ties_all": [
+        "custom_full_finetune_distributed.py",
+        {
+            "batch_mode": "ppcl",
+            "gradient_aggregation_type": "sign_agreement",
+            "drop_grads_pct": 0.2,
+            "train_template_mode": "all",
+        },
+    ],
 }
 
 LR = {
     "Llama-1B_single": 5e-5,
     "Llama-1B_coin": 7e-5,
     "Llama-1B_ppcl": 3e-5,
-    "Llama-1B_ties": 5,  # TBD:
-    "Llama-1B_dare_ties": 5,  # TBD:
+    "Llama-1B_ties": 5e-5,
+    "Llama-1B_dare_ties": 5e-5,
     "Llama-8B_single": 5e-5,
     "Llama-8B_coin": 9e-5,
     "Llama-8B_ppcl": 1e-4,
-    "Llama-8B_ties": 5,  # TBD:
-    "Llama-8B_dare_ties": 5,  # TBD:
+    "Llama-8B_ties": 9e-5,
+    "Llama-8B_dare_ties": 9e-5,
     "Qwen-1B_single": 3e-5,
     "Qwen-1B_coin": 5e-5,
     "Qwen-1B_ppcl": 1e-5,
-    "Qwen-1B_ties": 5,  # TBD:
-    "Qwen-1B_dare_ties": 5,  # TBD:
+    "Qwen-1B_ties": 3e-5,
+    "Qwen-1B_dare_ties": 3e-5,
     "Qwen-8B_single": 1e-5,
     "Qwen-8B_coin": 5e-5,
     "Qwen-8B_ppcl": 1e-5,
-    "Qwen-8B_ties": 5,  # TBD:
-    "Qwen-8B_dare_ties": 5,  # TBD:
+    "Qwen-8B_ties": 1e-5,
+    "Qwen-8B_dare_ties": 1e-5,
 }
 
 
 def get_lr(model_name: str, batch_mode: str) -> float:
-    if batch_mode.startswith("single") or batch_mode in ["all_shuffled", "all_in_one_batch", "one_at_a_time"]:
+    if batch_mode.startswith(("single", "all_shuffled")) or batch_mode in ["all_in_one_batch", "one_at_a_time"]:
         return LR[f"{model_name}_single"]
+    if batch_mode.startswith("coin"):
+        return LR[f"{model_name}_coin"]
+    if batch_mode.startswith("dare_ties"):
+        return LR[f"{model_name}_dare_ties"]
+    if batch_mode.startswith("ties"):
+        return LR[f"{model_name}_ties"]
 
     return LR[f"{model_name}_{batch_mode}"]
 
 
-def get_run_args(model_name: str, batch_mode: str, is_test: bool) -> tuple[int, str, dict]:
+def get_run_args(model_name: str, batch_mode: str) -> tuple[int, str, dict]:
     num_gpus, model_extra_args = MODEL_ARGS[model_name]
     trainer, mode_extra_args = METHOD_ARGS[batch_mode]
     lr = get_lr(model_name, batch_mode)
     extra_args = model_extra_args.copy()
     extra_args.update(mode_extra_args)
     extra_args["optimizer.lr"] = lr
-    if is_test:
-        extra_args.update({"run_test": True, "eval_batches": 0, "resume_from_checkpoint": False})
+    if batch_mode in ("single_worst", "single_best"):
+        selection = batch_mode.split("_")[1]  # "worst" or "best"
+        extra_args["single_template_map"] = f"selected_templates/{model_name}_{selection}.json"
+    if (batch_mode.startswith("ties") or batch_mode.startswith("dare_ties")) and num_gpus == 1:
+        num_gpus = 2
+        extra_args["train_micro_batch_size"] = extra_args["train_micro_batch_size"] // 2
     return num_gpus, trainer, extra_args
 
 
@@ -78,8 +143,9 @@ def build_command(num_gpus: int, trainer_script: str, model_name: str, run_name:
     return f"tune run --nnodes 1 --nproc-per-node {num_gpus} {trainer_script} --config cfgs/base_config.yaml model_name={model_name} run_name={run_name} {extra_args_str}"  # noqa: E501
 
 
-def build_sbatch(run_name: str, num_gpus: int, command: str) -> str:
-    return f'sbatch --job-name={run_name} --gpus={num_gpus} slurm/sbatch/train.slurm "{command}"'
+def build_sbatch(job_name: str, num_gpus: int, command: str, time_limit: str | None = None) -> str:
+    time_arg = f" --time={time_limit}" if time_limit else ""
+    return f'sbatch --job-name={job_name} --gpus={num_gpus}{time_arg} slurm/sbatch/train.slurm "{command}"'
 
 
 def launch_run(command: str) -> None:
@@ -87,12 +153,12 @@ def launch_run(command: str) -> None:
     subprocess.run(command, shell=True, check=True)
 
 
-def sweep(model_name: str, batch_mode: str):
+def sweep(model_name: str, batch_mode: str, sweep_js: bool = False):
     sweep_extra_args = {"run_test_after_training": 0, "max_steps_per_epoch": 2000, "run_val_every_n_steps": 500}
-    num_gpus, trainer, extra_args = get_run_args(model_name, batch_mode, False)
+    num_gpus, trainer, extra_args = get_run_args(model_name, batch_mode)
     extra_args.update(sweep_extra_args)
-    # if batch_mode == "ppcl":
-    #     return js_sweep(extra_args, num_gpus, trainer, model_name)
+    if batch_mode == "ppcl" and sweep_js:
+        return js_sweep(extra_args, num_gpus, trainer, model_name)
     base_run_name = f"sweep_{model_name}_{batch_mode}"
     commands = []
     for lr in SWEEP_LR:
@@ -113,25 +179,41 @@ def js_sweep(extra_args: dict, num_gpus: int, trainer: str, model_name: str, lr:
     launch_run(build_sbatch(base_run_name, num_gpus, "\n".join(commands)))
 
 
-def run(model_name: str, batch_mode: str, is_test: bool):
-    num_gpus, trainer, extra_args = get_run_args(model_name, batch_mode, is_test)
+def run(model_name: str, batch_mode: str, mode: str):
+    num_gpus, trainer, extra_args = get_run_args(model_name, batch_mode)
     run_name = f"{model_name}_{batch_mode}"
+
+    if mode.startswith("test"):
+        job_name = f"{run_name}_test"
+        time_limit = TEST_TIME_LIMIT
+        extra_args.update({"run_test": True, "eval_batches": 0, "resume_from_checkpoint": False})
+        if mode == "test_maj":
+            extra_args.update({"eval_template_mode": "majority", "calculate_js_div_and_hidden_sim": True})
+            job_name = f"{job_name}_maj"
+    else:
+        job_name = run_name
+        time_limit = None
+
     command = build_command(num_gpus, trainer, model_name, run_name, extra_args)
-    launch_run(build_sbatch(run_name, num_gpus, command))
+    launch_run(build_sbatch(job_name, num_gpus, command, time_limit))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Launch a sweep of experiments using sbatch.")
-    parser.add_argument("mode", choices=["sweep", "run", "test"], help="Whether to run a sweep of experiments or a single run.")
+    parser.add_argument(
+        "mode",
+        choices=["sweep", "sweep_js", "run", "test", "test_maj"],
+        help="Whether to run a sweep of experiments or a single run.",
+    )
     parser.add_argument("model_name", help="Name of the model to train.")
     parser.add_argument("batch_mode", help="Batch mode to use for training.")
 
     args = parser.parse_args()
-    if args.mode == "sweep":
-        sweep(args.model_name, args.batch_mode)
+    if args.mode.startswith("sweep"):
+        sweep(args.model_name, args.batch_mode, args.mode == "sweep_js")
     else:
         if args.batch_mode == "all":
             for mode in METHOD_ARGS:
-                run(args.model_name, mode, args.mode == "test")
+                run(args.model_name, mode, args.mode)
         else:
-            run(args.model_name, args.batch_mode, args.mode == "test")
+            run(args.model_name, args.batch_mode, args.mode)

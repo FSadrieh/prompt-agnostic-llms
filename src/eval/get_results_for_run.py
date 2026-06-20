@@ -94,11 +94,9 @@ def _dataset_stats(template_means: pd.DataFrame, example_scores: pd.DataFrame, m
     grp_correct = correct.groupby(example_scores["example_id"])
     per_example_any = grp_correct.any()
     per_example_all = grp_correct.all()
-    per_example_frac = grp_correct.mean()
 
     local_variance = per_example_var.mean()
-    contested = (per_example_frac > 0) & (per_example_frac < 1)
-    conditional_local_variance = per_example_var[contested].mean() if contested.any() else None
+    conditional_local_variance = per_example_var[per_example_any].mean() if per_example_any.any() else None
 
     return {
         "avg": round(vals.mean(), 6),
@@ -126,7 +124,7 @@ def _per_example_stats(example_scores: pd.DataFrame, metric: str) -> dict | None
     return {"avg": round(float(per_example.mean()), 6), "std": round(float(per_example.std(ddof=0)), 6)}
 
 
-def _compute_summary(df: pd.DataFrame, rouge_threshold: float = 0.5) -> dict:
+def _compute_summary(df: pd.DataFrame, rouge_threshold: float = 0.375) -> dict:
     has_rank_acc = "rank_acc" in df.columns and df["rank_acc"].notna().any()
     cross_template_metrics = [m for m in CROSS_TEMPLATE_METRIC_KEYS if m in df.columns and df[m].notna().any()]
     metric_cols = ["em", "rougeL"] + (["rank_acc"] if has_rank_acc else [])
@@ -196,7 +194,7 @@ def resolve_run_spec(run_spec: str) -> tuple[str, Path | None]:
 
 
 def get_generation_results(
-    run_name: str, model_name: str | None, split: str, artifact_path: Path | None = None
+    run_name: str, model_name: str | None, split: str, artifact_path: Path | None = None, template_mode: str = "all"
 ) -> tuple[dict[str, Any], Path]:
     if artifact_path is not None:
         root_dir = artifact_path
@@ -204,10 +202,11 @@ def get_generation_results(
         root_dir = Path(f"{PROJECT_DIR}/artifacts/{model_name}/{run_name}")
     else:
         raise ValueError(f"Either artifact_path or model_name must be provided to locate artifacts for run '{run_name}'.")
+    suffix = "" if template_mode == "all" else f"_{template_mode}"
     if split == "test":
-        matches = glob(str(root_dir / "*/test_prediction_data.json"))
+        matches = glob(str(root_dir / f"*/test_prediction_data{suffix}.json"))
     else:
-        matches = glob(str(root_dir / "*/test_on_val_prediction_data.json"))
+        matches = glob(str(root_dir / f"*/test_on_val_prediction_data{suffix}.json"))
     if not matches:
         raise FileNotFoundError(f"No {split} prediction data found for run '{run_name}' at expected path: {root_dir}")
     if len(matches) > 1:
@@ -226,17 +225,22 @@ def build_results(
     model_name: str | None,
     split: str,
     overwrite: bool = False,
-    rouge_threshold: float = 0.5,
+    rouge_threshold: float = 0.375,
     artifact_path: Path | None = None,
+    template_mode: str = "all",
 ) -> tuple[pd.DataFrame, dict]:
-    out_dir = Path(PROJECT_DIR) / "results" / run_name / split
+    # Non-default template modes get their own namespace so they don't overwrite the "all" results
+    result_split = split if template_mode == "all" else f"{split}_{template_mode}"
+    out_dir = Path(PROJECT_DIR) / "results" / run_name / result_split
     parquet_path = out_dir / "scores.parquet"
     summary_path = out_dir / "summary.json"
 
     if not overwrite:
-        if results_exist_on_hf(run_name, split):
-            logger.info(f"Results for run '{run_name}' and split '{split}' found on Hugging Face Hub. Loading from there.")
-            df, summary = load_results_from_hf(run_name, split)
+        if results_exist_on_hf(run_name, result_split):
+            logger.info(
+                f"Results for run '{run_name}' and split '{result_split}' found on Hugging Face Hub. Loading from there."
+            )
+            df, summary = load_results_from_hf(run_name, result_split)
             out_dir.mkdir(parents=True, exist_ok=True)
             df.to_parquet(parquet_path, index=False)
             with open(summary_path, "w", encoding="utf-8") as f:
@@ -244,11 +248,11 @@ def build_results(
             return df, summary
 
         if parquet_path.exists() and summary_path.exists():
-            logger.info(f"Results for run '{run_name}' and split '{split}' found locally. Loading from there.")
+            logger.info(f"Results for run '{run_name}' and split '{result_split}' found locally. Loading from there.")
             df = pd.read_parquet(parquet_path)
             with open(summary_path, encoding="utf-8") as f:
                 summary = json.load(f)
-            upload_results_to_hf(df, summary, run_name, split)
+            upload_results_to_hf(df, summary, run_name, result_split)
             return df, summary
 
     if not model_name and artifact_path is None:
@@ -258,7 +262,9 @@ def build_results(
         )
     logger.info("Computing results from scratch...")
 
-    generation_results, source_file = get_generation_results(run_name, model_name, split, artifact_path=artifact_path)
+    generation_results, source_file = get_generation_results(
+        run_name, model_name, split, artifact_path=artifact_path, template_mode=template_mode
+    )
     enriched_payload, df = _calculate_scores(generation_results, run_name)
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -271,7 +277,7 @@ def build_results(
     with open(source_file, "w", encoding="utf-8") as f:
         json.dump(enriched_payload, f)
 
-    upload_results_to_hf(df, summary, run_name, split)
+    upload_results_to_hf(df, summary, run_name, result_split)
     return df, summary
 
 
@@ -289,10 +295,16 @@ def parse_args() -> argparse.Namespace:
         choices=["test", "val"],
     )
     parser.add_argument(
+        "--template-mode",
+        type=str,
+        default="all",
+        help="eval_template_mode the run was tested with. Non-default modes are stored under '<split>_<mode>'.",
+    )
+    parser.add_argument(
         "--rouge-threshold",
         type=float,
-        default=0.5,
-        help="Threshold for binarizing ROUGE-L scores in local metrics (default: 0.5)",
+        default=0.375,
+        help="Threshold for binarizing ROUGE-L scores in local metrics (default: 0.375)",
     )
     parser.add_argument(
         "--truncate-at-non-ascii",
@@ -312,6 +324,7 @@ def main() -> None:
         overwrite=args.overwrite,
         rouge_threshold=args.rouge_threshold,
         artifact_path=artifact_path,
+        template_mode=args.template_mode,
     )
 
 

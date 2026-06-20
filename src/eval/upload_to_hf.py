@@ -13,12 +13,8 @@ HF_RESULTS_REPO = f"{HF_MODELS_ORG}/pal-results"
 
 _CHECKPOINT_IGNORE_PATTERNS = [
     "training_state.pt",
-    "metrics.json",
-    "test_metrics.json",
-    "test_on_val_metrics.json",
-    "prediction_data.json",
-    "test_prediction_data.json",
-    "test_on_val_prediction_data.json",
+    "*metrics*.json",
+    "*prediction_data*.json",
     "original/*",
 ]
 

@@ -4,19 +4,49 @@
 # Usage: python src/eval/compare_runs.py --config cfgs/experiments.yaml [key=value ...]
 from __future__ import annotations
 
+import hashlib
+import json
 import sys
 import warnings
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from get_results_for_run import PROJECT_DIR, build_results, resolve_run_spec
 from omegaconf import DictConfig
 from print_on_steroids import logger
-from t0_heatmap import plot_t0_heatmap
-from t0_scatter_plot import plot_t0_scatter
 from torchtune import config
-from tqdm import tqdm
+
+from src.eval.get_results_for_run import PROJECT_DIR, build_results, resolve_run_spec
+from src.eval.t0_heatmap import plot_t0_heatmap
+from src.eval.t0_scatter_plot import plot_t0_scatter
+
+# Bootstrap configuration (module-level so the disk cache key can reference it).
+N_BOOTSTRAP = 9999
+BOOTSTRAP_ALPHA = 0.05 / 10
+BOOTSTRAP_SEED = 42
+
+# Significance groups are deterministic given the per-example scores, so cache them to disk and key
+# on a content hash. This keeps plot-styling iterations instant without ever serving stale results
+# (the hash changes whenever the underlying scores change).
+_BOOTSTRAP_CACHE_DIR = Path(PROJECT_DIR) / "results" / "comparisons" / "_bootstrap_cache"
+
+# Shared output dir for the paper figures, so the build_*_plot scripts don't dump PDFs into the cwd.
+PLOTS_DIR = Path(PROJECT_DIR) / "results" / "comparisons" / "plots"
+
+
+def resolve_plot_path(output: str | None, default_name: str) -> str:
+    """Resolve where a figure should be saved.
+
+    A bare filename (the script default, or a user-supplied ``output`` without a directory) is placed
+    in the shared plots dir under ``project_dir``; an ``output`` that includes a directory is respected
+    as-is. The parent directory is created if needed.
+    """
+    path = Path(output or default_name)
+    if path.parent == Path("."):
+        path = PLOTS_DIR / path.name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return str(path)
+
 
 # Cross-template per-example metrics: name -> (display label, higher_is_better)
 CROSS_TEMPLATE_METRICS: dict[str, tuple[str, bool]] = {
@@ -27,6 +57,13 @@ CROSS_TEMPLATE_METRICS: dict[str, tuple[str, bool]] = {
     "hidden_sim_margin_gen": ("hidden sim margin (gen)", True),
     "hidden_sim_margin_lm": ("hidden sim margin (lm)", True),
 }
+
+# Stats where a lower value indicates more robustness (less spread across templates).
+LOWER_IS_BETTER_STATS = {"local_variance", "conditional_local_variance"}
+
+# "Correctness" threshold per metric, matching get_results_for_run.py's _dataset_stats calls
+# (em/rank_acc use exact match, rougeL uses build_results' default rouge_threshold).
+CORRECTNESS_THRESHOLD = {"em": 1.0, "rank_acc": 1.0, "rougeL": 0.375}
 
 
 def load_runs(
@@ -47,13 +84,18 @@ def load_runs(
 # ── Bootstrap helpers ──────────────────────────────────────────────────────────
 
 
-def prepare_paired_data(merged_scores: pd.DataFrame, metric: str, aggregate: str) -> pd.DataFrame:
+def prepare_paired_data(merged_scores: pd.DataFrame, metric: str, aggregate: str, threshold: float = 1.0) -> pd.DataFrame:
     """
     1) Reduce templates → one score per (run, dataset, example), matching the summary statistic exactly
     2) Align runs (paired per example)
 
     For best_template/worst_template: pick the single template with the highest/lowest mean per
     (run, dataset), then use its per-example scores — identical to what the summary table reports.
+
+    For local_variance/conditional_local_variance: reduce templates to the per-example variance of
+    `metric` (matching `per_example_var` in get_results_for_run.py). conditional_local_variance is
+    further restricted to examples that are "solvable" (at least one template correct) in BOTH runs,
+    matching the `per_example_var[per_example_any]` selection in get_results_for_run.py.
     """
     if aggregate in ("best_template", "worst_template"):
         template_means = (
@@ -71,10 +113,21 @@ def prepare_paired_data(merged_scores: pd.DataFrame, metric: str, aggregate: str
             .mean()
             .reset_index()
         )
+    elif aggregate in ("local_variance", "conditional_local_variance"):
+        per_example_scores = merged_scores.groupby(["run", "dataset", "example_id"])[metric].var(ddof=0).reset_index()
+        if aggregate == "conditional_local_variance":
+            per_example_any = (
+                merged_scores.assign(_correct=merged_scores[metric] >= threshold)
+                .groupby(["run", "dataset", "example_id"])["_correct"]
+                .any()
+            )
+            solvable = per_example_any[per_example_any]
+            per_example_scores = per_example_scores.merge(
+                solvable.rename("_any").reset_index()[["run", "dataset", "example_id"]],
+                on=["run", "dataset", "example_id"],
+            )
     else:
         per_example_scores = merged_scores.groupby(["run", "dataset", "example_id"])[metric].mean().reset_index()
-
-    expected_n = len(per_example_scores) // 2
 
     pivoted = (
         per_example_scores.pivot(
@@ -86,11 +139,16 @@ def prepare_paired_data(merged_scores: pd.DataFrame, metric: str, aggregate: str
         .reset_index()
     )
 
-    if len(pivoted) != expected_n or len(pivoted) == 0:
-        warnings.warn(
-            f"Paired pivot dropped {expected_n - len(pivoted)} of {expected_n} expected examples "
-            f"because they are missing in at least one run. Runs: {pivoted.columns.tolist()}"
-        )
+    if aggregate == "conditional_local_variance":
+        if pivoted.empty:
+            warnings.warn(f"No examples are solvable in both runs for conditional_local_variance ({metric}).")
+    else:
+        expected_n = len(per_example_scores) // 2
+        if len(pivoted) != expected_n or len(pivoted) == 0:
+            warnings.warn(
+                f"Paired pivot dropped {expected_n - len(pivoted)} of {expected_n} expected examples "
+                f"because they are missing in at least one run. Runs: {pivoted.columns.tolist()}"
+            )
 
     return pivoted
 
@@ -111,33 +169,41 @@ def bootstrap_macro_diff(
     If higher_is_better is False (e.g. JS divergence, where lower is better), the sign of the
     difference is flipped so a positive result still means "run_A wins".
     """
-    n_bootstrap = 9999
-    alpha = 0.05
-    rng = np.random.default_rng(42)
+    rng = np.random.default_rng(BOOTSTRAP_SEED)
     sign = 1.0 if higher_is_better else -1.0
     dataset_ids = paired_scores_per_example["dataset"].unique()
 
-    dataset_scores = {d: paired_scores_per_example[paired_scores_per_example["dataset"] == d] for d in dataset_ids}
+    # Per-dataset signed per-example differences, as plain numpy arrays for vectorized resampling.
+    per_dataset_diffs = [
+        sign
+        * (
+            paired_scores_per_example.loc[paired_scores_per_example["dataset"] == d, run_A].to_numpy()
+            - paired_scores_per_example.loc[paired_scores_per_example["dataset"] == d, run_B].to_numpy()
+        )
+        for d in dataset_ids
+    ]
+    n_datasets = len(per_dataset_diffs)
 
-    observed_diff = sign * np.mean(
-        [np.mean(dataset_scores[d][run_A].values - dataset_scores[d][run_B].values) for d in dataset_ids]
-    )
+    observed_diff = float(np.mean([diff.mean() for diff in per_dataset_diffs]))
 
-    bootstrap_diffs = []
-    for _ in tqdm(range(n_bootstrap), desc=desc or f"{run_A} vs {run_B}", leave=False):
-        dataset_diffs = []
-        for d in dataset_ids:
-            scores = dataset_scores[d]
-            idx = rng.choice(len(scores), len(scores), replace=True)
-            dataset_diffs.append(sign * np.mean(scores[run_A].values[idx] - scores[run_B].values[idx]))
-        bootstrap_diffs.append(np.mean(dataset_diffs))
+    # Vectorized paired bootstrap: resample examples within each dataset, macro-average across datasets.
+    # Chunked over bootstrap replicates so peak memory stays bounded regardless of dataset size.
+    bootstrap_diffs = np.empty(N_BOOTSTRAP)
+    chunk = 2000
+    for start in range(0, N_BOOTSTRAP, chunk):
+        b = min(chunk, N_BOOTSTRAP - start)
+        acc = np.zeros(b)
+        for diff in per_dataset_diffs:
+            n = len(diff)
+            idx = rng.integers(0, n, size=(b, n))
+            acc += diff[idx].mean(axis=1)
+        bootstrap_diffs[start : start + b] = acc / n_datasets
 
-    bootstrap_diffs = np.array(bootstrap_diffs)
     # Pivotal (basic) bootstrap CI: one-sided bound at 1 - alpha
-    upper_pct = 100 * (1 - alpha)
+    upper_pct = 100 * (1 - BOOTSTRAP_ALPHA)
     ci_lower = 2 * observed_diff - np.percentile(bootstrap_diffs, upper_pct)
 
-    return ci_lower > 0
+    return bool(ci_lower > 0)
 
 
 def _fmt(v) -> str:
@@ -195,8 +261,12 @@ def _build_markdown_table_overall(
             _fmt(summary_df.loc[run_name, f"{metric}_solvability"]),
             _fmt(summary_df.loc[run_name, f"{metric}_robustness_rate"]),
             _fmt(summary_df.loc[run_name, f"{metric}_conditional_robustness"]),
-            _fmt(summary_df.loc[run_name, f"{metric}_local_variance"]),
-            _fmt(summary_df.loc[run_name, f"{metric}_conditional_local_variance"]),
+            _fmt_best(summary_df.loc[run_name, f"{metric}_local_variance"], run_name, best_groups["local_variance"]),
+            _fmt_best(
+                summary_df.loc[run_name, f"{metric}_conditional_local_variance"],
+                run_name,
+                best_groups["conditional_local_variance"],
+            ),
         ]
         for m in present_cross_metrics:
             row.append(_fmt_best(summary_df.loc[run_name, f"{m}_avg"], run_name, cross_best_groups.get(m, set())))
@@ -218,18 +288,68 @@ def _save_markdown_table(metric, headers: list[str], data_rows: list[list[str]],
     print(f"Saved to {output_path}")
 
 
+def _bootstrap_cache_key(
+    split: str,
+    template_mode: str,
+    stat: str,
+    metric: str,
+    summary_df: pd.DataFrame,
+    merged_scores: pd.DataFrame,
+    higher_is_better: bool,
+) -> str:
+    """Content hash of everything the significance group depends on: the per-example scores of the
+    runs under comparison, the summary ordering used to pick the best run, and the bootstrap config."""
+    runs = sorted(summary_df.index.tolist())
+    sub = (
+        merged_scores.loc[merged_scores["run"].isin(runs), ["run", "dataset", "template", "example_id", metric]]
+        .sort_values(["run", "dataset", "template", "example_id"])
+        .reset_index(drop=True)
+    )
+    scores_digest = hashlib.sha1(pd.util.hash_pandas_object(sub, index=False).to_numpy().tobytes()).hexdigest()
+
+    order = {run: (None if pd.isna(v) else round(float(v), 8)) for run, v in summary_df[f"{metric}_{stat}"].items()}
+    order_digest = hashlib.sha1(json.dumps(order, sort_keys=True).encode()).hexdigest()[:12]
+
+    return (
+        f"{split}_{template_mode}_{metric}__{stat}__hib{int(higher_is_better)}__n{N_BOOTSTRAP}__a{BOOTSTRAP_ALPHA}"
+        f"__{scores_digest}__{order_digest}"
+    )
+
+
 def get_bootstrap_results(
-    stat: str, metric: str, summary_df: pd.DataFrame, merged_scores: pd.DataFrame, higher_is_better: bool = True
+    split: str,
+    template_mode: str,
+    stat: str,
+    metric: str,
+    summary_df: pd.DataFrame,
+    merged_scores: pd.DataFrame,
+    higher_is_better: bool = True,
+    threshold: float = 1.0,
+    overwrite_significance: bool = False,
 ) -> set[str]:
     sorted_runs = summary_df[f"{metric}_{stat}"].dropna().sort_values(ascending=not higher_is_better).index.tolist()
     if not sorted_runs:
         return set()
+
+    cache_key = _bootstrap_cache_key(split, template_mode, stat, metric, summary_df, merged_scores, higher_is_better)
+    cache_path = _BOOTSTRAP_CACHE_DIR / f"{cache_key}.json"
+    if not overwrite_significance and cache_path.exists():
+        try:
+            logger.info(f"Loaded CIs from {cache_path}")
+            return set(json.loads(cache_path.read_text(encoding="utf-8")))
+        except (json.JSONDecodeError, OSError):
+            logger.warning(f"Ignoring unreadable bootstrap cache file {cache_path}; recomputing.")
+
+    logger.info(f"Computing CIs and caching to {cache_path}")
     best_run = sorted_runs[0]
     best_group = {best_run}
 
     for other_run in sorted_runs[1:]:
         run_scores = merged_scores[merged_scores["run"].isin([best_run, other_run])]
-        paired_scores = prepare_paired_data(run_scores, metric, stat)
+        paired_scores = prepare_paired_data(run_scores, metric, stat, threshold=threshold)
+        if paired_scores.empty:
+            best_group.add(other_run)
+            continue
         best_is_better = bootstrap_macro_diff(
             paired_scores,
             best_run,
@@ -239,6 +359,9 @@ def get_bootstrap_results(
         )
         if not best_is_better:
             best_group.add(other_run)
+
+    _BOOTSTRAP_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cache_path.write_text(json.dumps(sorted(best_group)), encoding="utf-8")
 
     return best_group
 
@@ -253,13 +376,18 @@ def _check(output_path: Path, overwrite: bool) -> bool:
 def build_table(
     runs: dict[str, tuple[pd.DataFrame, dict]],
     split: str,
+    template_mode: str,
     overwrite: bool,
     metric: str,
     per_dataset: bool,
     label: str,
     calculate_ci: bool = True,
+    overwrite_significance: bool = False,
 ) -> Path:
-    comparison_dir = Path(PROJECT_DIR) / "results" / "comparisons" / metric / split
+    # Output is namespaced by template mode so non-default modes don't clobber the "all" tables,
+    # but the bootstrap cache keys off the raw split so they match build_paper_plot.py and are shared.
+    result_split = split if template_mode == "all" else f"{split}_{template_mode}"
+    comparison_dir = Path(PROJECT_DIR) / "results" / "comparisons" / metric / result_split
     comparison_dir.mkdir(parents=True, exist_ok=True)
 
     base_output_path = comparison_dir / f"{label}.md"
@@ -275,9 +403,7 @@ def build_table(
         "local_variance",
         "conditional_local_variance",
     ]
-    no_ci_stats = {
-        "std", "solvability", "robustness_rate", "conditional_robustness", "local_variance", "conditional_local_variance"
-    }  # fmt: skip
+    no_ci_stats = {"std", "solvability", "robustness_rate", "conditional_robustness"}
     run_names = list(runs.keys())
     if per_dataset:
         avg_output_path = base_output_path.with_name(base_output_path.stem + "_per_dataset_avg" + base_output_path.suffix)
@@ -332,14 +458,32 @@ def build_table(
     best_groups: dict[str, set[str]] = {stat: set() for stat in stats if stat not in no_ci_stats}
     cross_best_groups: dict[str, set[str]] = {}
     if calculate_ci:
+        threshold = CORRECTNESS_THRESHOLD.get(metric, 1.0)
         for stat in stats:
             if stat in no_ci_stats:
                 continue
-            best_groups[stat] = get_bootstrap_results(stat, metric, summary_df, merged_scores)
+            best_groups[stat] = get_bootstrap_results(
+                split,
+                template_mode,
+                stat,
+                metric,
+                summary_df,
+                merged_scores,
+                higher_is_better=stat not in LOWER_IS_BETTER_STATS,
+                threshold=threshold,
+                overwrite_significance=overwrite_significance,
+            )
         for cross_metric, (_, higher_is_better) in CROSS_TEMPLATE_METRICS.items():
             if f"{cross_metric}_avg" in summary_df.columns:
                 cross_best_groups[cross_metric] = get_bootstrap_results(
-                    "avg", cross_metric, summary_df, merged_scores, higher_is_better=higher_is_better
+                    split,
+                    template_mode,
+                    "avg",
+                    cross_metric,
+                    summary_df,
+                    merged_scores,
+                    higher_is_better=higher_is_better,
+                    overwrite_significance=overwrite_significance,
                 )
 
     _build_markdown_table_overall(summary_df, metric, best_groups, cross_best_groups, base_output_path)
@@ -355,7 +499,9 @@ def main(cfg: DictConfig) -> None:
     split: str = cfg.get("split", "test")
     per_dataset: bool = cfg.get("per_dataset", False)
     calculate_ci: bool = cfg.get("calculate_ci", True)
+    overwrite_significance: bool = cfg.get("overwrite_significance", False)
     baseline_method: str = cfg.get("baseline_method", "single_1")
+    template_mode: str = cfg.get("template_mode", "all")
     assert split in ["test", "val"], "Wrong split given. Choose between test and val"
 
     for model_name in model_names:
@@ -367,12 +513,23 @@ def main(cfg: DictConfig) -> None:
                 "model_name": model_name,
                 "split": split,
                 "overwrite": overwrite,
+                "template_mode": template_mode,
             },
         )
         if len(runs) < 2:
             warnings.warn(f"Fewer than 2 runs found for model '{model_name}', skipping comparison.")
             continue
-        table_path = build_table(runs, split, overwrite, metric, per_dataset, label=model_name, calculate_ci=calculate_ci)
+        table_path = build_table(
+            runs,
+            split,
+            template_mode,
+            overwrite,
+            metric,
+            per_dataset,
+            label=model_name,
+            calculate_ci=calculate_ci,
+            overwrite_significance=overwrite_significance,
+        )
         scatter_path = table_path.with_suffix(".png")
         plot_t0_scatter(runs, output_path=scatter_path, split=split, metric=metric)
         heatmap_path = table_path.with_name(table_path.stem + "_heatmap.png")
