@@ -1,22 +1,24 @@
 # Experiment configuration for compare_runs.py
 # Example: python src/eval/compare_runs.py --config cfgs/experiments.yaml metric=rougeL overwrite=True
+experiment_name: template_num
 model_names:
   - Llama-1B
-  - Llama-8B
   - Qwen-1B
-  - Qwen-8B
 
 methods:
-  - coin
-  - ppcl
-  - all_shuffled
-  - all_in_one_batch
   - single_0
   - single_1
   - single_2
-  - one_at_a_time
-  - ties
-  - dare_ties
+  - single_random
+  - single_random_long
+  - all_shuffled_2_templates
+  - all_shuffled_3_templates 
+  - all_shuffled
+  - all_shuffled_non_majority
+  - single_worst
+  - single_best
+
+
 
 # Compare settings (all overridable via CLI key=value)
 baseline_method: single_0

@@ -64,25 +64,6 @@ METHOD_ARGS = {
         "custom_full_finetune_distributed.py",
         {"batch_mode": "ppcl", "gradient_aggregation_type": "sign_agreement", "drop_grads_pct": 0.2},
     ],
-    "ties_all": [
-        "custom_full_finetune_distributed.py",
-        {
-            "batch_mode": "ppcl",
-            "gradient_aggregation_type": "sign_agreement",
-            "drop_grads_pct": 0.2,
-            "trim_mode": "ties",
-            "train_template_mode": "all",
-        },
-    ],
-    "dare_ties_all": [
-        "custom_full_finetune_distributed.py",
-        {
-            "batch_mode": "ppcl",
-            "gradient_aggregation_type": "sign_agreement",
-            "drop_grads_pct": 0.2,
-            "train_template_mode": "all",
-        },
-    ],
 }
 
 LR = {

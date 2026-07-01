@@ -700,14 +700,14 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
                 pooled_hidden_lm,
                 pooled_hidden_gen,
             )
-            if self._do_gradient_manipulation and is_train:
+            if self._do_gradient_manipulation:
                 current_loss.backward()
                 self._gradients.get_gradients(self._model_module)
                 # We remove the gradients from the model to avoid accumulation across templates
                 # We will reapply them later
                 self._optimizer.zero_grad(set_to_none=True)
 
-        if self._do_gradient_manipulation and is_train:
+        if self._do_gradient_manipulation:
             self._gradients.aggregate_gradients(is_train)
         self._metrics.log_batch_metrics()
 
@@ -735,7 +735,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         ):
             if batch_idx >= eval_batches:
                 break
-            with torch.no_grad():
+            context = torch.enable_grad() if self._do_gradient_manipulation else torch.no_grad()
+            with context:
                 self._val_step_fn(template_grouped_batches, is_train=False)
 
         self._model.train()

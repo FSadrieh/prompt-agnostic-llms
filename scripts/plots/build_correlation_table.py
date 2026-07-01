@@ -13,14 +13,12 @@ and each is produced once per y_metric (rougeL, rank_acc) -> 4 tables total.
 
 Within one table:
     rows    = model x view (view: prompt = generation-time, label = teacher-forced)
-    columns = split (test/val) x y_stat (avg/clv), each holding rho with all methods
-              and rho with the outlier method excluded (coin for margin, ppcl for js_div,
-              matching build_margin_accuracy_plot.py's OUTLIER_METHOD)
+    columns = split (test/val) x y_stat (avg/clv), each holding rho across all methods
 
 Usage:
-    python src/eval/build_correlation_table.py --config cfgs/experiments.yaml
-    python src/eval/build_correlation_table.py --config cfgs/experiments.yaml y_metrics=[rougeL]
-    python src/eval/build_correlation_table.py --config cfgs/experiments.yaml output_dir=results/tables
+    python scripts/plots/build_correlation_table.py --config cfgs/main_experiments.yaml
+    python scripts/plots/build_correlation_table.py --config cfgs/main_experiments.yaml y_metrics=[rougeL]
+    python scripts/plots/build_correlation_table.py --config cfgs/main_experiments.yaml output_dir=results/tables
 """
 
 from __future__ import annotations
@@ -35,23 +33,26 @@ import pandas as pd
 from omegaconf import DictConfig
 from torchtune import config
 
+# Canonical names from labels.py. This is .tex compiled with the paper preamble, so it uses the
+# actual macros (\LlamaI{}, $\mathrm{JS}$, ...), not the rendered forms the figures use.
+from scripts.plots.labels import MODEL_MACROS, VIEW_LABELS, X_METRIC_MACROS
 from src.eval.compare_runs import load_runs
 
-# x_metric -> (cross-template metric key prefix, outlier method excluded from "no outlier" rho)
-X_METRICS: dict[str, tuple[str, str]] = {
-    "margin": ("hidden_sim_margin", "coin"),
-    "js_div": ("js_div", "ppcl"),
+# x_metric -> cross-template metric key prefix
+X_METRICS: dict[str, str] = {
+    "margin": "hidden_sim_margin",
+    "js_div": "js_div",
 }
-X_METRIC_LABELS: dict[str, str] = {"margin": "hidden-state margin", "js_div": "JS divergence"}
-
-# view key in the metric name -> display label
-VIEW_LABELS: dict[str, str] = {"gen": "prompt", "lm": "label"}
+# x-metric symbols (X_METRIC_MACROS) and gen/lm -> prompt/label (VIEW_LABELS) live in labels.py.
 
 Y_STAT_KEY: dict[str, str] = {"avg": "avg", "clv": "conditional_local_variance"}
-Y_METRIC_LABELS: dict[str, str] = {"rougeL": "ROUGE-L", "rank_acc": "Logit ranking acc."}
 
 SPLITS = ["test", "val"]
 Y_STATS = ["avg", "clv"]
+
+# Single-template methods are always poor performers; they are excluded from the entries
+# and the Spearman rho so the correlation reflects only the genuinely competitive methods.
+SINGLE_METHODS = {"single_0", "single_1", "single_2"}
 
 
 def _spearman(x: np.ndarray, y: np.ndarray) -> float:
@@ -61,18 +62,13 @@ def _spearman(x: np.ndarray, y: np.ndarray) -> float:
     return float(np.corrcoef(rx, ry)[0, 1])
 
 
-def _rho_pair(entries: list[dict], outlier_method: str) -> tuple[Optional[float], Optional[float]]:
-    """(rho with all methods, rho excluding outlier_method); None if too few points."""
+def _rho(entries: list[dict]) -> Optional[float]:
+    """Spearman rho across all methods; None if too few points."""
     if len(entries) < 2:
-        return None, None
+        return None
     xs = np.array([e["x"] for e in entries])
     ys = np.array([e["y"] for e in entries])
-    rho_all = _spearman(xs, ys)
-    others = [e for e in entries if e["method"] != outlier_method]
-    rho_no_outlier = (
-        _spearman(np.array([e["x"] for e in others]), np.array([e["y"] for e in others])) if len(others) >= 2 else None
-    )
-    return rho_all, rho_no_outlier
+    return _spearman(xs, ys)
 
 
 def _collect_entries(
@@ -105,11 +101,11 @@ def build_table(
     template_mode: str,
     overwrite: bool,
 ) -> pd.DataFrame:
-    """Rows: (model, view). Columns: MultiIndex (split, y_stat, rho_kind)."""
-    x_prefix, outlier_method = X_METRICS[x_kind]
+    """Rows: (model, view). Columns: MultiIndex (split, y_stat)."""
+    x_prefix = X_METRICS[x_kind]
     views = ["gen", "lm"]
 
-    columns = pd.MultiIndex.from_product([SPLITS, Y_STATS, ["all", "no_outlier"]], names=["split", "y_stat", "rho"])
+    columns = pd.MultiIndex.from_product([SPLITS, Y_STATS], names=["split", "y_stat"])
     row_index = pd.MultiIndex.from_product([model_names, views], names=["model", "view"])
     table = pd.DataFrame(index=row_index, columns=columns, dtype=float)
 
@@ -131,16 +127,14 @@ def build_table(
                     entries = _collect_entries(runs, model_name, methods, x_metric_key, y_metric, Y_STAT_KEY[y_stat])
                     if not entries:
                         continue
-                    rho_all, rho_no_outlier = _rho_pair(entries, outlier_method)
-                    table.loc[(model_name, view), (split, y_stat, "all")] = rho_all
-                    table.loc[(model_name, view), (split, y_stat, "no_outlier")] = rho_no_outlier
+                    table.loc[(model_name, view), (split, y_stat)] = _rho(entries)
 
     table = table.dropna(how="all")
     return table
 
 
-def to_latex(table: pd.DataFrame, x_kind: str, y_metric: str, outlier_method: str) -> str:
-    """Booktabs LaTeX with split/y_stat header groups; rho_all and rho_no_outlier as adjacent columns.
+def to_latex(table: pd.DataFrame, x_kind: str, y_metric: str) -> str:
+    """Booktabs LaTeX with split/y_stat header groups; one rho column per (split, y_stat).
 
     Splits with no data at all (e.g. val for rank_acc, which is never computed) are dropped so the
     table carries no all-empty columns. A trailing aggregate row reports the mean |rho| per column
@@ -150,53 +144,45 @@ def to_latex(table: pd.DataFrame, x_kind: str, y_metric: str, outlier_method: st
     y_stats = Y_STATS
 
     lines: list[str] = []
-    lines.append("\\begin{tabular}{ll" + "rr" * (len(splits) * len(y_stats)) + "}")
+    lines.append("\\begin{tabular}{ll" + "r" * (len(splits) * len(y_stats)) + "}")
     lines.append("\\toprule")
 
     # Header row 1: split groups
     header1 = ["", ""]
     for split in splits:
-        header1.append(f"\\multicolumn{{{2 * len(y_stats)}}}{{c}}{{{split}}}")
+        header1.append(f"\\multicolumn{{{len(y_stats)}}}{{c}}{{{split}}}")
     lines.append(" & ".join(header1) + " \\\\")
     cmid = []
     col = 3
     for _ in splits:
-        cmid.append(f"\\cmidrule(lr){{{col}-{col + 2 * len(y_stats) - 1}}}")
-        col += 2 * len(y_stats)
+        cmid.append(f"\\cmidrule(lr){{{col}-{col + len(y_stats) - 1}}}")
+        col += len(y_stats)
     lines.append("".join(cmid))
 
     # Header row 2: y_stat groups
     header2 = ["", ""]
     for _ in splits:
         for y_stat in y_stats:
-            header2.append(f"\\multicolumn{{2}}{{c}}{{{y_stat}}}")
+            header2.append(f"\\multicolumn{{1}}{{c}}{{{y_stat}}}")
     lines.append(" & ".join(header2) + " \\\\")
-    cmid = []
-    col = 3
-    for _ in splits:
-        for _ in y_stats:
-            cmid.append(f"\\cmidrule(lr){{{col}-{col + 1}}}")
-            col += 2
-    lines.append("".join(cmid))
 
-    # Header row 3: rho_all / rho_no_outlier
+    # Header row 3: rho column
     header3 = ["model", "view"]
     for _ in splits:
         for _ in y_stats:
-            header3 += ["$\\rho$", f"$\\rho_{{\\setminus {outlier_method}}}$"]
+            header3.append("$\\rho$")
     lines.append(" & ".join(header3) + " \\\\")
     lines.append("\\midrule")
 
     prev_model = None
     for (model_name, view), row in table.iterrows():
-        model_cell = model_name if model_name != prev_model else ""
+        model_cell = MODEL_MACROS.get(model_name, model_name) if model_name != prev_model else ""
         prev_model = model_name
         cells = [model_cell, VIEW_LABELS.get(view, view)]
         for split in splits:
             for y_stat in y_stats:
-                for rho_kind in ["all", "no_outlier"]:
-                    val = row.get((split, y_stat, rho_kind))
-                    cells.append(f"{val:+.2f}" if pd.notna(val) else "--")
+                val = row.get((split, y_stat))
+                cells.append(f"{val:+.2f}" if pd.notna(val) else "--")
         lines.append(" & ".join(cells) + " \\\\")
 
     # Aggregate row: mean |rho| per column across all (model, view) rows.
@@ -204,9 +190,8 @@ def to_latex(table: pd.DataFrame, x_kind: str, y_metric: str, outlier_method: st
     agg_cells = ["\\multicolumn{2}{l}{mean $|\\rho|$}"]
     for split in splits:
         for y_stat in y_stats:
-            for rho_kind in ["all", "no_outlier"]:
-                col = table[(split, y_stat, rho_kind)].abs()
-                agg_cells.append(f"{col.mean():.2f}" if col.notna().any() else "--")
+            col = table[(split, y_stat)].abs()
+            agg_cells.append(f"{col.mean():.2f}" if col.notna().any() else "--")
     lines.append(" & ".join(agg_cells) + " \\\\")
 
     lines.append("\\bottomrule")
@@ -227,30 +212,27 @@ def to_overview_latex(tables: dict[str, pd.DataFrame]) -> str:
     y_stats = Y_STATS
 
     lines: list[str] = []
-    lines.append("\\begin{tabular}{ll" + "rr" * (len(splits) * len(y_stats)) + "}")
+    lines.append("\\begin{tabular}{ll" + "r" * (len(splits) * len(y_stats)) + "}")
     lines.append("\\toprule")
 
-    header1 = ["", ""] + [f"\\multicolumn{{{2 * len(y_stats)}}}{{c}}{{{s}}}" for s in splits]
+    header1 = ["", ""] + [f"\\multicolumn{{{len(y_stats)}}}{{c}}{{{s}}}" for s in splits]
     lines.append(" & ".join(header1) + " \\\\")
     cmid, col = [], 3
     for _ in splits:
-        cmid.append(f"\\cmidrule(lr){{{col}-{col + 2 * len(y_stats) - 1}}}")
-        col += 2 * len(y_stats)
+        cmid.append(f"\\cmidrule(lr){{{col}-{col + len(y_stats) - 1}}}")
+        col += len(y_stats)
     lines.append("".join(cmid))
 
-    header2 = ["", ""] + [f"\\multicolumn{{2}}{{c}}{{{ys}}}" for _ in splits for ys in y_stats]
-    lines.append(" & ".join(header2) + " \\\\")
-    cmid, col = [], 3
+    header2 = ["", ""]
     for _ in splits:
-        for _ in y_stats:
-            cmid.append(f"\\cmidrule(lr){{{col}-{col + 1}}}")
-            col += 2
-    lines.append("".join(cmid))
+        for y_stat in y_stats:
+            header2.append(f"\\multicolumn{{1}}{{c}}{{{y_stat}}}")
+    lines.append(" & ".join(header2) + " \\\\")
 
     header3 = ["metric", "readout"]
     for _ in splits:
         for _ in y_stats:
-            header3 += ["$\\overline{\\rho}$", "$\\overline{\\rho}_{\\setminus o}$"]
+            header3.append("$\\overline{\\rho}$")
     lines.append(" & ".join(header3) + " \\\\")
     lines.append("\\midrule")
 
@@ -258,14 +240,13 @@ def to_overview_latex(tables: dict[str, pd.DataFrame]) -> str:
         prev_metric = None
         for view in ["gen", "lm"]:
             view_rows = table.xs(view, level="view")
-            metric_cell = X_METRIC_LABELS[x_kind] if x_kind != prev_metric else ""
+            metric_cell = X_METRIC_MACROS[x_kind] if x_kind != prev_metric else ""
             prev_metric = x_kind
             cells = [metric_cell, VIEW_LABELS.get(view, view)]
             for split in splits:
                 for y_stat in y_stats:
-                    for rho_kind in ["all", "no_outlier"]:
-                        col_vals = view_rows[(split, y_stat, rho_kind)]
-                        cells.append(f"{col_vals.mean():+.2f}" if col_vals.notna().any() else "--")
+                    col_vals = view_rows[(split, y_stat)]
+                    cells.append(f"{col_vals.mean():+.2f}" if col_vals.notna().any() else "--")
             lines.append(" & ".join(cells) + " \\\\")
 
     lines.append("\\bottomrule")
@@ -275,8 +256,9 @@ def to_overview_latex(tables: dict[str, pd.DataFrame]) -> str:
 
 @config.parse
 def main(cfg: DictConfig) -> None:
+    experiment_name: str = cfg.get("experiment_name", "default")
     model_names: list[str] = list(cfg.model_names)
-    methods: list[str] = list(cfg.methods)
+    methods: list[str] = [m for m in cfg.methods if m not in SINGLE_METHODS]
     overwrite: bool = cfg.get("overwrite", False)
     y_metrics: list[str] = list(cfg.get("y_metrics", ["rougeL", "rank_acc"]))
     overview_metric: str = cfg.get("overview_metric", "rougeL")
@@ -289,14 +271,13 @@ def main(cfg: DictConfig) -> None:
 
     overview_tables: dict[str, pd.DataFrame] = {}
     for x_kind in X_METRICS:
-        _, outlier_method = X_METRICS[x_kind]
         for y_metric in y_metrics:
             table = build_table(model_names, methods, x_kind, y_metric, template_mode, overwrite)
             if table.empty:
                 warnings.warn(f"No data for x_metric='{x_kind}', y_metric='{y_metric}', skipping.")
                 continue
-            latex = to_latex(table, x_kind, y_metric, outlier_method)
-            out_path = Path(output_dir) / f"correlation_table_{x_kind}_{y_metric}.tex"
+            latex = to_latex(table, x_kind, y_metric)
+            out_path = Path(output_dir) / f"correlation_table_{experiment_name}_{x_kind}_{y_metric}.tex"
             out_path.write_text(latex)
             print(f"Saved: {out_path}")
             if y_metric == overview_metric:
@@ -305,7 +286,7 @@ def main(cfg: DictConfig) -> None:
     # Compact main-body overview (ROUGE-L only, mean |rho| per x-metric x readout position).
     if overview_tables:
         overview = to_overview_latex(overview_tables)
-        overview_path = Path(output_dir) / f"correlation_overview_{overview_metric}.tex"
+        overview_path = Path(output_dir) / f"correlation_overview_{experiment_name}_{overview_metric}.tex"
         overview_path.write_text(overview)
         print(f"Saved: {overview_path}")
 
