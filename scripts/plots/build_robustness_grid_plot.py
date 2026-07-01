@@ -1,15 +1,16 @@
 """
 Prompt robustness delta dot plot generator.
-Reads model names, methods, and settings from cfgs/experiments.yaml.
+Reads model names, methods, and settings from cfgs/main_experiments.yaml.
 
 Usage:
-    python src/eval/build_paper_plot.py --config cfgs/experiments.yaml [key=value ...]
-    python src/eval/build_paper_plot.py --config cfgs/experiments.yaml metric=rougeL
-    python src/eval/build_paper_plot.py --config cfgs/experiments.yaml aggregate=true
+    python scripts/plots/build_robustness_grid_plot.py --config cfgs/main_experiments.yaml [key=value ...]
+    python scripts/plots/build_robustness_grid_plot.py --config cfgs/main_experiments.yaml metric=rougeL
+    python scripts/plots/build_robustness_grid_plot.py --config cfgs/main_experiments.yaml aggregate=true
 """
 
 from __future__ import annotations
 
+import re
 import sys
 import warnings
 from typing import Optional
@@ -23,26 +24,11 @@ from matplotlib.lines import Line2D
 from omegaconf import DictConfig
 from torchtune import config
 
-from src.eval.compare_runs import get_bootstrap_results, load_runs
+# Canonical names, shared across all plot scripts (re-exported here for back-compat).
+from scripts.plots.labels import METHOD_LABELS, METRIC_LABELS, MODEL_LABELS
+from src.eval.compare_runs import get_bootstrap_results, load_runs, resolve_plot_path
 
 STAR_FONT = FontProperties(family="DejaVu Sans")
-
-METHOD_LABELS: dict[str, str] = {
-    "single_1": "Single (baseline)",
-    "single_2": "Single (baseline)",
-    "single_3": "Single (baseline)",
-    "single_4": "Single (baseline)",
-    "all_shuffled": "All shuffled",
-    "all_in_one_batch": "All in one batch",
-    "one_at_a_time": "One at a time",
-    "ppcl": "PPCL",
-    "coin": "CoIN",
-}
-
-METRIC_LABEL: dict[str, str] = {
-    "em": "em",
-    "rougeL": "ROUGE-L",
-}
 
 # ---------------------------------------------------------------------------
 # Style
@@ -94,7 +80,9 @@ def _draw_panel(
 ) -> None:
     baseline = data["baseline"]
     methods = data["methods"]
-    rows = methods + [baseline]
+    # `baseline` is the reference (single-template average); it drives the zero/best/worst
+    # reference lines but is not drawn as its own row. The single templates appear as rows.
+    rows = methods
     n = len(rows)
 
     b_avg = baseline["avg"]
@@ -148,7 +136,7 @@ def _draw_panel(
             ax.text(d_worst, star_yoff, "★", **star_kw)
 
     ax.set_yticks(range(n))
-    ax.set_yticklabels([r["label"] for r in rows] if show_ylabel else [""] * n, fontsize=12)
+    ax.set_yticklabels([r["label"] for r in rows] if show_ylabel else [""] * n, fontsize=18)
 
     tick_lo = np.ceil(x_min / 0.10) * 0.10
     tick_hi = np.floor(x_max / 0.10) * 0.10
@@ -156,12 +144,15 @@ def _draw_panel(
     ax.set_xticks(x_ticks)
     ax.set_xticklabels([("0" if t == 0 else f"{t * 100:+.0f}") for t in x_ticks], fontsize=12)
     if show_xlabel:
-        ax.set_xlabel(f"Δ {metric_label} (pp)", fontsize=12)
+        ax.set_xlabel(f"Δ {metric_label}", fontsize=18)
     ax.xaxis.set_tick_params(length=3)
     ax.yaxis.set_tick_params(length=0)
     ax.spines[["top", "right", "left"]].set_visible(False)
     ax.grid(axis="x", color="black", alpha=0.06, linewidth=0.8, zorder=0)
-    ax.set_title(model_name, fontsize=14, fontweight="normal")
+    ax.set_title(MODEL_LABELS.get(model_name, model_name), fontsize=18, fontweight="normal")
+
+
+_DASHED_LINE_CAPTION = "Dashed lines: mean avg/best/worst across single-template runs"
 
 
 def _legend_handles(show_sig: bool = True) -> list:
@@ -244,17 +235,27 @@ def plot_grid(model_data: dict, output_path: str = "robustness_grid.pdf", metric
     panel_h = 0.40 * max_n + 0.8
     x_lim = _compute_x_lim(model_data)
 
-    fig, axes = plt.subplots(1, len(items), figsize=(15, panel_h + 0.6))
-    if len(items) == 1:
-        axes = [axes]
+    ncols = 2
+    nrows = -(-len(items) // ncols)  # ceil division
+    fig, axes = plt.subplots(nrows, ncols, figsize=(8 * ncols, panel_h * nrows + 1.2), squeeze=False)
+    axes = axes.flatten()
 
     for idx, (model_name, data) in enumerate(items):
         _draw_panel(
-            axes[idx], model_name, data, show_ylabel=(idx == 0), show_xlabel=True, metric_label=metric_label, x_lim=x_lim
+            axes[idx],
+            model_name,
+            data,
+            show_ylabel=(idx % ncols == 0),
+            show_xlabel=True,
+            metric_label=metric_label,
+            x_lim=x_lim,
         )
+    for idx in range(len(items), len(axes)):
+        axes[idx].set_visible(False)
 
-    fig.legend(handles=_legend_handles(), fontsize=12, loc="lower center", bbox_to_anchor=(0.5, 0), ncol=4, frameon=False)
-    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    fig.legend(handles=_legend_handles(), fontsize=18, loc="lower center", bbox_to_anchor=(0.5, 0), ncol=4, frameon=False)
+    fig.text(0.5, -0.015, _DASHED_LINE_CAPTION, fontsize=18, color="#555555", ha="center", style="italic")
+    fig.tight_layout(rect=(0, 0.08, 1, 1), h_pad=3.0, w_pad=2.5)
 
     fig.savefig(output_path, bbox_inches="tight", dpi=300)
     print(f"Saved: {output_path}")
@@ -269,11 +270,12 @@ def plot_model(model_name: str, data: dict, output_path: Optional[str] = None, m
 
     _draw_panel(ax, model_name, data, show_ylabel=True, show_xlabel=True, metric_label=metric_label)
     fig.legend(
-        handles=_legend_handles(show_sig=False), fontsize=12, loc="lower center", bbox_to_anchor=(0.5, 0), ncol=3, frameon=False
+        handles=_legend_handles(show_sig=False), fontsize=18, loc="lower center", bbox_to_anchor=(0.5, 0), ncol=3, frameon=False
     )
+    fig.text(0.5, -0.02, _DASHED_LINE_CAPTION, fontsize=18, color="#555555", ha="center", style="italic")
 
-    fig.tight_layout(rect=(0, 0.05, 1, 1))
-    path = output_path or f"{model_name}_robustness.pdf"
+    fig.tight_layout(rect=(0, 0.08, 1, 1))
+    path = resolve_plot_path(output_path, f"{model_name}_robustness.pdf")
     fig.savefig(path, bbox_inches="tight", dpi=300)
     print(f"Saved: {path}")
     plt.close(fig)
@@ -285,14 +287,22 @@ def plot_model(model_name: str, data: dict, output_path: Optional[str] = None, m
 
 _CI_STATS = {"avg", "best_template", "worst_template"}
 
+# Single-template runs (single_0, single_1, ...). Their averaged avg/best/worst form the
+# delta-zero reference, and each single is also drawn as its own row at the bottom.
+_SINGLE_TEMPLATE_RE = re.compile(r"^single_\d+$")
+
 
 def _build_model_entry(
     model_name: str,
+    experiment_name: str,
+    split: str,
+    template_mode: str,
     baseline_method: str,
-    comparison_methods: list[str],
+    methods: list[str],
     runs: dict,
     metric: str,
     calculate_ci: bool,
+    overwrite_significance: bool = False,
 ) -> dict:
     stats = [
         "avg",
@@ -321,7 +331,16 @@ def _build_model_entry(
     best_groups: dict[str, set[str]] = {}
     if calculate_ci:
         for stat in _CI_STATS:
-            best_groups[stat] = get_bootstrap_results(stat, metric, summary_df, merged_scores)
+            best_groups[stat] = get_bootstrap_results(
+                experiment_name,
+                split,
+                template_mode,
+                stat,
+                metric,
+                summary_df,
+                merged_scores,
+                overwrite_significance=overwrite_significance,
+            )
 
     def make_entry(method: str) -> dict:
         run_name = f"{model_name}_{method}"
@@ -336,10 +355,34 @@ def _build_model_entry(
             "sig_worst": run_name in best_groups.get("worst_template", set()),
         }
 
-    available_methods = [m for m in comparison_methods if f"{model_name}_{m}" in runs]
+    single_methods = [m for m in methods if _SINGLE_TEMPLATE_RE.match(m) and f"{model_name}_{m}" in runs]
+    other_methods = [
+        m for m in methods if not _SINGLE_TEMPLATE_RE.match(m) and m != baseline_method and f"{model_name}_{m}" in runs
+    ]
+    other_entries = [make_entry(m) for m in other_methods]
+    single_entries = [make_entry(m) for m in single_methods]
+
+    if single_entries:
+        n_single = len(single_entries)
+        baseline = {
+            "label": "Single template (avg)",
+            "avg": sum(e["avg"] for e in single_entries) / n_single,
+            "best": sum(e["best"] for e in single_entries) / n_single,
+            "worst": sum(e["worst"] for e in single_entries) / n_single,
+            "sig_avg": False,
+            "sig_best": False,
+            "sig_worst": False,
+        }
+        # Other methods on top, the single templates grouped at the bottom.
+        method_rows = other_entries + single_entries
+    else:
+        # Fallback (no single_N runs): keep the configured baseline as the bottom row.
+        baseline = make_entry(baseline_method)
+        method_rows = other_entries + [baseline]
+
     return {
-        "baseline": make_entry(baseline_method),
-        "methods": [make_entry(m) for m in available_methods],
+        "baseline": baseline,
+        "methods": method_rows,
     }
 
 
@@ -350,22 +393,21 @@ def _build_model_entry(
 
 @config.parse
 def main(cfg: DictConfig) -> None:
+    experiment_name: str = cfg.get("experiment_name", "default")
     model_names: list[str] = list(cfg.model_names)
     methods: list[str] = list(cfg.methods)
     baseline_method: str = cfg.get("baseline_method", "single_1")
     overwrite: bool = cfg.get("overwrite", False)
-    metric: str = cfg.get("metric", "em")
+    metric: str = cfg.get("metric", "rank_acc")
     split: str = cfg.get("split", "test")
     calculate_ci: bool = cfg.get("calculate_ci", True)
+    overwrite_significance: bool = cfg.get("overwrite_significance", False)
     aggregate: bool = cfg.get("aggregate", False)
     output: Optional[str] = cfg.get("output", None)
     template_mode: str = cfg.get("template_mode", "all")
 
-    comparison_methods = [m for m in methods if m != baseline_method]
-    metric_label = METRIC_LABEL.get(metric, metric)
-    suffix = "_rouge" if metric == "rougeL" else ""
-    if template_mode != "all":
-        suffix += f"_{template_mode}"
+    metric_label = METRIC_LABELS.get(metric, metric)
+    suffix = f"_{experiment_name}_{template_mode}_{split}_{metric}"
 
     model_data: dict = {}
     for model_name in model_names:
@@ -384,17 +426,28 @@ def main(cfg: DictConfig) -> None:
         if baseline_run not in runs:
             warnings.warn(f"Baseline run '{baseline_run}' not found, skipping model.")
             continue
-        model_data[model_name] = _build_model_entry(model_name, baseline_method, comparison_methods, runs, metric, calculate_ci)
+        model_data[model_name] = _build_model_entry(
+            model_name,
+            experiment_name,
+            split,
+            template_mode,
+            baseline_method,
+            methods,
+            runs,
+            metric,
+            calculate_ci,
+            overwrite_significance,
+        )
 
     if not model_data:
         warnings.warn("No model data found, nothing to plot.")
         return
 
     if aggregate:
-        out = output or f"robustness_grid{suffix}_aggregate.pdf"
+        out = resolve_plot_path(output, f"robustness_grid{suffix}_aggregate.pdf")
         plot_model("All Models (avg)", aggregate_model_data(model_data), output_path=out, metric_label=metric_label)
     else:
-        out = output or f"robustness_grid{suffix}.pdf"
+        out = resolve_plot_path(output, f"robustness_grid{suffix}.pdf")
         plot_grid(model_data, output_path=out, metric_label=metric_label)
 
 

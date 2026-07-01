@@ -1,5 +1,6 @@
 # Experiment configuration for compare_runs.py
 # Example: python src/eval/compare_runs.py --config cfgs/experiments.yaml metric=rougeL overwrite=True
+experiment_name: main
 model_names:
   - Llama-1B
   - Llama-8B

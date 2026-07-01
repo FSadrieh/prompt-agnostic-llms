@@ -17,8 +17,6 @@ from print_on_steroids import logger
 from torchtune import config
 
 from src.eval.get_results_for_run import PROJECT_DIR, build_results, resolve_run_spec
-from src.eval.t0_heatmap import plot_t0_heatmap
-from src.eval.t0_scatter_plot import plot_t0_scatter
 
 # Bootstrap configuration (module-level so the disk cache key can reference it).
 N_BOOTSTRAP = 9999
@@ -289,6 +287,7 @@ def _save_markdown_table(metric, headers: list[str], data_rows: list[list[str]],
 
 
 def _bootstrap_cache_key(
+    experiment_name: str,
     split: str,
     template_mode: str,
     stat: str,
@@ -311,12 +310,13 @@ def _bootstrap_cache_key(
     order_digest = hashlib.sha1(json.dumps(order, sort_keys=True).encode()).hexdigest()[:12]
 
     return (
-        f"{split}_{template_mode}_{metric}__{stat}__hib{int(higher_is_better)}__n{N_BOOTSTRAP}__a{BOOTSTRAP_ALPHA}"
-        f"__{scores_digest}__{order_digest}"
+        f"{experiment_name}__{split}_{template_mode}_{metric}__{stat}__hib{int(higher_is_better)}"
+        f"__n{N_BOOTSTRAP}__a{BOOTSTRAP_ALPHA}__{scores_digest}__{order_digest}"
     )
 
 
 def get_bootstrap_results(
+    experiment_name: str,
     split: str,
     template_mode: str,
     stat: str,
@@ -331,7 +331,9 @@ def get_bootstrap_results(
     if not sorted_runs:
         return set()
 
-    cache_key = _bootstrap_cache_key(split, template_mode, stat, metric, summary_df, merged_scores, higher_is_better)
+    cache_key = _bootstrap_cache_key(
+        experiment_name, split, template_mode, stat, metric, summary_df, merged_scores, higher_is_better
+    )
     cache_path = _BOOTSTRAP_CACHE_DIR / f"{cache_key}.json"
     if not overwrite_significance and cache_path.exists():
         try:
@@ -375,6 +377,7 @@ def _check(output_path: Path, overwrite: bool) -> bool:
 
 def build_table(
     runs: dict[str, tuple[pd.DataFrame, dict]],
+    experiment_name: str,
     split: str,
     template_mode: str,
     overwrite: bool,
@@ -384,10 +387,12 @@ def build_table(
     calculate_ci: bool = True,
     overwrite_significance: bool = False,
 ) -> Path:
-    # Output is namespaced by template mode so non-default modes don't clobber the "all" tables,
-    # but the bootstrap cache keys off the raw split so they match build_paper_plot.py and are shared.
+    # Output is namespaced by experiment name and template mode so different experiment configs and
+    # non-default template modes don't clobber each other's tables. The bootstrap cache key is also
+    # namespaced by experiment_name (see _bootstrap_cache_key) since different configs can compare
+    # different sets of runs under the same split/template_mode/metric.
     result_split = split if template_mode == "all" else f"{split}_{template_mode}"
-    comparison_dir = Path(PROJECT_DIR) / "results" / "comparisons" / metric / result_split
+    comparison_dir = Path(PROJECT_DIR) / "results" / "comparisons" / experiment_name / metric / result_split
     comparison_dir.mkdir(parents=True, exist_ok=True)
 
     base_output_path = comparison_dir / f"{label}.md"
@@ -463,6 +468,7 @@ def build_table(
             if stat in no_ci_stats:
                 continue
             best_groups[stat] = get_bootstrap_results(
+                experiment_name,
                 split,
                 template_mode,
                 stat,
@@ -476,6 +482,7 @@ def build_table(
         for cross_metric, (_, higher_is_better) in CROSS_TEMPLATE_METRICS.items():
             if f"{cross_metric}_avg" in summary_df.columns:
                 cross_best_groups[cross_metric] = get_bootstrap_results(
+                    experiment_name,
                     split,
                     template_mode,
                     "avg",
@@ -492,6 +499,7 @@ def build_table(
 
 @config.parse
 def main(cfg: DictConfig) -> None:
+    experiment_name: str = cfg.get("experiment_name", "default")
     model_names: list[str] = list(cfg.model_names)
     methods: list[str] = list(cfg.methods)
     overwrite: bool = cfg.get("overwrite", False)
@@ -500,7 +508,6 @@ def main(cfg: DictConfig) -> None:
     per_dataset: bool = cfg.get("per_dataset", False)
     calculate_ci: bool = cfg.get("calculate_ci", True)
     overwrite_significance: bool = cfg.get("overwrite_significance", False)
-    baseline_method: str = cfg.get("baseline_method", "single_1")
     template_mode: str = cfg.get("template_mode", "all")
     assert split in ["test", "val"], "Wrong split given. Choose between test and val"
 
@@ -519,8 +526,9 @@ def main(cfg: DictConfig) -> None:
         if len(runs) < 2:
             warnings.warn(f"Fewer than 2 runs found for model '{model_name}', skipping comparison.")
             continue
-        table_path = build_table(
+        build_table(
             runs,
+            experiment_name,
             split,
             template_mode,
             overwrite,
@@ -529,17 +537,6 @@ def main(cfg: DictConfig) -> None:
             label=model_name,
             calculate_ci=calculate_ci,
             overwrite_significance=overwrite_significance,
-        )
-        scatter_path = table_path.with_suffix(".png")
-        plot_t0_scatter(runs, output_path=scatter_path, split=split, metric=metric)
-        heatmap_path = table_path.with_name(table_path.stem + "_heatmap.png")
-        plot_t0_heatmap(
-            runs,
-            output_path=heatmap_path,
-            split=split,
-            metric=metric,
-            title=model_name,
-            baseline=f"{model_name}_{baseline_method}",
         )
 
 

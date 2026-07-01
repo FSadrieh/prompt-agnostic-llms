@@ -88,7 +88,7 @@ batch_mode: "batched"
 # Path to a JSON/YAML {dataset_name: template_name} mapping. Only used when batch_mode == single_specific.
 single_template_map: null
 train_template_mode: majority # Template mode for the training split. Options: 'majority', 'other', 'all', 'fixed_<n>'
-eval_template_mode: all # Template mode for the validation split. Options: 'majority', 'other', 'all', 'fixed_<n>'
+eval_template_mode: majority # Template mode for the validation split. Options: 'majority', 'other', 'all', 'fixed_<n>'
 limit_samples_per_dataset_split: # Set to a positive integer to limit the number of samples per dataset. Only applied after shuffling.
   - 10240 # train
   - 512 # validation
