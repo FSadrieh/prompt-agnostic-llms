@@ -10,7 +10,6 @@ methods:
   - single_1
   - single_2
   - single_random
-  - single_random_long
   - all_shuffled_2_templates
   - all_shuffled_3_templates 
   - all_shuffled

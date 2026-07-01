@@ -27,7 +27,6 @@ METHOD_ARGS = {
     "single_0": ["src/baselines/baseline_trainer.py", {"batch_mode": "single_0"}],
     "single_1": ["src/baselines/baseline_trainer.py", {"batch_mode": "single_1"}],
     "single_2": ["src/baselines/baseline_trainer.py", {"batch_mode": "single_2"}],
-    # One template per dataset chosen at random from the seed. train_template_mode=all so every template is a candidate.
     "single_random": [
         "src/baselines/baseline_trainer.py",
         {"batch_mode": "single_random"},
@@ -160,6 +159,41 @@ def js_sweep(extra_args: dict, num_gpus: int, trainer: str, model_name: str, lr:
     launch_run(build_sbatch(base_run_name, num_gpus, "\n".join(commands)))
 
 
+def get_prepare_args(method: str) -> tuple[str, str]:
+    """Data-prep (batch_mode, template_mode) that a training method needs.
+
+    single_* training modes read the plain 'batched' data; every other mode reads data prepared
+    under its own batch_mode. coin/ppcl are always majority. Validation/test data (always 'batched')
+    is produced by every prepare call, so it comes along for free.
+    """
+    _, mode_extra_args = METHOD_ARGS[method]
+    train_batch_mode = mode_extra_args.get("batch_mode", "batched")
+    data_batch_mode = "batched" if train_batch_mode.startswith("single_") else train_batch_mode
+    template_mode = mode_extra_args.get("train_template_mode", "majority")
+    if data_batch_mode in ("coin", "ppcl"):
+        template_mode = "majority"
+    return data_batch_mode, template_mode
+
+
+def build_prepare_sbatch(model_name: str, batch_mode: str, template_mode: str) -> str:
+    job_name = f"Prep_{model_name}_{batch_mode}_{template_mode}"
+    # model_name is passed as a CLI arg so it overrides the model name the slurm script derives from
+    # the job name (CLI key=value wins over the config / job-name default).
+    args = f"model_name={model_name} batch_mode={batch_mode} template_mode={template_mode}"
+    return f"sbatch --job-name={job_name} slurm/sbatch/preprocessdata.slurm {args}"
+
+
+def prepare(model_name: str, batch_mode: str) -> None:
+    methods = list(METHOD_ARGS) if batch_mode == "all" else [batch_mode]
+    launched: set[tuple[str, str]] = set()
+    for method in methods:
+        data_config = get_prepare_args(method)
+        if data_config in launched:  # several methods share the same prepared data
+            continue
+        launched.add(data_config)
+        launch_run(build_prepare_sbatch(model_name, *data_config))
+
+
 def run(model_name: str, batch_mode: str, mode: str):
     num_gpus, trainer, extra_args = get_run_args(model_name, batch_mode)
     run_name = f"{model_name}_{batch_mode}"
@@ -171,6 +205,10 @@ def run(model_name: str, batch_mode: str, mode: str):
         if mode == "test_maj":
             extra_args.update({"eval_template_mode": "majority", "calculate_js_div_and_hidden_sim": True})
             job_name = f"{job_name}_maj"
+        else:
+            # Training already auto-tested on the config default (majority); this separate test
+            # covers all templates (-> test_prediction_data.json, the main robustness evaluation).
+            extra_args.update({"eval_template_mode": "all"})
     else:
         job_name = run_name
         time_limit = None
@@ -183,14 +221,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Launch a sweep of experiments using sbatch.")
     parser.add_argument(
         "mode",
-        choices=["sweep", "sweep_js", "run", "test", "test_maj"],
-        help="Whether to run a sweep of experiments or a single run.",
+        choices=["prepare", "sweep", "sweep_js", "run", "test", "test_maj"],
+        help="prepare data, sweep hyperparameters, run training, or test a trained run.",
     )
     parser.add_argument("model_name", help="Name of the model to train.")
-    parser.add_argument("batch_mode", help="Batch mode to use for training.")
+    parser.add_argument("batch_mode", help="Method to use (a key of METHOD_ARGS), or 'all' for every method.")
 
     args = parser.parse_args()
-    if args.mode.startswith("sweep"):
+    if args.mode == "prepare":
+        prepare(args.model_name, args.batch_mode)
+    elif args.mode.startswith("sweep"):
         sweep(args.model_name, args.batch_mode, args.mode == "sweep_js")
     else:
         if args.batch_mode == "all":
