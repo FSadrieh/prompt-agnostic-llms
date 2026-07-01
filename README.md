@@ -172,7 +172,7 @@ The paper plots live in `scripts/plots/` and each reads an experiment config:
 python scripts/plots/build_robustness_grid_plot.py --config cfgs/main_experiments.yaml
 python scripts/plots/build_robustness_grid_plot.py --config cfgs/main_experiments.yaml metric=rank_acc
 python scripts/plots/build_frontier_plot.py        --config cfgs/main_experiments.yaml
-python scripts/plots/build_frontier_plot.py        --config cfgs/main_experiments.yaml split=validation template_mode=majority
+python scripts/plots/build_frontier_plot.py        --config cfgs/main_experiments.yaml split=val template_mode=majority
 python scripts/plots/build_correlation_table.py    --config cfgs/main_experiments.yaml
 python scripts/plots/build_gradient_depth_plot.py
 python scripts/plots/build_template_count_plot.py  --config cfgs/template_num_experiments.yaml side_by_side=true
