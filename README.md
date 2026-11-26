@@ -1,4 +1,9 @@
-# Prompt agnostic LLMs: How can we increase model robustness for different prompt formulations?
+# Prompt agnostic LLMs: Which training strategies work?
+
+## Paper and models
+
+- **Paper:** Sadrieh & Štefánik, *Prompt-Robust Language Models: Which Training Strategies Work?*, Findings of EMNLP 2026. [PDF](https://aclanthology.org/2026.findings-emnlp.1900.pdf)
+- **Models:** [Hugging Face collection](https://huggingface.co/collections/prompt-agnostic-language-models/prompt-agnostic-language-models) with the trained Llama-3 and Qwen3 models (1B and 8B) and the sweep checkpoints.
 
 ## Set up
 
@@ -184,4 +189,19 @@ python scripts/plots/build_ppcl_coin_plots.py      --config cfgs/coin_readout_ex
 
 ```shell
 python scripts/get_datasets_statistics.py --config cfgs/base_data_config.yaml
+```
+
+## Citation
+
+If you use this work, please cite:
+
+```bibtex
+@inproceedings{sadrieh-stefanik-2026-prompt,
+  title     = {Prompt-Robust Language Models: Which Training Strategies Work?},
+  author    = {Sadrieh, Frederic and {\v{S}}tef{\'a}nik, Michal},
+  booktitle = {Findings of the Association for Computational Linguistics: EMNLP 2026},
+  year      = {2026},
+  pages     = {40490--40507},
+  url       = {https://aclanthology.org/2026.findings-emnlp.1900/},
+}
 ```
