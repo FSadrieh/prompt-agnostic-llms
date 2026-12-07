@@ -1,0 +1,48 @@
+# Config for data preperation
+
+# REQUIRED: You must specify model_name
+# Example: tune run --config cfgs/base_config.yaml model_name=Llama-1B
+# Available models: Llama-1B, Llama-8B, Qwen-1B, Qwen-8B
+model_name: null
+
+### Shared config
+project_dir: . #/sc/projects/sci-aisc/prompt-agnostic-llms
+preprocessing_workers: 16
+seed: 42
+debug: False
+
+splits:
+  - train
+  - validation
+  - test
+
+train_batch_size: 64
+val_batch_size: 32
+test_batch_size: 32
+
+### Individual datasets config
+save_intermediate: False # Whether to prepare the individual datasets.
+launch_sbatch: False # Whether to use a slurm array for the preprocessing. Much faster!
+overwrite: False # Whether to overwrite already prepared datasets. Currently only keeps the raw datasets
+
+
+### Merged dataset config
+dataset_name: master-thesis
+
+individual_dataset_list: all # Name of a dictionary in src/data/dataset_definition.py that specifies which dataset to merge
+
+
+# Only merge parts of the datasets
+limit_samples_per_dataset_split: # Set to a positive integer to limit the number of samples per dataset. Only applied after shuffling.
+  - 10240 # train
+  - 512 # validation
+  - 0 # test
+
+# Template mode for data preprocessing
+#   1. majority: We only use the majority templates.
+#   2. other: We only use the other templates.
+#   3. all: We use all templates.
+#   4. fixed_<n>: Only use the first n templates. Enforces all datasets to have the same amount of templates.
+template_mode: majority
+
+batch_mode: batched # Options: batched, all_shuffled, all_shuffled_<n>_templates, coin, single_<n>, one_at_a_time, all_in_one_batch

@@ -1,0 +1,31 @@
+# Experiment configuration for compare_runs.py
+# Example: python src/eval/compare_runs.py --config cfgs/experiments.yaml metric=rougeL overwrite=True
+experiment_name: main
+model_names:
+  - Llama-1B
+  - Llama-8B
+  - Qwen-1B
+  - Qwen-8B
+
+methods:
+  - coin
+  - ppcl
+  - all_shuffled
+  - all_in_one_batch
+  - single_0
+  - single_1
+  - single_2
+  - one_at_a_time
+  - ties
+  - dare_ties
+
+# Compare settings (all overridable via CLI key=value)
+baseline_method: single_0
+overwrite: false
+metric: rougeL #em, rougeL, rank_acc
+split: test
+template_mode: all  # eval_template_mode the runs were tested with; non-default modes load/store results under '<split>_<mode>'
+per_dataset: false
+calculate_ci: true  # set to false to skip bootstrap hypothesis tests (faster)
+overwrite_significance: false  # set to true to ignore the cached bootstrap significance groups and recompute them
+low_tau_threshold: 0.3  # datasets whose mean Kendall's τ falls below this are flagged as outliers

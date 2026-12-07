@@ -1,0 +1,113 @@
+import os
+
+import torch
+from datasets import Dataset
+
+from src.data.utils import make_labels, padding_helper
+
+
+def prepare_coin_data(
+    tokenized_dataset: Dataset,
+    coin_dataset_path: str,
+    batch_size: int,
+    preprocessing_workers: int | None,
+    seed: int,
+    finetune_pad_token_id: int,
+    label_pad_token_id: int,
+    eos_token_id: int,
+) -> Dataset:
+    """Prepares the dataset for CoIN training by creating batches of samples and their corresponding negative samples."""
+    os.makedirs(coin_dataset_path, exist_ok=True)
+
+    # 1. Step: Add labels:
+    def add_labels(example):
+        labels = [
+            make_labels(example["tokens"][i], example["prompt"][i], eos_token_id)[0] for i in range(len(example["tokens"]))
+        ]
+        answer_tokens = [tok for tok in labels[0] if tok != label_pad_token_id]
+        return {"labels": labels, "answer_tokens": answer_tokens}
+
+    dataset_with_labels = tokenized_dataset.map(
+        add_labels,
+        num_proc=preprocessing_workers,
+        desc="Adding labels for CoIN dataset",
+        load_from_cache_file=False,
+    )
+
+    # 2. Step: Group samples by their answer tokens so we can later pair samples with different answers.
+    dataset_with_labels = dataset_with_labels.shuffle(seed=seed)
+
+    dataset = dataset_with_labels.map(
+        coin_batching_function(batch_size, finetune_pad_token_id, label_pad_token_id),
+        batched=True,
+        num_proc=preprocessing_workers,
+        desc="Creating batches for CoIN dataset",
+        load_from_cache_file=False,
+        batch_size=1_000,
+        remove_columns=dataset_with_labels.column_names,
+    )
+    return dataset
+
+
+def coin_batching_function(batch_size: int, finetune_pad_token_id: int, label_pad_token_id: int):
+    def _coin_batching_function(examples):
+        """Groups examples into batches for CoIN training.
+        For each batch we expect 4 inputs:
+        - original: Sample_1 formatted with template_1 and expecting label_1
+        - positive: Sample_1 formatted with template_2 and expecting label_1
+        - Hard negative: Sample_2 formatted with template_1 and expecting label_2
+        - Normal negative: Sample_2 formatted with template_3 and expecting label_2
+        """
+        batches = []
+        unused_idx = set(range(len(examples["tokens"])))
+        tokens = []
+        labels = []
+        for idx_1 in range(len(examples["tokens"])):
+            if idx_1 not in unused_idx:
+                continue
+            tokens_1 = examples["tokens"][idx_1]
+            labels_1 = examples["labels"][idx_1]
+            for idx_2 in unused_idx:
+                if examples["answer_tokens"][idx_1] != examples["answer_tokens"][idx_2]:
+                    # We found a pair of samples with different answers, we can use them to create a batch for CoIN training
+                    unused_idx.remove(idx_1)
+                    unused_idx.remove(idx_2)
+                    tokens_2 = examples["tokens"][idx_2]
+                    labels_2 = examples["labels"][idx_2]
+                    for i in range(len(tokens_1) - 2):
+                        tokens.extend(
+                            [
+                                torch.tensor(tokens_1[i]),
+                                torch.tensor(tokens_2[i]),
+                                torch.tensor(tokens_1[i + 1]),
+                                torch.tensor(tokens_2[i + 2]),
+                            ]
+                        )
+                        labels.extend(
+                            [
+                                torch.tensor(labels_1[i]),
+                                torch.tensor(labels_2[i]),
+                                torch.tensor(labels_1[i + 1]),
+                                torch.tensor(labels_2[i + 2]),
+                            ]
+                        )
+                        # Since we can check that batch_size is divisible by 4, we can directly flush the batch when
+                        # we reach the batch size. We also do not flush in the end to avoid having incomplete batches
+                        # We need to pad left as we take the pooled hidden state of the last token,
+                        # so we want to make sure that the last token is not a pad token
+                        if len(tokens) == batch_size:
+                            tokens = padding_helper(tokens, pad_token_id=finetune_pad_token_id, pad_right=False)
+                            attention_mask = tokens.ne(finetune_pad_token_id)
+                            batches.append(
+                                {
+                                    "tokens": tokens,
+                                    "attention_mask": attention_mask,
+                                    "labels": padding_helper(labels, pad_token_id=label_pad_token_id, pad_right=False),
+                                }
+                            )
+                            tokens = []
+                            labels = []
+                    break
+        return {"batches": batches}
+
+    return _coin_batching_function

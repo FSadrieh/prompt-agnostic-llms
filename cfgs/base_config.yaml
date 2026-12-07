@@ -1,0 +1,162 @@
+# Base configuration for all models
+# Model-specific parameters are defined in src/train/models.py
+# 
+# REQUIRED: You must specify model_name and run_name
+# Example: tune run --config cfgs/base_config.yaml model_name=Llama-1B run_name=debug
+# Available models: Llama-1B, Llama-8B, Qwen-1B, Qwen-8B
+model_name: null
+# The run_name is not needed if offline=True. It will be used for the wandb run name and checkpoint saving.
+# If you are using run_test. Please use the run_name of the model you want to test. The correct checkpoint is loaded automatically.
+run_name: null
+
+project_dir: . #/sc/projects/sci-aisc/prompt-agnostic-llms
+data_dir: null # Optional override for the directory that contains <dataset_name>/..., relative paths resolve from project_dir.
+
+# Dataset and Sampler
+dataset_name: master-thesis
+seed: 42
+train_step_batch_size: 256
+train_micro_batch_size: 64
+gradient_accumulation_steps: 4
+
+# Early stopping
+patience: 2
+
+# Model Arguments
+instruct: False # If True, uses the instruct version
+lora: False # If True, uses LoRA fine-tuning.
+
+# Validation
+run_val_every_n_steps: 1_000  # Change to an integer to enable validation every N steps
+eval_batches: 128
+val_batch_size: 32
+calculate_js_div_and_hidden_sim: False # If True, also computes (expensive) JS divergence and hidden state similarity metrics
+
+# Test
+run_test: False # Only runs tests
+run_test_after_training: True # If True, automatically runs testing after training completes
+test_batch_size: 32
+test_base_model: False
+checkpoint_type: best # Select between 'best', 'last', or a specific step like 'step_1000'
+checkpoint_selection_metric: val/rougeL_mean_across_datasets
+checkpoint_selection_comparator: greater # Select between 'greater' and 'less' depending on whether higher or lower metric is better
+
+resume_from_checkpoint: true  # Resume from the latest step_N checkpoint if one exists, otherwise start from scratch
+
+checkpointer:
+  _component_: torchtune.training.FullModelHFCheckpointer
+  recipe_checkpoint: null
+
+
+# Optimizer
+optimizer:
+  _component_: torch.optim.AdamW
+  lr: 2e-5
+  fused: True
+
+lr_scheduler:
+  _component_: src.train.lr_schedulers.get_constant_schedule_with_warmup
+  num_warmup_steps: 100
+
+# Loss
+loss:
+  _component_: torchtune.modules.loss.LinearCrossEntropyLoss
+
+# Training
+# Supported gradient aggregation types:
+#   1. single: Only uses gradients from the first template
+#   2. mean: Averages the gradients across templates.
+#   3. mean_non_zero: mean excluding zero grads
+#   4. median: Takes the median of the gradients across templates.
+#   5. sign_agreement: Average of majority sign gradient
+#   6. variance: removes top and bottom gradient
+
+gradient_aggregation_type: mean
+should_shard_aggregation: False # If True, shards the gradients per rank to reduce memory usage.
+shard_size: 308_953_600 # Used if the gradient_aggregation needs too much memory
+drop_grads_pct: 0.0 # Drop 0.0 * 100% of gradients needs to be in [0.0, 1.0)
+trim_mode: dare # Select between 'random' (uniform), 'ties' (magnitude), and 'dare' (bernoulli, with rescaling)
+
+# Data arguments
+# Options: batched, all_shuffled, all_shuffled_<n>_templates, coin, single_<n>, single_random, single_specific,
+#          one_at_a_time, all_in_one_batch, ppcl
+# all_shuffled_<n>_templates: like all_shuffled but keeps only the first n templates per example (template-count sweep).
+# single_<n>: train on the n-th template of every dataset.
+# single_random: train on one template per dataset, chosen deterministically from `seed` (different datasets -> different templates).
+# single_specific: train on one template per dataset, read from `single_template_map` (e.g. worst/best template of each dataset).
+batch_mode: "batched"
+# Path to a JSON/YAML {dataset_name: template_name} mapping. Only used when batch_mode == single_specific.
+single_template_map: null
+train_template_mode: majority # Template mode for the training split. Options: 'majority', 'other', 'all', 'fixed_<n>'
+eval_template_mode: majority # Template mode for the validation split. Options: 'majority', 'other', 'all', 'fixed_<n>'
+limit_samples_per_dataset_split: # Set to a positive integer to limit the number of samples per dataset. Only applied after shuffling.
+  - 10240 # train
+  - 512 # validation
+  - 0 # test
+
+epochs: 1
+max_steps_per_epoch: null
+# Environment
+device: cuda
+dtype: bf16
+
+# Memory management
+enable_activation_checkpointing: True  # True reduces memory
+enable_activation_offloading: False  # True reduces memory
+clip_grad_norm: null
+compile: True  # torch.compile the model + loss, True increases speed + decreases memory
+
+
+# Logging
+debug: False
+offline: False
+metric_logger:
+  _component_: torchtune.training.metric_logging.WandBLogger
+  project: prompt-agnostic-llms
+  entity: transformersclub
+log_peak_memory_stats: True
+log_level: INFO  # DEBUG, WARN, etc.
+
+
+# Profiler (disabled)
+profiler:
+  _component_: torchtune.training.setup_torch_profiler
+  enabled: False
+
+  #`torch.profiler.ProfilerActivity` types to trace
+  cpu: True
+  cuda: True
+
+  #trace options passed to `torch.profiler.profile`
+  profile_memory: False
+  with_stack: False
+  record_shapes: True
+  with_flops: False
+
+  # `torch.profiler.schedule` options:
+  # wait_steps -> wait, warmup_steps -> warmup, active_steps -> active, num_cycles -> repeat
+  wait_steps: 5
+  warmup_steps: 3
+  active_steps: 2
+  num_cycles: 1
+
+# Generation params
+generation:
+  temperature: 1 # 0.8 and 0.6 are popular values to try
+  do_sample: False
+
+sanity_check_generation: False
+sanity_check_dataloading: False
+
+ppcl:
+  ce_loss_factor: 1.0
+  js_loss_factor: 1.0
+
+coin:
+  # Which hidden-state position the contrastive loss pools:
+  #   lm   -> last real token (prompt+answer+eos), original CoIN behaviour
+  #   gen  -> last prompt token (just before the answer starts), the gen-mode margin position
+  #   both -> average of the contrastive losses at both positions
+  pool_mode: lm
+  temperature: 0.05
+  contrastive_loss_ratio: 1000.0

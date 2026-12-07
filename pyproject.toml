@@ -1,0 +1,94 @@
+[project]
+name = "tune"
+version = "0.1.0"
+description = "Environment converted from conda to uv"
+requires-python = ">=3.12,<3.14"
+
+dependencies = [
+  # From conda dependencies
+  "annotated-types==0.7.0",
+  "appdirs==1.4.4",
+  "brotli",  # no pyPI version pin since conda pinned binary
+  "certifi",
+  "cffi==1.17.1",
+  "charset-normalizer==3.4.2",
+  "click>=8.0",
+  "docker-pycreds==0.4.0",
+  "eval-type-backport==0.2.2",
+  "gitdb==4.0.12",
+  "gitpython==3.1.44",
+  "h2==4.2.0",
+  "hpack==4.1.0",
+  "hyperframe==6.1.0",
+  "idna==3.10",
+  "platformdirs==4.3.8",
+  "protobuf==5.29.3",
+  "psutil==7.0.0",
+  "pycparser==2.22",
+  "pydantic==2.11.4",
+  "pydantic-core==2.33.2",
+  "pysocks==1.7.1",
+  "pyyaml==6.0.2",
+  "requests==2.32.3",
+  "sentry-sdk==2.29.1",
+  "setproctitle==1.3.6",
+  "setuptools",  # or leave out if using hatch/uv install
+  "six==1.17.0",
+  "smmap==5.0.2",
+  "typing-extensions==4.13.2",
+  "typing-inspection==0.4.1",
+  "urllib3==2.4.0",
+  "wandb==0.19.11",
+  "zstandard==0.23.0",
+
+  # From pip section
+  "accelerate",
+  "bitsandbytes",
+  "debugpy==1.8.14",
+  "evaluate==0.4.3",
+  "print-on-steroids==1.2.3",
+  "python-dotenv==1.2.1",
+  "promptsource==0.2.3",
+  "scikit-learn==1.6.1",
+  "torchmetrics==1.7.2",
+  "torch==2.8.0",
+  "torchao>=0.12.0,<0.13.0",
+  "torchtune>=0.7.0.dev20250521",
+  "torchvision==0.23.0",
+  "transformers>=5.0.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
+
+[tool.uv]
+index-strategy = "unsafe-best-match"
+required-environments = [
+  "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+# promptsource requires streamlit==0.82 which needs click<8; override to allow modern streamlit
+override-dependencies = [
+  "streamlit>=1.0.0",
+  "black>=22.0.0",
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+
+[[tool.uv.index]]
+name = "pytorch-nightly-cpu"
+url = "https://download.pytorch.org/whl/nightly/cpu"
+
+[tool.ruff]
+line-length = 128
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+
+[tool.ruff.format]
+quote-style = "double"
